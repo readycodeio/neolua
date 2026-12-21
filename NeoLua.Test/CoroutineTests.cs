@@ -111,6 +111,57 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void ResumeDoesNotStringifyTableErrors()
+		{
+			TestCode("""
+				local calls = 0
+				local reason = setmetatable({}, { __tostring = function()
+					calls = calls + 1
+					error("whoops", 0)
+				end })
+				local co = coroutine.create(function() error(reason, 0) end)
+				local ok, problem = coroutine.resume(co)
+				return ok, rawequal(reason, problem), type(problem), calls
+				""", false, true, "table", 0);
+		}
+
+		[TestMethod]
+		public void ResumeExpandsHostArrayResults()
+		{
+			using var co = LuaThread.create(new Func<object[]>(() => new object[] { 1, 2 }));
+			TestResult(co.resume(Array.Empty<object>()), true, 1, 2);
+		}
+
+		[TestMethod]
+		public void ThrowingTableFormatterCannotBreakClrDiagnostics()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment<LuaGlobal>();
+			var reason = env.DoChunk("""
+				calls = 0
+				return setmetatable({}, { __tostring = function()
+					calls = calls + 1
+					error("whoops", 0)
+				end })
+				""", "test.lua")[0];
+			var error = Assert.ThrowsExactly<LuaRuntimeException>(() => LuaGlobal.LuaError(reason, 0));
+			Assert.AreEqual(0, env["calls"]);
+			Assert.AreEqual("table", error.Message);
+			Assert.AreEqual("table", error.Message);
+			Assert.AreEqual(1, env["calls"]);
+		}
+
+		[TestMethod]
+		public void ProtectedCallCanStillReadTableDiagnostic()
+		{
+			TestCode("""
+				local reason = setmetatable({}, { __tostring = function() return "diagnostic" end })
+				local ok, message = pcall(function() error(reason, 0) end)
+				return ok, message
+				""", false, "diagnostic");
+		}
+
+		[TestMethod]
 		public void ResumeReturnsHostExceptionWithoutInvocationWrapper()
 		{
 			var problem = new InvalidOperationException("stopped");
