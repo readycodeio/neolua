@@ -397,7 +397,7 @@ namespace Neo.IronLua
 			if (message is Exception)
 				throw (Exception)message;
 			else
-				throw new LuaRuntimeException(message?.ToString() ?? String.Empty, level, true);
+				throw new LuaRuntimeException(message?.ToString() ?? String.Empty, level, true) { ErrorObject = message };
 		} // proc LuaError
 
 		/// <summary></summary>

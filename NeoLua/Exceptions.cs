@@ -142,12 +142,16 @@ namespace Neo.IronLua
 		private readonly int level = 0;
 		private readonly bool skipClrFrames = false;
 
+		// error(value) can raise any Lua value, including nil. Keep Message for CLR diagnostics.
+		internal object ErrorObject { get; init; }
+
 		/// <summary>Lua Exception for runtime errors.</summary>
 		/// <param name="message">Error message</param>
 		/// <param name="innerException">Inner Exception</param>
 		public LuaRuntimeException(string message, Exception innerException)
 			: base(message, innerException)
 		{
+			ErrorObject = message;
 		} // ctor
 
 		/// <summary>Lua Exception for runtime errors.</summary>
@@ -159,6 +163,7 @@ namespace Neo.IronLua
 		{
 			this.level = level;
 			this.skipClrFrames = skipClrFrames;
+			ErrorObject = message;
 		} // ctor
 
 		/// <summary>Returns the Lua StackTrace</summary>
