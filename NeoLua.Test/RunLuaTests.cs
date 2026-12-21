@@ -38,7 +38,7 @@ namespace LuaDLR.Test
 				Console.WriteLine();
 				try
 				{
-					g.DoChunk(l.CompileChunk(sr, sScript, Lua.StackTraceCompileOptions));
+					g.DoChunk(l.CompileChunk(sr, sScript, ExceptionCompileOptions));
 				}
 				catch (Exception e)
 				{

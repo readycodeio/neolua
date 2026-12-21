@@ -11,6 +11,10 @@ namespace LuaDLR.Test
 	{
 		public static bool PrintExpressionTree = true;
 
+		// Lua.StackTraceCompileOptions is unavailable on .NET 6 and later.
+		protected static LuaCompileOptions ExceptionCompileOptions
+			=> new LuaCompileOptions { DebugEngine = LuaExceptionDebugger.Default };
+
 		public string Lines(params string[] lines)
 			=> String.Join(Environment.NewLine, lines);
 	
