@@ -24,7 +24,7 @@ namespace LuaDLR.Test
 				try
 				{
 					l.PrintExpressionTree = PrintExpressionTree ? Console.Out : null;
-					g.DoChunk(l.CompileChunk("\nNull(a, a);\n", "test.lua", Lua.StackTraceCompileOptions, new KeyValuePair<string, Type>("a", typeof(int))), 1);
+					g.DoChunk(l.CompileChunk("\nNull(a, a);\n", "test.lua", ExceptionCompileOptions, new KeyValuePair<string, Type>("a", typeof(int))), 1);
 				}
 				catch (Exception e)
 				{
@@ -43,7 +43,7 @@ namespace LuaDLR.Test
 				try
 				{
 					l.PrintExpressionTree = PrintExpressionTree ? Console.Out : null;
-					g.DoChunk(l.CompileChunk("math.abs(-1 / a).A();", "test.lua", Lua.StackTraceCompileOptions, new KeyValuePair<string, Type>("a", typeof(int))), 1);
+					g.DoChunk(l.CompileChunk("math.abs(-1 / a).A();", "test.lua", ExceptionCompileOptions, new KeyValuePair<string, Type>("a", typeof(int))), 1);
 				}
 				catch (Exception e)
 				{
@@ -91,6 +91,6 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		public void ExceptionStack02()
-			=> ExceptionStackCore(Lua.StackTraceCompileOptions);
+			=> ExceptionStackCore(ExceptionCompileOptions);
 	} // class Runtime
 }

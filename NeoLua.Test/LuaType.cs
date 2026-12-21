@@ -464,7 +464,7 @@ namespace LuaDLR.Test
 					"local a : System.EventHandler = function(a, b) : void",
 					"  print('Hallo');",
 					"end;",
-					"a()"), "dummy", Lua.StackTraceCompileOptions);
+					"a()"), "dummy", ExceptionCompileOptions);
 				g.DoChunk(c);
 			}
 		}
