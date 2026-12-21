@@ -1155,8 +1155,8 @@ namespace LuaDLR.Test
 		{
 			TestCode(String.Join(Environment.NewLine,
 			  "local a : string = '2';",
-			  "return a == 2;"
-			  ),  true);
+			  "return a == 2, 2 == a, a ~= 2, 2 ~= a;"
+			  ), false, false, true, true);
 		}
 
 		[TestMethod]

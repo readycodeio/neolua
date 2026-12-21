@@ -338,11 +338,13 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 			  "tm = {}",
-			  "tm.__eq = function (t, a) return t.n == a; end;",
+			  "tm.__eq = function (t, a) return t.n == a.n; end;",
 			  "tm.__lt = function (t, a) return t.n < a; end;",
 			  "tm.__le = function (t, a) return t.n <= a; end;",
 			  "t = { __metatable = tm, n = 4 };",
-			  "return t == 4, t ~= 4, t < 5, t > 3, t <= 4, t >= 4 ;"), true, false, true, true, true, true);
+			  "u = { __metatable = tm, n = 4 };",
+			  "return t == u, t ~= u, t == 4, t ~= 4, t < 5, t > 3, t <= 4, t >= 4 ;"),
+			  true, false, false, true, true, true, true, true);
 		}
 
 		[TestMethod]
