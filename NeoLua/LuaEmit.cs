@@ -1375,6 +1375,37 @@ namespace Neo.IronLua
 				throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, String.Empty, type.Name);
 		} // func UnaryOperationArithmeticExpression
 
+		// DivRem truncates toward zero. Subtract one for negative, nonintegral quotients.
+		// Negation handles the minimum signed integer divided by -1 without trapping.
+		private static short LuaFloorDivide(short x, short y)
+			=> unchecked((short)LuaFloorDivide((int)x, y));
+
+		private static int LuaFloorDivide(int x, int y)
+		{
+			if (y == 0)
+				throw new LuaRuntimeException("attempt to divide by zero", 1, true);
+			if (y == -1)
+				return unchecked(-x);
+			var (q, r) = Math.DivRem(x, y);
+			return r != 0 && (x ^ y) < 0 ? q - 1 : q;
+		}
+
+		private static long LuaFloorDivide(long x, long y)
+		{
+			if (y == 0)
+				throw new LuaRuntimeException("attempt to divide by zero", 1, true);
+			if (y == -1)
+				return unchecked(-x);
+			var (q, r) = Math.DivRem(x, y);
+			return r != 0 && (x ^ y) < 0 ? q - 1 : q;
+		}
+
+		private static float LuaFloorDivide(float x, float y)
+			=> MathF.Floor(x / y);
+
+		private static double LuaFloorDivide(double x, double y)
+			=> Math.Floor(x / y);
+
 		// Lua uses floor division. Only a nonzero remainder with the wrong sign needs adjustment.
 		// Handle -1 before CLR remainder to avoid overflow for the minimum signed integer.
 		private static short LuaModulo(short x, short y)
@@ -1468,6 +1499,7 @@ namespace Neo.IronLua
 					case ExpressionType.Subtract:
 					case ExpressionType.Multiply:
 					case ExpressionType.Modulo:
+					case Lua.IntegerDivide when type1.IsPrimitive && type2.IsPrimitive:
 						// both types must be the same
 						typeOp = LiftType(type1, tc1, type2, tc2, false);
 						switch (GetTypeCode(typeOp))
@@ -1492,8 +1524,7 @@ namespace Neo.IronLua
 						break;
 
 					case Lua.IntegerDivide:
-						// both must be a integer
-						op = ExpressionType.Divide;
+						// Keep existing CLR enum and nullable conversions.
 						typeOp = LiftIntegerType(lua, LiftType(type1, tc1, type2, tc2, false));
 						switch (GetTypeCode(typeOp))
 						{
@@ -1555,11 +1586,15 @@ namespace Neo.IronLua
 
 				var left = ConvertWithRuntime(lua, expr1, type1, typeOp);
 				var right = ConvertWithRuntime(lua, expr2, type2, shift ? typeof(int) : typeOp);
-				// Leave CLR enums, nullable operands and unsigned remainder on the original path.
-				Expression expr = op == ExpressionType.Modulo && type1.IsPrimitive && type2.IsPrimitive
-					&& (GetTypeCode(typeOp) & LuaEmitTypeCode.UnsignedFlag) == 0
-					? Expression.Call(typeof(LuaEmit), nameof(LuaModulo), null, left, right)
-					: Expression.MakeBinary(op, left, right);
+				// Signed and floating-point Lua numbers need floor semantics for both // and %.
+				var useFloor = type1.IsPrimitive && type2.IsPrimitive && (GetTypeCode(typeOp) & LuaEmitTypeCode.UnsignedFlag) == 0;
+				Expression expr = op switch
+				{
+					Lua.IntegerDivide when useFloor => Expression.Call(typeof(LuaEmit), nameof(LuaFloorDivide), null, left, right),
+					Lua.IntegerDivide => Expression.Divide(left, right),
+					ExpressionType.Modulo when useFloor => Expression.Call(typeof(LuaEmit), nameof(LuaModulo), null, left, right),
+					_ => Expression.MakeBinary(op, left, right)
+				};
 
 				// convert to enum
 				if (typeEnum != null)
