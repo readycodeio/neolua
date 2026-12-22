@@ -2061,6 +2061,9 @@ namespace Neo.IronLua
 		/// <param name="rawSet">If the value not exists, should we call OnNewIndex.</param>
 		/// <returns>value</returns>
 		public object SetArrayValue(int index, object value, bool rawSet = false)
+			=> SetArrayValue(index, value, rawSet, null);
+
+		private object SetArrayValue(int index, object value, bool rawSet, object originalKey)
 		{
 			var arrayIndex = index - 1;
 			if (unchecked((uint)arrayIndex < arrayList.Length)) // with in the current allocated array
@@ -2068,7 +2071,12 @@ namespace Neo.IronLua
 				var oldValue = arrayList[arrayIndex];
 				if (value == null) // remove the value
 				{
-					if (oldValue != null)
+					if (oldValue == null)
+					{
+						if (!rawSet)
+							OnNewIndex(originalKey ?? index, null);
+					}
+					else
 					{
 						arrayList[arrayIndex] = null;
 						if (arrayIndex < arrayLength)
@@ -2080,7 +2088,7 @@ namespace Neo.IronLua
 				}
 				else if (rawSet // always set a value
 					|| oldValue != null // reset the value
-					|| !OnNewIndex(index, value)) // no value, notify __newindex to set the array element
+					|| !OnNewIndex(originalKey ?? index, value)) // no value, notify __newindex to set the array element
 				{
 					if (oldValue == null)
 						count++;
@@ -2131,7 +2139,7 @@ namespace Neo.IronLua
 			}
 			else if (arrayIndex == arrayLength && value != null) // enlarge array part
 			{
-				if (value != null && (rawSet || !OnNewIndex(index, value)))
+				if (rawSet || !OnNewIndex(originalKey ?? index, value))
 				{
 					// create a new enlarged array
 					var newArray = new object[NextArraySize(arrayList.Length, 0)];
@@ -2153,16 +2161,11 @@ namespace Neo.IronLua
 				if (entryIndex >= 0)
 				{
 					if (value == null)
-					{
 						RemoveValue(entryIndex);
-					}
 					else
-					{
-						entries[entryIndex].value = value;
-						version++;
-					}
+						entries[entryIndex].value = value; // replacing a value keeps iterators valid
 				}
-				else if (rawSet || !OnNewIndex(index, value))
+				else if ((rawSet || !OnNewIndex(originalKey ?? index, value)) && value != null)
 					InsertValue(index, hashCode, value, false);
 			}
 
@@ -2174,6 +2177,9 @@ namespace Neo.IronLua
 		/// <param name="rawGet">Is OnIndex called, if no index exists.</param>
 		/// <returns></returns>
 		public object GetArrayValue(int index, bool rawGet = false)
+			=> GetArrayValue(index, rawGet, null);
+
+		private object GetArrayValue(int index, bool rawGet, object originalKey)
 		{
 			var arrayIndex = index - 1;
 			if (unchecked((uint)arrayIndex < arrayList.Length)) // part of array
@@ -2181,7 +2187,7 @@ namespace Neo.IronLua
 				if (rawGet || arrayIndex < arrayLength)
 					return arrayList[arrayIndex];
 				else
-					return arrayList[arrayIndex] ?? OnIndex(index);
+					return arrayList[arrayIndex] ?? OnIndex(originalKey ?? index);
 			}
 			else // check the hash part
 			{
@@ -2191,9 +2197,9 @@ namespace Neo.IronLua
 				else if (rawGet) // get the default value
 					return null;
 				else // ask for a value
-					return OnIndex(index);
+					return OnIndex(originalKey ?? index);
 			}
-		} // func SetArrayValue
+		} // func GetArrayValue
 
 		/// <summary>Checks if the index is set.</summary>
 		/// <param name="index">Index</param>
@@ -2375,118 +2381,58 @@ namespace Neo.IronLua
 		} // func IsIndexKey
 
 		private static bool IsIndexKey(object item, out int index)
+			=> TryGetIndex(item, out index, out _);
+
+		// Use the int path for small integers, including zero and negatives.
+		// Other keys use hashKey. Preserve the original argument for metamethods.
+		private static bool TryGetIndex(object key, out int index, out object hashKey)
 		{
-			#region -- IsIndexKey --
-			switch (LuaEmit.GetTypeCode(item.GetType()))
+			hashKey = key;
+			index = 0;
+			long integer;
+			switch (key)
 			{
-				case LuaEmitTypeCode.Int32:
-					index = (int)item;
+				case int i: index = i; return true;
+				case byte b: index = b; return true;
+				case sbyte b: index = b; return true;
+				case short s: index = s; return true;
+				case ushort s: index = s; return true;
+				case uint u: integer = u; break;
+				case long l: integer = l; break;
+				case ulong u when u <= long.MaxValue:
+					integer = (long)u;
+					break;
+				case ulong u:
+					// Outside Lua's integer range, share a float key only for exact values.
+					if (LuaEmit.EqualNumbers(u, (double)u))
+						hashKey = (double)u;
+					return false;
+				case float f when LuaEmit.IsExactInteger(f):
+					integer = (long)f;
+					break;
+				case float f:
+					hashKey = (double)f;
+					return false;
+				case double d when LuaEmit.IsExactInteger(d):
+					integer = (long)d;
+					break;
+				case decimal m when m >= 1 && m <= int.MaxValue && decimal.IsInteger(m):
+					index = (int)m;
 					return true;
-				case LuaEmitTypeCode.Byte:
-					index = (byte)item;
-					return true;
-				case LuaEmitTypeCode.SByte:
-					index = (sbyte)item;
-					return true;
-				case LuaEmitTypeCode.UInt16:
-					index = (ushort)item;
-					return true;
-				case LuaEmitTypeCode.Int16:
-					index = (short)item;
-					return true;
-				case LuaEmitTypeCode.UInt32:
-					unchecked
-					{
-						var t = (uint)item;
-						if (t < Int32.MaxValue)
-						{
-							index = (int)t;
-							return true;
-						}
-						else
-						{
-							index = 0;
-							return false;
-						}
-					}
-				case LuaEmitTypeCode.Int64:
-					unchecked
-					{
-						var t = (long)item;
-						if (t >= Int32.MinValue && t <= Int32.MaxValue)
-						{
-							index = (int)t;
-							return true;
-						}
-						else
-						{
-							index = 0;
-							return false;
-						}
-					}
-				case LuaEmitTypeCode.UInt64:
-					unchecked
-					{
-						var t = (ulong)item;
-						if (t < Int32.MaxValue)
-						{
-							index = (int)t;
-							return true;
-						}
-						else
-						{
-							index = 0;
-							return false;
-						}
-					}
-				case LuaEmitTypeCode.Single:
-					{
-						var f = (float)item;
-						if (f % 1 == 0 && f >= 1 && f <= Int32.MaxValue)
-						{
-							index = Convert.ToInt32(f);
-							return true;
-						}
-						else
-						{
-							index = 0;
-							return false;
-						}
-					}
-				case LuaEmitTypeCode.Double:
-					{
-						var f = (double)item;
-						if (f % 1 == 0 && f >= 1 && f <= Int32.MaxValue)
-						{
-							index = Convert.ToInt32(f);
-							return true;
-						}
-						else
-						{
-							index = 0;
-							return false;
-						}
-					}
-				case LuaEmitTypeCode.Decimal:
-					{
-						var f = (decimal)item;
-						if (f % 1 == 0 && f >= 1 && f <= Int32.MaxValue)
-						{
-							index = Convert.ToInt32(f);
-							return true;
-						}
-						else
-						{
-							index = 0;
-							return false;
-						}
-					}
 				default:
-					index = 0;
 					return false;
 			}
-			#endregion
-		} // func IsIndexKey
+
+			if (integer >= int.MinValue && integer <= int.MaxValue)
+			{
+				index = (int)integer;
+				return true;
+			}
+
+			if (key is not long)
+				hashKey = integer;
+			return false;
+		}
 
 		/// <summary>Set a value in of the table</summary>
 		/// <param name="key">Key</param>
@@ -2497,8 +2443,8 @@ namespace Neo.IronLua
 		{
 			if (key == null)
 				throw new ArgumentNullException(Properties.Resources.rsTableKeyNotNullable);
-			else if (IsIndexKey(key, out var index)) // is a array element
-				return SetArrayValue(index, value, rawSet);
+			else if (TryGetIndex(key, out var index, out var hashKey))
+				return SetArrayValue(index, value, rawSet, key);
 			else if (key is string memberKey) // belongs to the member list
 			{
 				SetMemberValueIntern(memberKey, value, false, rawSet, false, false);
@@ -2506,15 +2452,22 @@ namespace Neo.IronLua
 			}
 			else // something else
 			{
-				var hashCode = key.GetHashCode() & 0x7FFFFFFF;
-				index = FindKey(key, hashCode, comparerObject); // find the value
-
-				if (value == null) // remove value
-					RemoveValue(index);
-				else if (index < 0 && (rawSet || !OnNewIndex(key, value))) // insert value
-					InsertValue(key, hashCode, value, false);
-				else // update value
-					entries[index].value = value;
+				var hashCode = hashKey.GetHashCode() & 0x7FFFFFFF;
+				index = FindKey(hashKey, hashCode, comparerObject);
+				if (index >= 0)
+				{
+					if (value == null)
+						RemoveValue(index);
+					else
+						entries[index].value = value;
+				}
+				else if (rawSet || !OnNewIndex(key, value))
+				{
+					if (hashKey is double d && double.IsNaN(d))
+						throw new LuaRuntimeException("table index is NaN", 0, true);
+					if (value != null)
+						InsertValue(hashKey, hashCode, value, false);
+				}
 
 				return value;
 			}
@@ -2553,13 +2506,13 @@ namespace Neo.IronLua
 		{
 			if (key == null)
 				return null;
-			else if (IsIndexKey(key, out var index))
-				return GetArrayValue(index, rawGet);
+			else if (TryGetIndex(key, out var index, out var hashKey))
+				return GetArrayValue(index, rawGet, key);
 			else if (key is string memberKey)
 				return GetMemberValue(memberKey, false, rawGet);
 			else
 			{
-				index = FindKey(key, key.GetHashCode() & 0x7FFFFFFF, comparerObject);
+				index = FindKey(hashKey, hashKey.GetHashCode() & 0x7FFFFFFF, comparerObject);
 				if (index < 0)
 					return rawGet ? null : OnIndex(key);
 				else
@@ -2611,12 +2564,12 @@ namespace Neo.IronLua
 		{
 			if (key == null)
 				return false;
-			else if (IsIndexKey(key, out var iIndex))
+			else if (TryGetIndex(key, out var iIndex, out var hashKey))
 				return ContainsIndex(iIndex);
 			else if (key is string memberKey)
 				return ContainsMember(memberKey, false);
 			else
-				return FindKey(key, key.GetHashCode() & 0x7FFFFFFF, comparerObject) >= 0;
+				return FindKey(hashKey, hashKey.GetHashCode() & 0x7FFFFFFF, comparerObject) >= 0;
 		} // func ContainsKey
 
 		#endregion
@@ -3390,46 +3343,37 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public object NextKey(object next)
 		{
+			// A cursor must keep its Lua type, but can use a different CLR width.
+			if (next is long or uint or ulong or short or ushort or byte or sbyte)
+				next = TryGetIndex(next, out var index, out var hashKey) ? index : hashKey;
+			else if (next is float f)
+				next = (double)f;
+
+			int start;
+			if (next == null)
+				start = 0;
+			else if (next is int key && key > 0 && key <= arrayList.Length)
+				start = key;
+			else
+			{
+				// Zero, negatives and large positive integers live in the hash part.
+				var entry = next is string name
+					? FindKey(name, GetMemberHashCode(name), compareString)
+					: FindKey(next, next.GetHashCode() & 0x7FFFFFFF, comparerObject);
+				if (entry < 0)
+					return null;
+				return NextHashKey(entry + 1);
+			}
+
+			for (var i = start; i < arrayList.Length; i++)
+				if (arrayList[i] != null)
+					return i + 1;
+			return NextHashKey(hiddenMemberCount);
+
 			object NextHashKey(int startIndex)
 			{
 				var entryIndex = Array.FindIndex(entries, startIndex, c => c.hashCode != -1);
 				return entryIndex == -1 ? null : entries[entryIndex].key;
-			} // func NextHashKey
-
-			object NextHashKey2(int currrentIndex)
-			{
-				if (currrentIndex < 0 || currrentIndex == entries.Length - 1)
-					return null;
-				return NextHashKey(currrentIndex + 1);
-			} // func NextHashKey2
-
-			switch (next)
-			{
-				case null:
-					if (arrayLength == 0)
-						return NextHashKey(hiddenMemberCount);
-					else
-						return 1;
-				case int key:
-					if (key < arrayLength)
-						return key + 1;
-					else if (key < arrayList.Length)
-					{
-						// zero based until, now
-						while (key < arrayList.Length)
-						{
-							if (arrayList[key] != null)
-								return key + 1;
-							key++;
-						}
-						return NextHashKey(hiddenMemberCount);
-					}
-					else
-						goto default;
-				case string memberName:
-					return NextHashKey2(FindKey(next, GetMemberHashCode(memberName), compareString));
-				default:
-					return NextHashKey2(FindKey(next, next.GetHashCode() & 0x7FFFFFFF, comparerObject));
 			}
 		} // func NextKey
 
