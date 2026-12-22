@@ -1818,6 +1818,14 @@ namespace Neo.IronLua
 				case ExpressionType.GreaterThan:
 				case ExpressionType.GreaterThanOrEqual:
 					{
+						if (type1 == typeof(string) && type2 == typeof(string))
+						{
+							// Culture-sensitive ordering can ignore embedded zero bytes.
+							var compare = Expression.Call(typeof(string), nameof(String.CompareOrdinal), null,
+								Lua.EnsureType(expr1, typeof(string)), Lua.EnsureType(expr2, typeof(string)));
+							return Expression.MakeBinary(op, compare, Expression.Constant(0));
+						}
+
 						var isExact = false;
 						var compareInterface = GetComparableInterface(type1, type2, ref isExact);
 						if (!isExact)
@@ -2063,8 +2071,12 @@ namespace Neo.IronLua
 
 		private static IEnumerable<MemberInfo> GetMemberCandidates(LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase)
 		{
-			// Bind the Lua entry point before CLR overload resolution can coerce
-			// a separator or narrow an index. Keep the typed API for CLR callers.
+			// Bind Lua argument lists before CLR overload resolution can coerce
+			// values or narrow integers. Keep the typed API for CLR callers.
+			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryString) &&
+				String.Equals(name, nameof(LuaLibraryString.@char), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+				return new[] { ((Func<object[], string>)LuaLibraryString.LuaChar).Method };
+
 			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaTable) &&
 				String.Equals(name, nameof(LuaTable.concat), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
 				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
