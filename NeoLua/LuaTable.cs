@@ -1011,16 +1011,28 @@ namespace Neo.IronLua
 
 		private struct LuaTableEntry
 		{
-			public int hashCode;
-			public object key;
+			// Live entries have a nonnegative hash. Deleted entries keep its complement
+			// and stay in the bucket until reused. Never-used entries have no key.
+			public object keyOrCursor;
 			public object value;
+			public int hashCode;
+			public int nextHash;
+			public int nextFree;
 			public bool isMethod;
 
-			/// <summary>points to the next entry with the same hashcode</summary>
-			public int nextHash;
+			public bool IsLive => hashCode >= 0;
+			public object key => IsLive ? keyOrCursor : null;
+
+			public bool MatchesCursor(object cursor)
+			{
+				var candidate = keyOrCursor;
+				if (candidate is WeakReference<object> weak && !weak.TryGetTarget(out candidate))
+					return false;
+				return LuaGlobal.LuaRawEqual(candidate, cursor);
+			}
 
 			public override string ToString()
-				=> hashCode == -1 ? String.Format("_empty_ next: {0}", nextHash) : String.Format("key: {0}; value: {1}; next:{2}", key ?? "null", value ?? "null", nextHash);
+				=> !IsLive ? String.Format("_empty_ next: {0}", nextHash) : String.Format("key: {0}; value: {1}; next:{2}", key ?? "null", value ?? "null", nextHash);
 
 			public bool SetValue(object newValue, bool markAsMethod)
 			{
@@ -1541,6 +1553,7 @@ namespace Neo.IronLua
 		private object[] arrayList = emptyObjectArray;            // List with the array elements (this array is ZERO-based)
 
 		private int freeTopIndex = -1;                            // Start of the free lists
+		private Stack<WeakReference<object>> spareCursors;
 
 		private int arrayLength = 0;                              // Current length of the array list
 		private int memberCount = 0;                              // Current length of the member list 
@@ -1688,10 +1701,12 @@ namespace Neo.IronLua
 
 			// get free item
 			var freeItemIndex = freeTopIndex;
-			freeTopIndex = entries[freeTopIndex].nextHash;
+			freeTopIndex = entries[freeItemIndex].nextFree;
+			if (entries[freeItemIndex].keyOrCursor != null)
+				UnlinkCursor(freeItemIndex);
 
 			// set the values
-			entries[freeItemIndex].key = key;
+			entries[freeItemIndex].keyOrCursor = key;
 			entries[freeItemIndex].value = value;
 			entries[freeItemIndex].isMethod = isMethod;
 
@@ -1716,8 +1731,9 @@ namespace Neo.IronLua
 		/// <param name="key">Key of the item</param>
 		/// <param name="hashCode">hash code of the key</param>
 		/// <param name="ignoreCase">Use case-insensitive member lookup.</param>
+		/// <param name="includeDeleted">Allow next to resume at a deleted hash slot.</param>
 		/// <returns></returns>
-		private int FindKey(object key, int hashCode, bool ignoreCase = false)
+		private int FindKey(object key, int hashCode, bool ignoreCase = false, bool includeDeleted = false)
 		{
 #if DEBUG
 			//if (key == null)
@@ -1743,7 +1759,10 @@ namespace Neo.IronLua
 			{
 				for (var i = hashLists[hashIndex]; i >= 0; i = entries[i].nextHash)
 				{
-					if (entries[i].hashCode == hashCode && LuaGlobal.LuaRawEqual(entries[i].key, key))
+					// New entries are linked at the head, ahead of any older deleted copy.
+					if (entries[i].hashCode == hashCode && LuaGlobal.LuaRawEqual(entries[i].keyOrCursor, key))
+						return i;
+					if (includeDeleted && entries[i].hashCode == ~hashCode && entries[i].MatchesCursor(key))
 						return i;
 				}
 			}
@@ -1752,48 +1771,41 @@ namespace Neo.IronLua
 
 		private void RemoveValue(int index)
 		{
-#if DEBUG
-			if (hashLists.Length == 0)
-				throw new InvalidOperationException();
-#endif
-
-			var hashCode = entries[index].hashCode;
-			var hashIndex = hashCode % hashLists.Length;
-
-			// remove the item from hash list
-			var currentIndex = hashLists[hashIndex];
-			if (currentIndex == index)
+			// Like Lua's dead keys, a removed key is still a valid position for next.
+			// Only retain scalar boxes strongly. A live cursor keeps the original
+			// object (including strings and arbitrary boxed structs) alive itself.
+			ref var entry = ref entries[index];
+			var key = entry.keyOrCursor;
+			if (!(key is int or long or ulong or double or bool or decimal))
 			{
-				hashLists[hashIndex] = entries[index].nextHash;
+				if (spareCursors != null && spareCursors.TryPop(out var weak))
+					weak.SetTarget(key);
+				else
+					weak = new WeakReference<object>(key);
+				entry.keyOrCursor = weak;
 			}
-			else
-			{
-				while (true)
-				{
-					var nextIndex = entries[currentIndex].nextHash;
-					if (nextIndex == index)
-					{
-						entries[currentIndex].nextHash = entries[index].nextHash; // remove item from last
-						break;
-					}
-					currentIndex = nextIndex;
-
-					if (currentIndex == -1)
-						throw new InvalidOperationException();
-				}
-			}
-
-			// add to free list
-			entries[index].hashCode = -1;
-			entries[index].key = null;
-			entries[index].value = null;
-			entries[index].isMethod = false;
-			entries[index].nextHash = freeTopIndex;
+			entry.hashCode = ~entry.hashCode;
+			entry.value = null;
+			entry.isMethod = false;
+			entry.nextFree = freeTopIndex;
 			freeTopIndex = index;
 
 			count--;
 			version++;
 		} // proc RemoveValue
+
+		private void UnlinkCursor(int index)
+		{
+			ref var entry = ref entries[index];
+			ref var link = ref hashLists[~entry.hashCode % hashLists.Length];
+			while (link != index)
+				link = ref entries[link].nextHash;
+			link = entry.nextHash;
+
+			// Recycle handles so repeated delete/insert cycles need no new allocations.
+			if (entry.keyOrCursor is WeakReference<object> weak)
+				(spareCursors ??= new Stack<WeakReference<object>>()).Push(weak);
+		}
 
 		private void ResizeEntryList(int capacity = 0)
 		{
@@ -1808,11 +1820,11 @@ namespace Neo.IronLua
 			for (var i = freeTopIndex; i < length; i++)
 			{
 				newEntries[i].hashCode = -1;
-				newEntries[i].nextHash = i + 1;
+				newEntries[i].nextFree = i + 1;
 			}
 			// set the last element
 			newEntries[length].hashCode = -1;
-			newEntries[length].nextHash = -1;
+			newEntries[length].nextFree = -1;
 
 			// real length
 			length++;
@@ -1841,6 +1853,7 @@ namespace Neo.IronLua
 			arrayLength = 0;
 			memberCount = 0;
 			freeTopIndex = -1;
+			spareCursors = null;
 			version = 0;
 
 			metaTable = null;
@@ -2264,7 +2277,7 @@ namespace Neo.IronLua
 					else
 						SetClassMemberValue(i, null, null, false);
 				}
-				else if (entries[i].hashCode != -1 && entries[i].key is string)
+				else if (entries[i].IsLive && entries[i].key is string)
 					RemoveValue(i);
 			}
 		} // proc ClearMembers
@@ -3122,7 +3135,7 @@ namespace Neo.IronLua
 
 				for (var i = hiddenMemberCount; i < t.entries.Length; i++)
 				{
-					if (t.entries[i].hashCode != -1)
+					if (t.entries[i].IsLive)
 						array[arrayIndex++] = t.entries[i].key;
 				}
 			} // proc CopyTo
@@ -3146,7 +3159,7 @@ namespace Neo.IronLua
 					if (version != t.version)
 						throw new InvalidOperationException("table changed");
 
-					if (t.entries[i].hashCode != -1)
+					if (t.entries[i].IsLive)
 						yield return t.entries[i].key;
 				}
 			} // func GetEnumerator
@@ -3198,7 +3211,7 @@ namespace Neo.IronLua
 
 				for (var i = t.classDefinition.Count; i < t.entries.Length; i++)
 				{
-					if (t.entries[i].hashCode != -1 && comparerObject.Equals(t.entries[i].value, value))
+					if (t.entries[i].IsLive && comparerObject.Equals(t.entries[i].value, value))
 						return true;
 				}
 
@@ -3226,7 +3239,7 @@ namespace Neo.IronLua
 
 				for (var i = t.classDefinition.Count; i < t.entries.Length; i++)
 				{
-					if (t.entries[i].hashCode != -1)
+					if (t.entries[i].IsLive)
 						array[arrayIndex++] = t.entries[i].value;
 				}
 			} // proc CopyTo
@@ -3259,7 +3272,7 @@ namespace Neo.IronLua
 					if (version != t.version)
 						throw new InvalidOperationException("table changed");
 
-					if (t.entries[i].hashCode != -1)
+					if (t.entries[i].IsLive)
 						yield return t.entries[i].value;
 				}
 			} // func GetEnumerator
@@ -3344,11 +3357,14 @@ namespace Neo.IronLua
 			set { SetValue(key, value, true); }
 		} // prop IDictionary<object, object>.this
 
-		/// <summary>Implementation of the lua next.</summary>
-		/// <param name="next"></param>
-		/// <returns></returns>
+		/// <summary>Returns the next key, or null on exhaustion or an invalid cursor.</summary>
 		public object NextKey(object next)
+			=> TryNext(next, out var key, out _) ? key : null;
+
+		// False means an invalid cursor. A valid cursor at the end yields a nil key.
+		internal bool TryNext(object next, out object key, out object value)
 		{
+			key = value = null;
 			// A cursor must keep its Lua type, but can use a different CLR width.
 			if (next is long or uint or ulong or short or ushort or byte or sbyte)
 				next = TryGetIndex(next, out var index, out var hashKey) ? index : hashKey;
@@ -3357,33 +3373,40 @@ namespace Neo.IronLua
 
 			// Integral floats in range are stored as integers, so a float cannot be their next cursor.
 			if (next is double d && LuaEmit.IsExactInteger(d))
-				return null;
+				return false;
 
-			int start;
-			if (next == null)
-				start = 0;
-			else if (next is int key && key > 0 && key <= arrayList.Length)
-				start = key;
+			var start = hiddenMemberCount;
+			if (next == null || next is int n && n > 0 && n <= arrayList.Length)
+			{
+				for (var i = next == null ? 0 : (int)next; i < arrayList.Length; i++)
+				{
+					if (arrayList[i] == null)
+						continue;
+					key = i + 1;
+					value = arrayList[i];
+					return true;
+				}
+			}
 			else
 			{
-				// Zero, negatives and large positive integers live in the hash part.
-				var entry = FindKey(next, GetKeyHashCode(next));
-				if (entry < 0)
-					return null;
-				return NextHashKey(entry + 1);
+				var entry = FindKey(next, GetKeyHashCode(next), includeDeleted: true);
+				if (entry < hiddenMemberCount)
+					return false;
+				start = entry + 1;
 			}
 
-			for (var i = start; i < arrayList.Length; i++)
-				if (arrayList[i] != null)
-					return i + 1;
-			return NextHashKey(hiddenMemberCount);
-
-			object NextHashKey(int startIndex)
+			for (var i = start; i < entries.Length; i++)
 			{
-				var entryIndex = Array.FindIndex(entries, startIndex, c => c.hashCode != -1);
-				return entryIndex == -1 ? null : entries[entryIndex].key;
+				if (!entries[i].IsLive)
+					continue;
+				value = i < classDefinition.Count ? GetClassMemberValue(i, null, true) : entries[i].value;
+				if (value == null)
+					continue;
+				key = entries[i].keyOrCursor;
+				break;
 			}
-		} // func NextKey
+			return true;
+		}
 
 		/// <summary>Return visible keys.</summary>
 		/// <returns></returns>
@@ -3444,7 +3467,7 @@ namespace Neo.IronLua
 			// copy the  hash part
 			for (var i = classDefinition.Count; i < entries.Length; i++)
 			{
-				if (entries[i].hashCode != -1)
+				if (entries[i].IsLive)
 					array[arrayIndex++] = new KeyValuePair<object, object>(entries[i].key, entries[i].value);
 			}
 		} // proc ICollection<KeyValuePair<object, object>>.CopyTo
@@ -3489,7 +3512,7 @@ namespace Neo.IronLua
 				if (iVersion != this.version)
 					throw new InvalidOperationException();
 
-				if (entries[i].hashCode != -1)
+				if (entries[i].IsLive)
 					yield return new KeyValuePair<object, object>(entries[i].key, entries[i].value);
 			}
 		} // func IEnumerator<KeyValuePair<object, object>>
