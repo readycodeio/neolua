@@ -3355,6 +3355,10 @@ namespace Neo.IronLua
 			else if (next is float f)
 				next = (double)f;
 
+			// Integral floats in range are stored as integers, so a float cannot be their next cursor.
+			if (next is double d && LuaEmit.IsExactInteger(d))
+				return null;
+
 			int start;
 			if (next == null)
 				start = 0;
