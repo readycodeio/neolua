@@ -123,6 +123,7 @@ namespace Neo.IronLua
 
 			private Dictionary<string, LabelTarget> labels;
 			private List<(Token Name, LabelTarget Target, int Locals)> pendingGotos;
+			private Stack<(int Statements, int Locals)> labelPositions;
 
 			private LabelTarget FindLabel(string name)
 			{
@@ -148,8 +149,27 @@ namespace Neo.IronLua
 				pendingGotos.Add((name, target, variables?.Count ?? 0));
 			}
 
+			// A backward jump re-enters the declarations after its label. Give those
+			// locals fresh storage without disturbing captured locals before the label.
+			private void CloseLabelScopes()
+			{
+				while (labelPositions != null && labelPositions.Count > 0)
+				{
+					var (start, firstLocal) = labelPositions.Pop();
+					var count = (variables?.Count ?? 0) - firstLocal;
+					if (count == 0)
+						continue;
+
+					var body = Expression.Block(variables.GetRange(firstLocal, count), block.GetRange(start, block.Count - start));
+					variables.RemoveRange(firstLocal, count);
+					block.RemoveRange(start, block.Count - start);
+					block.Add(body);
+				}
+			}
+
 			public void FinishLabels()
 			{
+				CloseLabelScopes();
 				if (pendingGotos is null)
 					return;
 				foreach (var jump in pendingGotos)
@@ -165,6 +185,9 @@ namespace Neo.IronLua
 			{
 				if (FindLabel(name.Value) != null)
 					throw ParseError(name, $"Label '{name.Value}' already defined.");
+
+				if (atEnd)
+					CloseLabelScopes(); // A forward jump can skip all locals to reach a trailing label.
 
 				LabelTarget target = null;
 				if (pendingGotos != null)
@@ -186,6 +209,8 @@ namespace Neo.IronLua
 				if (target is null)
 					AddExpression(Expression.Label(target = Expression.Label(name.Value)));
 				(labels ??= new Dictionary<string, LabelTarget>()).Add(name.Value, target);
+				if (!atEnd)
+					(labelPositions ??= new Stack<(int, int)>()).Push((block.Count, variables?.Count ?? 0));
 			}
 
 			#endregion
@@ -739,7 +764,8 @@ namespace Neo.IronLua
 						break;
 				}
 			}
-			scope.FinishLabels();
+			if (code.Current.Typ != LuaToken.KwUntil) // repeat also includes its condition in the body scope
+				scope.FinishLabels();
 			if (scope.EmitDebug != LuaDebugLevel.None)
 				scope.AddExpression(Expression.ClearDebugInfo(code.Current.Start.Document)); // Clear debug info
 		} // func ParseBlock
@@ -2002,6 +2028,7 @@ namespace Neo.IronLua
 				ParseExpression(loopScope, code, InvokeResult.Object, loopScope.EmitExpressionDebug), typeof(bool));
 			loopScope.AddExpression(Expression.IfThenElse(condition,
 				Expression.Empty(), Expression.Goto(loopScope.ContinueLabel)));
+			loopScope.FinishLabels();
 
 			scope.AddExpression(Expression.Block(
 				Expression.Label(loopScope.ContinueLabel),

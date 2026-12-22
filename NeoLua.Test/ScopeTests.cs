@@ -34,6 +34,9 @@ namespace LuaDLR.Test
 		[DataRow("while i < 2 do", "end")]
 		[DataRow("repeat", "until x == 2")]
 		[DataRow("for j = 1, 2 do", "end")]
+		[DataRow("::again::", "if i < 2 then goto again end")]
+		[DataRow("repeat ::again::", "if i < 2 then goto again end until x == 2")]
+		[DataRow("do ::again:: if i == 2 then goto done end", "goto again ::done:: end")]
 		public void ClosuresCaptureEachIteration(string start, string finish)
 			=> TestCode($$"""
 				local f = {}
