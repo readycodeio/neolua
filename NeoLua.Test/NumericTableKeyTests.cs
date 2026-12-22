@@ -145,6 +145,15 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void NextRejectsFloatCursorForIntegerKey()
+		{
+			var t = new LuaTable { [0] = "a", [-1] = "b" };
+			Assert.AreEqual(-1, t.NextKey(0));
+			Assert.IsNull(t.NextKey(0.0));
+			Assert.IsNull(t.NextKey(0.0f));
+		}
+
+		[TestMethod]
 		public void NextAcceptsEquivalentIntegerStorageTypes()
 		{
 			TestCode("""
