@@ -152,13 +152,23 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void ProtectedCallCanStillReadTableDiagnostic()
+		public void ClrDiagnosticFormatsTableOnFirstMessageReadOnly()
 		{
-			TestCode("""
-				local reason = setmetatable({}, { __tostring = function() return "diagnostic" end })
-				local ok, message = pcall(function() error(reason, 0) end)
-				return ok, message
-				""", false, "diagnostic");
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment<LuaGlobal>();
+			var reason = env.DoChunk("""
+				calls = 0
+				return setmetatable({}, { __tostring = function()
+					calls = calls + 1
+					return "diagnostic"
+				end })
+				""", "test.lua")[0];
+			var error = Assert.ThrowsExactly<LuaRuntimeException>(() => LuaGlobal.LuaError(reason, 0));
+			Assert.AreEqual(0, env["calls"]);
+			Assert.AreEqual("diagnostic", error.Message);
+			Assert.AreEqual(1, env["calls"]);
+			Assert.AreEqual("diagnostic", error.Message);
+			Assert.AreEqual(1, env["calls"]);
 		}
 
 		[TestMethod]
