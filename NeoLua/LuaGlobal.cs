@@ -672,6 +672,15 @@ namespace Neo.IronLua
 		/// <param name="iBase"></param>
 		/// <returns></returns>
 		[LuaMember("tonumber")]
+		private object LuaToNumberResult(object v, int? iBase = null)
+		{
+			// A bare CLR null becomes zero Lua results. Lua tonumber returns one nil
+			// on failure and does not treat booleans as numbers.
+			var number = v is bool ? null : LuaToNumber(v, iBase);
+			return number ?? new LuaResult((object)null);
+		}
+
+		/// <summary>Convert a CLR value to a number, returning null on failure.</summary>
 		public object LuaToNumber(object v, int? iBase = null)
 		{
 			if (v == null)
