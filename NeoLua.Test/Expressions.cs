@@ -669,7 +669,7 @@ namespace LuaDLR.Test
 			TestExpr("15 // 3", 5);
 			TestExpr("5 / 2", 2.5);
 			TestExpr("5 // 2", 2);
-			TestExpr("5.2 // 2", (long)2);
+			TestExpr("5.2 // 2", 2.0);
 			TestExpr("5 % 2", 1);
 			TestExpr("5.2 % 2", 1.2);
 			TestExpr("2 ^ 0.5", 1.414);
@@ -702,7 +702,7 @@ namespace LuaDLR.Test
 
 				dynamic g = l.CreateEnvironment();
 				TestResult(g.dochunk("return a // b", "dummy", "a", 15, "b", 3), 5);
-				TestResult(g.dochunk("return a // b", "dummy", "a", 5.2, "b", 2), (long)2);
+				TestResult(g.dochunk("return a // b", "dummy", "a", 5.2, "b", 2), 2.0);
 
 				TestResult(g.dochunk("return a & b", "dummy", "a", 3.0, "b", 2), (long)2);
 				TestResult(g.dochunk("return a | b", "dummy", "a", 2.0, "b", 3), (long)3);
