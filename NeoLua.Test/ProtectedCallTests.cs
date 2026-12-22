@@ -171,5 +171,85 @@ namespace LuaDLR.Test
 			Assert.AreEqual(false, result[0]);
 			Assert.IsInstanceOfType<LuaRuntimeException>(result[1]);
 		}
+
+		[TestMethod]
+		public void DebugTracebackShowsTheOriginalFailureAndHonorsLevels()
+		{
+			using var lua = new Lua();
+			var result = lua.CreateEnvironment().DoChunk("""
+				local function failingFunction() error("boom", 0) end
+				local ok, trace = xpcall(failingFunction, debug.traceback)
+				local function currentFunction() return debug.traceback(nil, 2) end
+				return ok, trace, currentFunction(), debug.traceback(123, 100000), debug.traceback(nil, 0)
+				""", "test.lua");
+			Assert.AreEqual(5, result.Count);
+			Assert.AreEqual(false, result[0]);
+			StringAssert.StartsWith((string)result[1], "boom\nstack traceback:");
+			StringAssert.Contains((string)result[1], "failingFunction");
+			Assert.IsFalse(((string)result[2]).Contains("currentFunction"));
+			Assert.AreEqual("123\nstack traceback:", result[3]);
+			StringAssert.Contains((string)result[4], "debug.traceback");
+		}
+
+		[TestMethod]
+		public void DebugTracebackForwardsNonStringErrorsWithoutFormatting()
+			=> TestCode("""
+				local count = 0
+				local item = setmetatable({}, {__tostring = function() count = count + 1 end})
+				local ok, value = xpcall(error, debug.traceback, item)
+				local bad = pcall(debug.traceback, "message", false)
+				return ok, rawequal(item, value), count, bad, debug.traceback(false)
+				""", false, true, 0, false, false);
+
+		[TestMethod]
+		public void DebuggerSourceInformationAppearsWhenAvailable()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env.DefaultCompileOptions = ExceptionCompileOptions;
+			var result = env.DoChunk("""
+				local function fail() error("boom", 0) end
+				return xpcall(fail, debug.traceback)
+				""", "source.lua");
+			Assert.AreEqual(false, result[0]);
+			StringAssert.Contains((string)result[1], "source.lua:1");
+		}
+
+		[TestMethod]
+		public void ClrTracebackShowsManagedCausesAndTheirBoundaries()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["throwHost"] = new Action(() => throw new AggregateException(
+				new Exception("first"), new AggregateException(new Exception("second", new Exception("root")))));
+			var result = env.DoChunk("""
+				local function luaOrigin() throwHost() end
+				local function handler() return clr.traceback() end
+				return xpcall(luaOrigin, handler)
+				""", "test.lua");
+			Assert.AreEqual(2, result.Count);
+			Assert.AreEqual(false, result[0]);
+			var trace = (string)result[1];
+			StringAssert.Contains(trace, "luaOrigin");
+			StringAssert.Contains(trace, "AggregateException");
+			StringAssert.Contains(trace, "--- aggregate cause 1 ---");
+			StringAssert.Contains(trace, "--- aggregate cause 2 ---");
+			StringAssert.Contains(trace, "--- inner exception ---");
+			StringAssert.Contains(trace, "Exception: root");
+			Assert.IsFalse(trace.Contains("handler"));
+		}
+
+		[TestMethod]
+		public void CurrentTracebackWorksAsAFirstClassFunction()
+		{
+			using var lua = new Lua();
+			var result = lua.CreateEnvironment().DoChunk("""
+				local trace = clr.traceback
+				local function caller() return trace() end
+				return caller()
+				""", "test.lua");
+			Assert.AreEqual(1, result.Count);
+			StringAssert.Contains((string)result[0], "caller");
+		}
 	}
 }

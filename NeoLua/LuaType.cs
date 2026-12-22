@@ -146,6 +146,9 @@ namespace Neo.IronLua
 				var type = luaType.Type;
 				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value);
 
+				if (ReferenceEquals(luaType, Clr) && binder.Name == "traceback")
+					return new DynamicMetaObject(Expression.Constant((Func<string>)LuaTraceback.Clr), restrictions);
+
 				if (ReferenceEquals(luaType, Clr) && binder.Name == "exception")
 				{
 					// Read at execution time, never capture an exception in a cached rule.
