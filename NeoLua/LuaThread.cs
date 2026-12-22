@@ -20,6 +20,7 @@
 #endregion
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -58,6 +59,8 @@ namespace Neo.IronLua
 		private readonly object lockThread = new object();
 		private LuaResult currentArguments = null;
 		private LuaResult currentYield = null;
+		private volatile bool completed;
+		private LuaResult terminalResult;
 		private ManualResetEventSlim evYield = null;
 		private ManualResetEventSlim evResume = null;
 		private object lockResume = null;
@@ -123,6 +126,9 @@ namespace Neo.IronLua
 				Monitor.Enter(lockResume);
 			}
 
+			if (completed)
+				return this;
+
 			// set parameters
 			currentArguments = args;
 
@@ -132,7 +138,9 @@ namespace Neo.IronLua
 				evYield = new ManualResetEventSlim(false);
 
 				taskCancelExecute = new CancellationTokenSource();
-				taskExecute = Task.Factory.StartNew(ExecuteDelegate, taskCancelExecute.Token);
+				// Publish the task before yield() can look it up by Task.CurrentId.
+				taskExecute = new Task(ExecuteDelegate, taskCancelExecute.Token);
+				taskExecute.Start();
 			}
 			else if (evResume != null)
 			{
@@ -161,11 +169,12 @@ namespace Neo.IronLua
 					if (evYield != null)
 						evYield.Wait();
 
-					if (evResume == null)
+					if (completed)
 					{
-						evYield.Dispose();
-						evYield = null;
-						return new LuaResult(false, "cannot resume dead coroutine");
+						// Only the resume that ran the body receives its return values or error.
+						var result = terminalResult;
+						terminalResult = null;
+						return result ?? new LuaResult(false, "cannot resume dead coroutine");
 					}
 					else
 						return new LuaResult(true, currentYield);
@@ -212,10 +221,9 @@ namespace Neo.IronLua
 
 			// yield value
 			t.currentYield = args;
-			t.evYield.Set();
-
-			// wait for next arguments
+			// Reset before waking the caller so an immediate resume cannot be lost.
 			t.evResume.Reset();
+			t.evYield.Set();
 			t.evResume.Wait();
 
 			// return the arguments or stop the background thread
@@ -243,7 +251,14 @@ namespace Neo.IronLua
 
 			try
 			{
-				yield(new LuaResult(Lua.RtInvoke(target, currentArguments.Values)));
+				// A return completes the body. Only an explicit yield should suspend it.
+				terminalResult = new LuaResult(true, Lua.RtInvoke(target, currentArguments.Values));
+			}
+			catch (Exception ex)
+			{
+				// RtInvoke uses DynamicInvoke, which wraps exceptions thrown by the delegate.
+				var cause = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+				terminalResult = new LuaResult(false, cause is LuaRuntimeException lua ? lua.ErrorObject : cause);
 			}
 			finally
 			{
@@ -256,9 +271,11 @@ namespace Neo.IronLua
 				taskCancelExecute = null;
 
 				// dispose the events
+				currentArguments = null;
 				currentYield = LuaResult.Empty;
 				evResume.Dispose();
 				evResume = null;
+				completed = true;
 				evYield.Set();
 			}
 		} // proc ExecuteDelegate
@@ -297,7 +314,9 @@ namespace Neo.IronLua
 		{
 			get
 			{
-				if (taskExecute != null && Task.CurrentId.HasValue && taskExecute.Id == Task.CurrentId.Value)
+				if (completed)
+					return LuaThreadStatus.Dead;
+				if (taskExecute is Task activeTask && activeTask.Id == Task.CurrentId)
 					return LuaThreadStatus.Running;
 				else
 				{

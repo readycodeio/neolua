@@ -396,8 +396,10 @@ namespace Neo.IronLua
 			// level ist der StackTrace
 			if (message is Exception)
 				throw (Exception)message;
+			else if (message is LuaTable table)
+				throw new LuaRuntimeException(table, level);
 			else
-				throw new LuaRuntimeException(message?.ToString() ?? String.Empty, level, true);
+				throw new LuaRuntimeException(message?.ToString() ?? String.Empty, level, true) { ErrorObject = message };
 		} // proc LuaError
 
 		/// <summary></summary>
