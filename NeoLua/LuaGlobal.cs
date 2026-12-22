@@ -547,23 +547,45 @@ namespace Neo.IronLua
 		[LuaMember("rawequal")]
 		public static bool LuaRawEqual(object a, object b)
 		{
-			var aIsNull = a is null;
-			var bIsNull = b is null;
-			if (aIsNull && bIsNull)
-				return true;
-			else if (!(aIsNull || bIsNull))
+			if (a is null || b is null)
+				return a is null && b is null;
+			if (a is string text)
+				return b is string other && text == other;
+
+			var ta = a.GetType();
+			var tb = b.GetType();
+			if (ta == tb)
 			{
-				if (a.GetType() == b.GetType())
-				{
-					return a.GetType().GetTypeInfo().IsValueType
-						? Equals(a, b)
-						: ReferenceEquals(a, b);
-				}
-				else
-					return false;
+				// Object.Equals treats two NaNs as equal. Lua uses IEEE equality.
+				if (a is double d)
+					return d == (double)b;
+				if (a is float f)
+					return f == (float)b;
+				return ta.IsValueType ? Equals(a, b) : ReferenceEquals(a, b);
 			}
-			else
+
+			if (!LuaEmit.IsLuaNumber(ta) || !LuaEmit.IsLuaNumber(tb))
 				return false;
+
+			// Only numeric storage types can compare equal across different CLR types.
+			if (a is float or double)
+				(a, b) = (b, a);
+			if (b is float or double)
+			{
+				var number = Convert.ToDouble(b);
+				return a switch
+				{
+					double x => x == number,
+					float x => x == number,
+					ulong x => LuaEmit.EqualNumbers(x, number),
+					_ => LuaEmit.EqualNumbers(Convert.ToInt64(a), number)
+				};
+			}
+			if (a is ulong u)
+				return LuaEmit.EqualNumbers(Convert.ToInt64(b), u);
+			if (b is ulong v)
+				return LuaEmit.EqualNumbers(Convert.ToInt64(a), v);
+			return Convert.ToInt64(a) == Convert.ToInt64(b);
 		} // func LuaRawEqual
 
 		/// <summary></summary>

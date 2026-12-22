@@ -1024,7 +1024,9 @@ namespace Neo.IronLua
 
 			public bool SetValue(object newValue, bool markAsMethod)
 			{
-				if (comparerObject.Equals(newValue, value) && markAsMethod == isMethod)
+				// A table assignment must keep the actual reference even if __eq reports equality.
+				var unchanged = newValue is LuaTable ? ReferenceEquals(newValue, value) : comparerObject.Equals(newValue, value);
+				if (unchanged && markAsMethod == isMethod)
 					return false;
 
 				value = newValue;
@@ -3009,7 +3011,23 @@ namespace Neo.IronLua
 		/// <param name="arg"></param>
 		/// <returns></returns>
 		protected virtual bool OnEqual(object arg)
-			=> Equals(arg);
+		{
+			if (Object.ReferenceEquals(this, arg))
+				return true;
+			if (arg is not LuaTable other)
+				return Equals(arg);
+
+			// Lua 5.4 looks up __eq raw, left first. The right handler receives the same operand order.
+			var handler = metaTable?.GetMemberValue("__eq", rawGet: true)
+				?? other.metaTable?.GetMemberValue("__eq", rawGet: true);
+			if (handler is null)
+				return false;
+			if (!Lua.RtInvokeable(handler))
+				throw new LuaRuntimeException(String.Format(Properties.Resources.rsTableOperatorIncompatible, "__eq", "function"), 0, true);
+
+			var first = RtInvokeSiteCached(new object[] { null, handler, this, other })[0];
+			return first is not null and not false;
+		}
 
 		/// <summary></summary>
 		/// <param name="arg"></param>
@@ -4794,14 +4812,14 @@ namespace Neo.IronLua
 		/// <param name="arg"></param>
 		/// <returns></returns>
 		public static bool operator ==(LuaTable table, object arg)
-			=> table is null ? arg is null : table.Equals(arg);
+			=> table is null ? arg is null : table.OnEqual(arg);
 
 		/// <summary></summary>
 		/// <param name="table"></param>
 		/// <param name="arg"></param>
 		/// <returns></returns>
 		public static bool operator !=(LuaTable table, object arg)
-			=> table is null ? !(arg is null) : !table.Equals(arg);
+			=> table is null ? !(arg is null) : !table.OnEqual(arg);
 
 		/// <summary></summary>
 		/// <param name="table"></param>
