@@ -1511,8 +1511,11 @@ namespace Neo.IronLua
 		// Lua compares the integer exactly, even beyond the precision of a double.
 		// The upper bounds are exclusive because fitting the largest integer into a
 		// double would round it up to that bound.
+		internal static bool IsExactInteger(double f)
+			=> f >= long.MinValue && f < -(double)long.MinValue && double.IsInteger(f);
+
 		internal static bool EqualNumbers(long i, double f)
-			=> f >= long.MinValue && f < -(double)long.MinValue && double.IsInteger(f) && i == (long)f;
+			=> IsExactInteger(f) && i == (long)f;
 
 		internal static bool EqualNumbers(ulong i, double f)
 			=> f >= 0 && f < 18_446_744_073_709_551_616.0 && double.IsInteger(f) && i == (ulong)f;
