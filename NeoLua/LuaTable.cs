@@ -3088,7 +3088,7 @@ namespace Neo.IronLua
 				var argsEnlarged = new object[args.Length + 1];
 				argsEnlarged[0] = this;
 				Array.Copy(args, 0, argsEnlarged, 1, args.Length);
-				return TryInvokeMetaTableOperator<LuaResult>("__call", false, out var o, argsEnlarged) ? o : LuaResult.Empty;
+				return TryInvokeMetaTableOperator<LuaResult>("__call", true, out var o, argsEnlarged) ? o : LuaResult.Empty;
 			}
 		} // func OnCall
 

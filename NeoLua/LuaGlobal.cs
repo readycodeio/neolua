@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Dynamic;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -388,6 +389,15 @@ namespace Neo.IronLua
 		/// <param name="message"></param>
 		/// <param name="level"></param>
 		[LuaMember("error")]
+		private static void RaiseLuaError(object message, int level)
+		{
+			// A CLR exception passed as a Lua value is data, distinct from a host throw.
+			if (message is Exception)
+				throw new LuaRuntimeException("exception", level, true) { ErrorObject = message };
+			LuaError(message, level);
+		}
+
+		/// <summary>Raise a Lua error, rethrowing CLR exceptions supplied by the host.</summary>
 		public static void LuaError(object message, int level)
 		{
 			if (level == 0)
@@ -512,12 +522,13 @@ namespace Neo.IronLua
 			=> t?.NextKey(next);
 
 		/// <summary></summary>
-		/// <param name="target"></param>
-		/// <param name="args"></param>
-		/// <returns></returns>
 		[LuaMember("pcall")]
-		private LuaResult LuaPCall(object target, params object[] args)
-			=> LuaXPCall(target, null, args);
+		private LuaResult LuaPCall(params object[] args)
+		{
+			if (args.Length == 0)
+				throw new LuaRuntimeException("bad argument #1 to 'pcall' (value expected)", 1, true);
+			return ProtectedCall(args[0], null, args[1..]);
+		}
 
 		/// <summary></summary>
 		/// <param name="text"></param>
@@ -755,28 +766,100 @@ namespace Neo.IronLua
 				return clr ? v.GetType().FullName : "userdata";
 		} // func LuaType
 
-		/// <summary></summary>
-		/// <param name="target"></param>
-		/// <param name="msgh"></param>
-		/// <param name="args"></param>
-		/// <returns></returns>
 		[LuaMember("xpcall")]
-		private LuaResult LuaXPCall(object target, object msgh, params object[] args)
+		private LuaResult LuaXPCall(params object[] args)
 		{
-			// call the function save
+			if (args.Length < 2 || args[1] is not (Delegate or ILuaMethod))
+			{
+				var actual = args.Length < 2 ? "no value" : LuaTypeTest(args[1]);
+				throw new LuaRuntimeException($"bad argument #2 to 'xpcall' (function expected, got {actual})", 1, true);
+			}
+			return ProtectedCall(args[0], args[1], args[2..]);
+		}
+
+		// DynamicInvoke would catch and wrap the error before our filter could run.
+		// Compile the same DLR invocation as a Lua call, once per argument count.
+		private readonly Dictionary<int, Func<object, object[], object>> protectedSites = new();
+
+		private LuaResult InvokeProtected(object target, object[] args)
+		{
+			if (!Lua.RtInvokeable(target))
+				throw new LuaRuntimeException($"attempt to call a {LuaTypeTest(target)} value", 1, true);
+
+			Func<object, object[], object> site;
+			lock (protectedSites)
+			{
+				if (!protectedSites.TryGetValue(args.Length, out site))
+				{
+					var function = Expression.Parameter(typeof(object));
+					var values = Expression.Parameter(typeof(object[]));
+					var parameters = new Expression[args.Length + 1];
+					parameters[0] = function;
+					for (var i = 0; i < args.Length; i++)
+						parameters[i + 1] = Expression.ArrayIndex(values, Expression.Constant(i));
+					var call = Expression.Dynamic(GetInvokeBinder(new CallInfo(args.Length)), typeof(object), parameters);
+					site = Expression.Lambda<Func<object, object[], object>>(call, function, values).Compile();
+					protectedSites.Add(args.Length, site);
+				}
+			}
+			return new LuaResult(site(target, args));
+		}
+
+		// Nested metatable calls can still cross a DynamicInvoke boundary. A
+		// TargetInvocationException explicitly thrown by host code is itself the error.
+		private static Exception Unwrap(Exception error)
+		{
+			while (error is TargetInvocationException { InnerException: { } inner }
+				&& error.TargetSite?.DeclaringType?.Assembly == typeof(MethodBase).Assembly)
+				error = inner;
+			return error;
+		}
+
+		private static object ErrorValue(Exception error)
+			=> error switch
+			{
+				LuaRuntimeException luaError => luaError.ErrorObject,
+				DivideByZeroException => "attempt to divide by zero",
+				_ => error.Message
+			};
+
+		private LuaResult ProtectedCall(object target, object handler, object[] args)
+		{
+			object result = null;
 			try
 			{
-				return new LuaResult(true, RtInvokeSite(target, args));
+				return new LuaResult(true, InvokeProtected(target, args));
 			}
-			catch (TargetInvocationException e)
+			catch (Exception error) when (handler != null && HandleError(handler, error, out result))
 			{
-				return new LuaResult(false, msgh ?? e.InnerException.Message, e.InnerException);
+				return new LuaResult(false, result);
 			}
-			catch (Exception e)
+			catch (Exception error)
 			{
-				return new LuaResult(false, msgh ?? e.Message, e);
+				return new LuaResult(false, ErrorValue(Unwrap(error)));
 			}
-		} // func LuaXPCall
+		}
+
+		// The filter runs before the failing stack unwinds. Retry a failing message
+		// handler iteratively, so a permanently broken handler cannot overflow the stack.
+		private bool HandleError(object handler, Exception error, out object result)
+		{
+			for (var attempt = 0; attempt < 32; attempt++)
+			{
+				try
+				{
+					error = Unwrap(error);
+					result = InvokeProtected(handler, new[] { ErrorValue(error) })[0];
+					return true;
+				}
+				catch (Exception next)
+				{
+					error = next;
+				}
+			}
+			result = "error in error handling";
+			return true;
+		}
 
 		/// <summary></summary>
 		[LuaMember("_VERSION")]
