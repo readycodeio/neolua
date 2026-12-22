@@ -39,6 +39,11 @@ namespace Neo.IronLua
 
 		#endregion
 
+		// A private LuaMember getter provides the initial field value. Scripts
+		// can replace or remove _G without changing the chunk's _ENV binding.
+		[LuaMember("_G")]
+		private LuaGlobal GlobalTable => this;
+
 		#region -- void RegisterPackage -----------------------------------------------
 
 		/// <summary>Registers a type as an library.</summary>

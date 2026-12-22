@@ -38,7 +38,7 @@ namespace Neo.IronLua
 		private const string csReturnLabel = "#return";
 		private const string csBreakLabel = "#break";
 		private const string csContinueLabel = "#continue";
-		private const string csEnv = "_G";
+		private const string csEnv = "_ENV";
 		private const string csArgListP = "#arglistP";
 		private const string csArgList = "#arglist";
 		private const string csClr = "clr";
@@ -49,6 +49,8 @@ namespace Neo.IronLua
 		private class Scope
 		{
 			private readonly Scope parent;   // Parent-Scope, that is accessable
+			// Shadowing changes lookup, but earlier bindings can still be captured by closures.
+			private List<ParameterExpression> variables;
 			private Dictionary<string, Expression> scopeVariables = null; // local declared variables or const definitions
 			private readonly List<Expression> block = new List<Expression>();  // Instructions in the current block
 			private bool isBlockGenerated = false; // Is the block generated
@@ -78,6 +80,7 @@ namespace Neo.IronLua
 			/// <returns></returns>
 			public ParameterExpression RegisterVariable(ParameterExpression expr)
 			{
+				(variables ??= new List<ParameterExpression>()).Add(expr);
 				RegisterVariableOrConst(expr.Name, expr);
 				return expr;
 			} // proc RegisterVariable
@@ -85,7 +88,7 @@ namespace Neo.IronLua
 			public void RegisterConst(string name, ConstantExpression expr)
 				=> RegisterVariableOrConst(name, expr);
 
-			private void RegisterVariableOrConst(string name, Expression expr)
+			protected void RegisterVariableOrConst(string name, Expression expr)
 			{
 				if (scopeVariables is null)
 					scopeVariables = new Dictionary<string, Expression>();
@@ -117,6 +120,73 @@ namespace Neo.IronLua
 			/// <returns>Labeltarget</returns>
 			public virtual LabelTarget LookupLabel(Type type, string sName)
 				=> parent.LookupLabel(type, sName);
+
+			private Dictionary<string, LabelTarget> labels;
+			private List<(Token Name, LabelTarget Target, int Locals)> pendingGotos;
+
+			private LabelTarget FindLabel(string name)
+			{
+				if (labels != null && labels.TryGetValue(name, out var label))
+					return label;
+				return this is LambdaScope ? null : parent.FindLabel(name);
+			}
+
+			public void AddGoto(Token name)
+			{
+				var target = FindLabel(name.Value);
+				if (target is null)
+				{
+					target = Expression.Label(name.Value);
+					QueueGoto(name, target);
+				}
+				AddExpression(Expression.Goto(target));
+			}
+
+			private void QueueGoto(Token name, LabelTarget target)
+			{
+				pendingGotos ??= new List<(Token, LabelTarget, int)>();
+				pendingGotos.Add((name, target, variables?.Count ?? 0));
+			}
+
+			public void FinishLabels()
+			{
+				if (pendingGotos is null)
+					return;
+				foreach (var jump in pendingGotos)
+				{
+					if (this is LambdaScope)
+						throw ParseError(jump.Name, $"No visible label '{jump.Name.Value}' for goto.");
+					// Discard locals from the block we are leaving, then track the enclosing locals.
+					parent.QueueGoto(jump.Name, jump.Target);
+				}
+			}
+
+			public void AddLabel(Token name, bool atEnd)
+			{
+				if (FindLabel(name.Value) != null)
+					throw ParseError(name, $"Label '{name.Value}' already defined.");
+
+				LabelTarget target = null;
+				if (pendingGotos != null)
+				{
+					// A forward jump can come from an already built inner block. Bind all
+					// its expression-tree targets at the same position in this block.
+					for (var i = pendingGotos.Count - 1; i >= 0; i--)
+					{
+						var jump = pendingGotos[i];
+						if (jump.Name.Value != name.Value)
+							continue;
+						if (!atEnd && jump.Locals < (variables?.Count ?? 0))
+							throw ParseError(jump.Name, $"Goto '{name.Value}' jumps into the scope of local '{variables[jump.Locals].Name}'.");
+						target = jump.Target;
+						AddExpression(Expression.Label(target));
+						pendingGotos.RemoveAt(i);
+					}
+				}
+				if (target is null)
+					AddExpression(Expression.Label(target = Expression.Label(name.Value)));
+				(labels ??= new Dictionary<string, LabelTarget>()).Add(name.Value, target);
+			}
 
 			#endregion
 
@@ -180,7 +250,7 @@ namespace Neo.IronLua
 			/// <summary>Return type of the current Lambda-Scope</summary>
 			public virtual Type ReturnType => parent.ReturnType;
 			/// <summary></summary>
-			public ParameterExpression[] Variables => scopeVariables is null ? new ParameterExpression[0] : (from v in scopeVariables.Values where v is ParameterExpression select (ParameterExpression)v).ToArray();
+			public ParameterExpression[] Variables => variables?.ToArray() ?? Array.Empty<ParameterExpression>();
 
 			public virtual bool ActivateRethrow => parent != null && parent.ActivateRethrow;
 		} // class Scope
@@ -245,8 +315,6 @@ namespace Neo.IronLua
 #endif
 			private LabelTarget returnLabel;
 			private Expression returnDefaultValue;
-			private Dictionary<string, LabelTarget> labels = null;
-			private Dictionary<string, ParameterExpression> parameters = new Dictionary<string, ParameterExpression>();
 
 			#region -- Ctor -----------------------------------------------------------------
 
@@ -270,18 +338,11 @@ namespace Neo.IronLua
 			/// <param name="name">Name of the argument</param>
 			/// <returns>Access to the argument</returns>
 			public ParameterExpression RegisterParameter(Type type, string name)
-				=> parameters[name] = Expression.Parameter(type, name);
-
-			/// <summary>Lookup the variables and arguments.</summary>
-			/// <param name="name">Name of the parameter/variable.</param>
-			/// <param name="isLocalOnly"></param>
-			/// <returns></returns>
-			public override Expression LookupExpression(string name, bool isLocalOnly = false)
 			{
-				if (parameters.TryGetValue(name, out var p))
-					return p;
-				return base.LookupExpression(name, isLocalOnly);
-			} // func LookupParameter
+				var parameter = Expression.Parameter(type, name);
+				RegisterVariableOrConst(name, parameter);
+				return parameter;
+			}
 
 			#endregion
 
@@ -291,20 +352,7 @@ namespace Neo.IronLua
 			{
 				if (name == csReturnLabel)
 					return returnLabel;
-				if (labels is null)
-					labels = new Dictionary<string, LabelTarget>();
-				if (type is null)
-					type = typeof(void);
-
-				// Lookup the label
-				if (labels.TryGetValue(name, out var l))
-					return l;
-
-				// Create the label, if it is not internal
-				if (name[0] == '#')
-					throw new ArgumentException("Internal label does not exist.");
-
-				return labels[name] = Expression.Label(type, name);
+				throw new ArgumentException("Internal label does not exist.");
 			} // func LookupLabel
 
 			#endregion
@@ -571,7 +619,7 @@ namespace Neo.IronLua
 		/// <summary>Parses the chunk to an function.</summary>
 		/// <param name="runtime">Binder</param>
 		/// <param name="options">Compile options for the script.</param>
-		/// <param name="hasEnvironment">Creates the _G parameter.</param>
+		/// <param name="hasEnvironment">Bind the initial _ENV to the chunk environment.</param>
 		/// <param name="code">Lexer for the code.</param>
 		/// <param name="typeDelegate">Type for the delegate. <c>null</c>, for an automatic type</param>
 		/// <param name="returnType">Defines the return type of the chunk.</param>
@@ -586,7 +634,11 @@ namespace Neo.IronLua
 
 			// Registers the global LuaTable
 			if (hasEnvironment)
-				parameters.Add(globalScope.RegisterParameter(typeof(LuaTable), csEnv));
+			{
+				var environment = Expression.Parameter(typeof(LuaTable), "#environment");
+				parameters.Add(environment);
+				globalScope.AddExpression(Expression.Assign(globalScope.RegisterVariable(typeof(object), csEnv), environment));
+			}
 
 			if (args != null)
 			{
@@ -687,6 +739,7 @@ namespace Neo.IronLua
 						break;
 				}
 			}
+			scope.FinishLabels();
 			if (scope.EmitDebug != LuaDebugLevel.None)
 				scope.AddExpression(Expression.ClearDebugInfo(code.Current.Start.Document)); // Clear debug info
 		} // func ParseBlock
@@ -882,19 +935,8 @@ namespace Neo.IronLua
 				{
 					ParseIdentifierAndType(scope, code, out var tVar, out var typeVar);
 
-					if (scope.LookupExpression(tVar.Value, true) is not ParameterExpression exprVar)
-					{
-						registerLocals ??= new List<ParameterExpression>();
-						if (registerLocals.Find(e => e.Name == tVar.Value) is ParameterExpression localExpr)
-							exprVar = localExpr;
-						else
-						{
-							exprVar = Expression.Variable(typeVar, tVar.Value);
-							registerLocals.Add(exprVar);
-						}
-					}
-					else if (exprVar.Type != typeVar)
-						throw ParseError(tVar, Properties.Resources.rsParseTypeRedef);
+					var exprVar = Expression.Variable(typeVar, tVar.Value);
+					(registerLocals ??= new List<ParameterExpression>()).Add(exprVar);
 
 					var prefixMemberInfo = new PrefixMemberInfo(tVar, exprVar, null, null, null);
 					prefixes.Add(prefixMemberInfo);
@@ -1786,19 +1828,26 @@ namespace Neo.IronLua
 			// goto Identifier
 			FetchToken(LuaToken.KwGoto, code);
 
-			var t = FetchToken(LuaToken.Identifier, code);
-			scope.AddExpression(Expression.Goto(scope.LookupLabel(null, t.Value)));
+			scope.AddGoto(FetchToken(LuaToken.Identifier, code));
 		} // proc ParseGoto
 
 		private static void ParseLabel(Scope scope, ILuaLexer code)
 		{
-			// ::identifier::
-			FetchToken(LuaToken.ColonColon, code);
+			// Consecutive labels and semicolons are empty statements. Trailing labels
+			// lie outside the block's locals, except before a repeat loop's condition.
+			var names = new List<Token>();
+			do
+			{
+				FetchToken(LuaToken.ColonColon, code);
+				names.Add(FetchToken(LuaToken.Identifier, code));
+				FetchToken(LuaToken.ColonColon, code);
+				while (code.Current.Typ == LuaToken.Semicolon)
+					code.Next();
+			} while (code.Current.Typ == LuaToken.ColonColon);
 
-			// Erzeuge das Label
-			scope.AddExpression(Expression.Label(scope.LookupLabel(null, FetchToken(LuaToken.Identifier, code).Value)));
-
-			FetchToken(LuaToken.ColonColon, code);
+			var atEnd = code.Current.Typ is LuaToken.KwEnd or LuaToken.KwElse or LuaToken.KwElseif or LuaToken.Eof;
+			foreach (var name in names)
+				scope.AddLabel(name, atEnd);
 		} // proc ParseLabel
 
 		#endregion
@@ -1894,6 +1943,8 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.BracketClose, code);
 			}
 
+			outerScope.FinishLabels(); // The disposable-variable scope has no ParseBlock of its own.
+
 			// build finally block
 			if (exprDispose != null && exprDispose.Length > 0)
 			{
@@ -1921,57 +1972,42 @@ namespace Neo.IronLua
 
 		private static void ParseWhileLoop(Scope scope, ILuaLexer code)
 		{
-			// while expr do block end;
 			var loopScope = new LoopScope(scope);
-
-			// get the expression
 			FetchToken(LuaToken.KwWhile, code);
+			var condition = ConvertExpression(scope.Runtime, code.Current,
+				ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug), typeof(bool));
 
-			loopScope.AddExpression(Expression.Label(loopScope.ContinueLabel));
-			loopScope.AddExpression(
-				Expression.IfThenElse(
-					ConvertExpression(scope.Runtime, code.Current, ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug), typeof(bool)),
-					Expression.Empty(),
-					Expression.Goto(loopScope.BreakLabel)
-				)
-			);
-
-			// append the block
 			FetchToken(LuaToken.KwDo, code);
 			ParseBlock(loopScope, code);
 			FetchToken(LuaToken.KwEnd, code);
 
-			// goto continue
-			loopScope.AddExpression(Expression.Goto(loopScope.ContinueLabel));
-			loopScope.AddExpression(Expression.Label(loopScope.BreakLabel));
-
-			scope.AddExpression(loopScope.ExpressionBlock);
+			// Re-enter the body block on each iteration so captured locals get fresh storage.
+			scope.AddExpression(Expression.Block(
+				Expression.Label(loopScope.ContinueLabel),
+				Expression.IfThenElse(condition, loopScope.ExpressionBlock, Expression.Goto(loopScope.BreakLabel)),
+				Expression.Goto(loopScope.ContinueLabel),
+				Expression.Label(loopScope.BreakLabel)
+			));
 		} // func ParseWhileLoop
 
 		private static void ParseRepeatLoop(Scope scope, ILuaLexer code)
 		{
 			var loopScope = new LoopScope(scope);
-
-			// continue label
-			loopScope.AddExpression(Expression.Label(loopScope.ContinueLabel));
-
-			// loop content
 			FetchToken(LuaToken.KwRepeat, code);
 			ParseBlock(loopScope, code);
 
-			// get the loop expression
+			// The condition can still see this iteration's locals.
 			FetchToken(LuaToken.KwUntil, code);
-			loopScope.AddExpression(
-				Expression.IfThenElse(
-					ConvertExpression(scope.Runtime, code.Current, ParseExpression(loopScope, code, InvokeResult.Object, loopScope.EmitExpressionDebug), typeof(bool)),
-					Expression.Empty(),
-					Expression.Goto(loopScope.ContinueLabel)
-				)
-			);
+			var condition = ConvertExpression(scope.Runtime, code.Current,
+				ParseExpression(loopScope, code, InvokeResult.Object, loopScope.EmitExpressionDebug), typeof(bool));
+			loopScope.AddExpression(Expression.IfThenElse(condition,
+				Expression.Empty(), Expression.Goto(loopScope.ContinueLabel)));
 
-			loopScope.AddExpression(Expression.Label(loopScope.BreakLabel));
-
-			scope.AddExpression(loopScope.ExpressionBlock);
+			scope.AddExpression(Expression.Block(
+				Expression.Label(loopScope.ContinueLabel),
+				loopScope.ExpressionBlock,
+				Expression.Label(loopScope.BreakLabel)
+			));
 		} // func ParseRepeatLoop
 
 		private static void ParseForLoop(Scope scope, ILuaLexer code)
@@ -2211,17 +2247,11 @@ namespace Neo.IronLua
 			{
 				var t = FetchToken(LuaToken.Identifier, code);
 
-				var funcVar = scope.LookupExpression(t.Value) as ParameterExpression;
-				Expression exprFunction;
-				if (funcVar is null)
-				{
-					exprFunction = ParseLamdaDefinition(scope, code, t.Value, false,
-						typeDelegate => funcVar = scope.RegisterVariable(typeDelegate, t.Value)
-					);
-				}
-				else
-					exprFunction = ParseLamdaDefinition(scope, code, t.Value, false, null);
-					
+				// A local function introduces its own binding before parsing its body for recursion.
+				ParameterExpression funcVar = null;
+				var exprFunction = ParseLamdaDefinition(scope, code, t.Value, false,
+					typeDelegate => funcVar = scope.RegisterVariable(typeDelegate, t.Value)
+				);
 				scope.AddExpression(Expression.Assign(funcVar, exprFunction));
 			}
 			else // Function that is assigned to a table. A chain of identifiers is allowed.
