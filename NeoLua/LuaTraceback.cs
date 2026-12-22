@@ -79,7 +79,7 @@ namespace Neo.IronLua
 					continue;
 
 				if (frame.Type == LuaStackFrameType.Lua ||
-					(method.DeclaringType == null && method is MethodInfo info && info.ReturnType == typeof(LuaResult)))
+					(method is MethodInfo info && LuaEmit.IsLuaFunction(info)))
 				{
 					if (skip-- > 0)
 						continue;

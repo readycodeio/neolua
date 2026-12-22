@@ -251,5 +251,71 @@ namespace LuaDLR.Test
 			Assert.AreEqual(1, result.Count);
 			StringAssert.Contains((string)result[0], "caller");
 		}
+
+		[TestMethod]
+		public void ClrArraysAreSingleLuaArgumentsEvenInVarargHandlers()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["payload"] = new[] { 1, 2, 3 };
+			env["functions"] = new object[] { new Func<bool>(() => true) };
+			env["length"] = new Func<int[], int>(values => values.Length);
+			TestResult(env.DoChunk("""
+				local callable = pcall(functions)
+				local function count(...) return select("#", ...) end
+				local ok, n = xpcall(error, count, payload)
+				local success, m = pcall(count, payload)
+				return callable, ok, n, success, m, length(payload)
+				""", "test.lua"), false, false, 1, true, 1, 3);
+		}
+
+		[TestMethod]
+		public void VoidMethodsReturnOnlyTheSuccessFlag()
+			=> TestCode("""
+				local keep = clr.System.GC.KeepAlive
+				return select("#", pcall(keep, 1)), xpcall(keep, error, 1)
+				""", 1, true);
+
+		[TestMethod]
+		public void HandlerCannotSuspendWhileTheClrIsDispatchingAnException()
+			=> TestCode("""
+				local seen = false
+				local co = coroutine.create(function()
+					return xpcall(error, function(e)
+						if not seen then
+							seen = true
+							return coroutine.yield("inside")
+						end
+						return e
+					end, 42)
+				end)
+				local started, ok, value = coroutine.resume(co)
+				if coroutine.status(co) == "suspended" then coroutine.resume(co) end
+				return started, ok, value
+				""", true, false, "attempt to yield across a C-call boundary");
+
+		private sealed class Unprintable
+		{
+			internal int Calls;
+			public override string ToString()
+			{
+				Calls++;
+				throw new InvalidOperationException();
+			}
+		}
+
+		[TestMethod]
+		public void ErrorDoesNotFormatHostValues()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var payload = new Unprintable();
+			env["payload"] = payload;
+			var result = env.DoChunk("return pcall(error, payload)", "test.lua");
+			Assert.AreEqual(0, payload.Calls);
+			Assert.AreEqual(2, result.Count);
+			Assert.AreEqual(false, result[0]);
+			Assert.AreSame(payload, result[1]);
+		}
 	}
 }

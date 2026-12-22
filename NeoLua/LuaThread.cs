@@ -209,6 +209,10 @@ namespace Neo.IronLua
 		/// <returns>New parameter.</returns>
 		public static LuaResult yield(object[] args)
 		{
+			// xpcall handlers execute in CLR exception filters and cannot suspend.
+			if (LuaErrorScope.Current != null)
+				throw new LuaRuntimeException("attempt to yield across a C-call boundary", 1, true);
+
 			// search for the correct thread
 			LuaThread t = null;
 			lock (luaThreads)

@@ -1923,7 +1923,7 @@ namespace Neo.IronLua
 						mo => mo.LimitType,
 						true
 					),
-					typeReturn
+					typeReturn, forResult: true
 				);
 			}
 			catch (LuaEmitException e)

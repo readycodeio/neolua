@@ -392,24 +392,15 @@ namespace Neo.IronLua
 		private static void RaiseLuaError(object message, int level)
 		{
 			// A CLR exception passed as a Lua value is data, distinct from a host throw.
-			if (message is Exception)
-				throw new LuaRuntimeException("exception", level, true) { ErrorObject = message };
-			LuaError(message, level);
+			throw new LuaRuntimeException(message, level == 0 ? 1 : level);
 		}
 
 		/// <summary>Raise a Lua error, rethrowing CLR exceptions supplied by the host.</summary>
 		public static void LuaError(object message, int level)
 		{
-			if (level == 0)
-				level = 1;
-
-			// level ist der StackTrace
-			if (message is Exception)
-				throw (Exception)message;
-			else if (message is LuaTable table)
-				throw new LuaRuntimeException(table, level);
-			else
-				throw new LuaRuntimeException(message?.ToString() ?? String.Empty, level, true) { ErrorObject = message };
+			if (message is Exception error)
+				throw error;
+			RaiseLuaError(message, level);
 		} // proc LuaError
 
 		/// <summary></summary>
@@ -523,7 +514,7 @@ namespace Neo.IronLua
 
 		/// <summary></summary>
 		[LuaMember("pcall")]
-		private LuaResult LuaPCall(params object[] args)
+		private LuaResult LuaPCall([LuaArgumentList] params object[] args)
 		{
 			if (args.Length == 0)
 				throw new LuaRuntimeException("bad argument #1 to 'pcall' (value expected)", 1, true);
@@ -767,7 +758,7 @@ namespace Neo.IronLua
 		} // func LuaType
 
 		[LuaMember("xpcall")]
-		private LuaResult LuaXPCall(params object[] args)
+		private LuaResult LuaXPCall([LuaArgumentList] params object[] args)
 		{
 			if (args.Length < 2 || args[1] is not (Delegate or ILuaMethod))
 			{
