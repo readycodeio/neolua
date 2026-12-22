@@ -759,7 +759,7 @@ namespace Neo.IronLua
 			{
 				exprReturnValue = Expression.New(Lua.ResultConstructorInfoArgN,
 					Expression.NewArrayInit(typeof(object),
-						from c in exprs select Expression.Convert(c, typeof(object))
+						from c in exprs select Lua.EnsureType(c, typeof(object))
 					)
 				);
 			}
@@ -1360,7 +1360,7 @@ namespace Neo.IronLua
 				return Expression.Constant(0, Lua.GetIntegerType(runtime.NumberType));
 			else
 			{
-				var v = Lua.RtParseNumber(number, runtime.FloatType == LuaFloatType.Double, false);
+				var v = Lua.RtParseLuaNumber(number, runtime.FloatType == LuaFloatType.Double);
 				if (v != null)
 					return Expression.Constant(v);
 				else
@@ -1420,18 +1420,49 @@ namespace Neo.IronLua
 
 		private static Expression ParseExpressionAnd(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{
-			// exprAnd ::= exprBitOr { and exprBitOr }
-			var expr = ParseExpressionBitOr(scope, code, result, ref doWrap);
+			// exprAnd ::= exprCmp { and exprCmp }
+			var expr = ParseExpressionCmp(scope, code, result, ref doWrap);
 
 			while (code.Current.Typ == LuaToken.KwAnd)
 			{
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.AndAlso, expr, ParseExpressionBitOr(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.AndAlso, expr, ParseExpressionCmp(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 
 			return expr;
 		} // func ParseExpressionAnd
+
+		private static Expression ParseExpressionCmp(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
+		{
+			// exprCmp ::= exprBitOr { ( < | > | <= | >= | ~= | == ) exprBitOr }
+			var tStart = code.Current;
+			var expr = ParseExpressionBitOr(scope, code, result, ref doWrap);
+
+			while (true)
+			{
+				var tokenTyp = code.Current.Typ;
+				ExpressionType exprTyp;
+				if (tokenTyp == LuaToken.Lower)
+					exprTyp = ExpressionType.LessThan;
+				else if (tokenTyp == LuaToken.Greater)
+					exprTyp = ExpressionType.GreaterThan;
+				else if (tokenTyp == LuaToken.LowerEqual)
+					exprTyp = ExpressionType.LessThanOrEqual;
+				else if (tokenTyp == LuaToken.GreaterEqual)
+					exprTyp = ExpressionType.GreaterThanOrEqual;
+				else if (tokenTyp == LuaToken.NotEqual)
+					exprTyp = ExpressionType.NotEqual;
+				else if (tokenTyp == LuaToken.Equal)
+					exprTyp = ExpressionType.Equal;
+				else
+					return expr;
+				code.Next();
+
+				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionBitOr(scope, code, InvokeResult.Object, ref doWrap));
+				doWrap |= true;
+			}
+		} // func ParseExpressionCmp
 
 		private static Expression ParseExpressionBitOr(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{
@@ -1471,15 +1502,15 @@ namespace Neo.IronLua
 
 		private static Expression ParseExpressionBitAnd(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{
-			// exprBitAnd ::= exprCmp { & exprCmp }
-			var expr = ParseExpressionCmp(scope, code, result, ref doWrap);
+			// exprBitAnd ::= exprShift { & exprShift }
+			var expr = ParseExpressionShift(scope, code, result, ref doWrap);
 
 			while (code.Current.Typ == LuaToken.BitAnd)
 			{
 				code.Next();
 				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.And,
 					expr,
-					ParseExpressionCmp(scope, code, InvokeResult.Object, ref doWrap)
+					ParseExpressionShift(scope, code, InvokeResult.Object, ref doWrap)
 				);
 				doWrap |= true;
 			}
@@ -1487,65 +1518,10 @@ namespace Neo.IronLua
 			return expr;
 		} // func ParseExpressionBitAnd
 
-		private static Expression ParseExpressionCmp(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
-		{
-			// expCmd ::= expCon { ( < | > | <= | >= | ~= | == ) expCon }
-			var tStart = code.Current;
-			var expr = ParseExpressionCon(scope, code, result, ref doWrap);
-
-			while (true)
-			{
-				var tokenTyp = code.Current.Typ;
-				ExpressionType exprTyp;
-				if (tokenTyp == LuaToken.Lower)
-					exprTyp = ExpressionType.LessThan;
-				else if (tokenTyp == LuaToken.Greater)
-					exprTyp = ExpressionType.GreaterThan;
-				else if (tokenTyp == LuaToken.LowerEqual)
-					exprTyp = ExpressionType.LessThanOrEqual;
-				else if (tokenTyp == LuaToken.GreaterEqual)
-					exprTyp = ExpressionType.GreaterThanOrEqual;
-				else if (tokenTyp == LuaToken.NotEqual)
-					exprTyp = ExpressionType.NotEqual;
-				else if (tokenTyp == LuaToken.Equal)
-					exprTyp = ExpressionType.Equal;
-				else
-					return expr;
-				code.Next();
-
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionCon(scope, code, InvokeResult.Object, ref doWrap));
-				doWrap |= true;
-			}
-		} // func ParseExpressionCmp
-
-		private static Expression ParseExpressionCon(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
-		{
-			// exprCon::= exprShift { '..' exprShift }
-			var exprs = new List<Expression>
-			{
-				ParseExpressionShift(scope, code, result, ref doWrap)
-			};
-
-			while (code.Current.Typ == LuaToken.DotDot)
-			{
-				code.Next();
-				exprs.Add(ParseExpressionShift(scope, code, InvokeResult.Object, ref doWrap));
-			}
-
-			// Erzeuge Concat
-			if (exprs.Count > 1)
-			{
-				doWrap |= true;
-				return ConcatOperationExpression(scope.Runtime, code.Current, exprs.ToArray());
-			}
-			else
-				return exprs[0];
-		} // func ParseExpressionCon
-
 		private static Expression ParseExpressionShift(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{
-			// exprBitAnd ::= exprCmp { ( << | >> ) exprCmp }
-			var expr = ParseExpressionPlus(scope, code, result, ref doWrap);
+			// exprShift ::= exprCon { ( << | >> ) exprCon }
+			var expr = ParseExpressionCon(scope, code, result, ref doWrap);
 
 			while (true)
 			{
@@ -1560,10 +1536,34 @@ namespace Neo.IronLua
 					return expr;
 
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionPlus(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionCon(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 		} // func ParseExpressionShift
+
+		private static Expression ParseExpressionCon(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
+		{
+			// exprCon::= exprPlus { '..' exprPlus }
+			var exprs = new List<Expression>
+			{
+				ParseExpressionPlus(scope, code, result, ref doWrap)
+			};
+
+			while (code.Current.Typ == LuaToken.DotDot)
+			{
+				code.Next();
+				exprs.Add(ParseExpressionPlus(scope, code, InvokeResult.Object, ref doWrap));
+			}
+
+			// Erzeuge Concat
+			if (exprs.Count > 1)
+			{
+				doWrap |= true;
+				return ConcatOperationExpression(scope.Runtime, code.Current, exprs.ToArray());
+			}
+			else
+				return exprs[0];
+		} // func ParseExpressionCon
 
 		private static Expression ParseExpressionPlus(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{

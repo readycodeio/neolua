@@ -144,8 +144,8 @@ namespace Neo.IronLua
 
 		/// <summary>Create a new lua-script-manager.</summary>
 		public Lua()
+			: this(LuaIntegerType.Int64, LuaFloatType.Double)
 		{
-			numberType = (int)(IntPtr.Size == 4 ? LuaIntegerType.Int32 : LuaIntegerType.Int64) | (int)LuaFloatType.Double;
 		} // ctor
 
 		/// <summary>Create a new lua-script-manager.</summary>

@@ -676,7 +676,12 @@ namespace Neo.IronLua
 		{
 			// A bare CLR null becomes zero Lua results. Lua tonumber returns one nil
 			// on failure and does not treat booleans as numbers.
-			var number = v is bool ? null : LuaToNumber(v, iBase);
+			var number = v switch
+			{
+				string text => Lua.RtParseLuaNumber(text, lua.FloatType == LuaFloatType.Double, iBase),
+				bool => null,
+				_ => LuaToNumber(v, iBase)
+			};
 			return number ?? new LuaResult((object)null);
 		}
 
@@ -732,7 +737,7 @@ namespace Neo.IronLua
 		{
 			if (v == null)
 				return "nil";
-			else if (v is int || v is double)
+			else if (v is int or long or double)
 				return "number";
 			else if (v is string)
 				return "string";
