@@ -176,11 +176,8 @@ assert((1>=1) and not(1>=2) and (2>=1))
 assert(('a'>='a') and not('a'>='b') and ('b'>='a'))
 
 -- testing mod operator
--- NeoLua: I do not logic behind this.
---assert(-4%3 == 2)
---assert(4%-3 == -2)
-assert(-4%3 == -1)
-assert(4%-3 == 1)
+assert(-4%3 == 2)
+assert(4%-3 == -2)
 assert(math.pi - math.pi % 1 == 3)
 assert(math.pi - math.pi % 0.001 == 3.141)
 
