@@ -317,12 +317,7 @@ namespace Neo.IronLua
 				{
 					var arg = indexes[0];
 
-					if (arg.Value == null)
-					{
-						expr = Lua.ThrowExpression(Properties.Resources.rsTableKeyNotNullable, typeof(object));
-						restrictions = restrictions.Merge(BindingRestrictions.GetInstanceRestriction(arg.Expression, null));
-					}
-					else if (IsIndexKey(arg.LimitType)) // integer access
+					if (IsIndexKey(arg.LimitType)) // integer access
 					{
 						expr = Expression.Call(Lua.EnsureType(Expression, typeof(LuaTable)), Lua.TableSetValueKeyIntMethodInfo,
 							ConvertToIndexKey(arg),
@@ -1875,7 +1870,7 @@ namespace Neo.IronLua
 		{
 			if (metaTable is object)
 			{
-				var o = metaTable["__changed"];
+				var o = metaTable.GetMemberValue("__changed", rawGet: true);
 				if (Lua.RtInvokeable(o))
 					RtInvokeSite(o, this, propertyName);
 			}
@@ -2461,7 +2456,12 @@ namespace Neo.IronLua
 		public object SetValue(object key, object value, bool rawSet = false)
 		{
 			if (key == null)
+			{
+				// A function can handle nil keys even though a table cannot store them.
+				if (!rawSet && OnNewIndex(key, value))
+					return value;
 				throw new ArgumentNullException(Properties.Resources.rsTableKeyNotNullable);
+			}
 			else if (TryGetIndex(key, out var index, out var hashKey))
 				return SetArrayValue(index, value, rawSet, key);
 			else if (key is string memberKey) // belongs to the member list
@@ -3071,14 +3071,40 @@ namespace Neo.IronLua
 			if (metaTable is null)
 				return false;
 
-			var o = metaTable["__newindex"];
-			if (Lua.RtInvokeable(o))
+			// Follow table redirects iteratively, with Lua 5.4's limit per assignment.
+			// A function may itself start another independent assignment.
+			var table = this;
+			for (var depth = 0; depth < 2000; depth++)
 			{
-				RtInvokeSite(o, this, key, value);
+				var handler = table.metaTable?.GetMemberValue("__newindex", rawGet: true);
+				if (handler == null)
+				{
+					if (ReferenceEquals(table, this))
+						return false;
+					// Preserve host OnNewIndex overrides on destinations without a metatable.
+					table.SetValue(key, value, rawSet: table.metaTable != null);
+					return true;
+				}
+
+				if (handler is LuaTable target)
+				{
+					if (target.GetValue(key, rawGet: true) != null)
+					{
+						target.SetValue(key, value, rawSet: true);
+						return true;
+					}
+					table = target;
+					continue;
+				}
+
+				if (!Lua.RtInvokeable(handler))
+					throw new LuaRuntimeException($"attempt to index a {LuaGlobal.LuaTypeTest(handler)} value", 1, true);
+				table.InvokeDirect(handler, new[] { table, key, value });
 				return true;
 			}
-			return false;
-		} // func OnIndex
+
+			throw new LuaRuntimeException("'__newindex' chain too long; possible loop", 1, true);
+		} // func OnNewIndex
 
 		/// <summary></summary>
 		/// <param name="args"></param>
