@@ -71,6 +71,8 @@ namespace Neo.IronLua
 
 			try
 			{
+				// Host re-entry into a separate script starts with no active handler.
+				using var scope = new LuaErrorScope(null);
 				var r = chunk.DynamicInvoke(args);
 				return r is LuaResult ? (LuaResult)r : new LuaResult(r);
 			}

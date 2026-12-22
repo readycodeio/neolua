@@ -125,5 +125,51 @@ namespace LuaDLR.Test
 			env["fail"] = new Action(() => throw new DivideByZeroException());
 			TestResult(env.DoChunk("return pcall(fail)", "test.lua"), false, "attempt to divide by zero");
 		}
+
+		[TestMethod]
+		public void NestedHandlersRestoreExceptionAfterSuccessAndFailure()
+			=> TestCode("""
+				local function handle()
+					local outer = clr.exception
+					local _, inner = xpcall(error, function() return clr.exception end, "inner")
+					pcall(error, "ignored")
+					local write = pcall(function() clr.exception = nil end)
+					return outer ~= nil and inner ~= nil and outer ~= inner
+						and not write and outer == clr.exception
+				end
+				local ok, good = xpcall(error, handle, "outer")
+				xpcall(error, error, "fails")
+				return ok, good, clr.exception == nil
+				""", false, true, true);
+
+		[TestMethod]
+		public void CoroutineDoesNotInheritHandlerState()
+			=> TestCode("""
+				local function handle()
+					local co = coroutine.create(function() return clr.exception == nil end)
+					local ok, empty = coroutine.resume(co)
+					return ok and empty and clr.exception ~= nil
+				end
+				return xpcall(error, handle, "outside")
+				""", false, true);
+
+		[TestMethod]
+		public void ReenteringAnIndependentChunkHidesOuterError()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var other = lua.CreateEnvironment();
+			env["isolated"] = new Func<bool>(() =>
+				(bool)other.DoChunk("return clr.exception == nil", "other.lua")[0]);
+			var result = env.DoChunk("""
+				local ok, e = xpcall(error, function()
+					if isolated() then return clr.exception end
+				end, nil)
+				return ok, e
+				""", "test.lua");
+			Assert.AreEqual(2, result.Count);
+			Assert.AreEqual(false, result[0]);
+			Assert.IsInstanceOfType<LuaRuntimeException>(result[1]);
+		}
 	}
 }

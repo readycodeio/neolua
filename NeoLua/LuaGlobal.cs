@@ -849,6 +849,7 @@ namespace Neo.IronLua
 				try
 				{
 					error = Unwrap(error);
+					using var scope = new LuaErrorScope(error);
 					result = InvokeProtected(handler, new[] { ErrorValue(error) })[0];
 					return true;
 				}

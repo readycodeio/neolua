@@ -146,6 +146,13 @@ namespace Neo.IronLua
 				var type = luaType.Type;
 				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value);
 
+				if (ReferenceEquals(luaType, Clr) && binder.Name == "exception")
+				{
+					// Read at execution time, never capture an exception in a cached rule.
+					Expression<Func<object>> read = () => LuaErrorScope.Current;
+					return new DynamicMetaObject(read.Body, restrictions);
+				}
+
 				if (type != null) // there is a valid type
 				{
 					Expression expr;
@@ -188,6 +195,9 @@ namespace Neo.IronLua
 				var luaType = (LuaType)Value;
 				var type = luaType;
 				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value);
+
+				if (ReferenceEquals(luaType, Clr) && binder.Name == "exception")
+					return new DynamicMetaObject(Lua.ThrowExpression("clr.exception is read-only", binder.ReturnType), restrictions);
 
 				if (type is not null)
 				{
