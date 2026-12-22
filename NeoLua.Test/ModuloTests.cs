@@ -79,7 +79,7 @@ namespace LuaDLR.Test
 			TestResult(env.DoChunk("""
 				local t = setmetatable({}, { __mod = function(a, b) return -b end })
 				return host % 3, t % 3, math.fmod(-7, 3)
-				""", "test.lua"), -42, -3, -1.0);
+				""", "test.lua"), -42, -3, -1);
 		}
 
 		public sealed class Host

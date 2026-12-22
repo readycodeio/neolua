@@ -1530,7 +1530,7 @@ namespace Neo.IronLua
 
 		// Avoid rounding i to the nearest double above 2^53. Check the range
 		// before conversion, including the first double above long.MaxValue.
-		private static bool Ordered(long i, double f, ExpressionType op) => op switch
+		internal static bool Ordered(long i, double f, ExpressionType op) => op switch
 		{
 			ExpressionType.LessThan => f >= -(double)long.MinValue || f >= long.MinValue && i < (long)Math.Ceiling(f),
 			ExpressionType.LessThanOrEqual => f >= -(double)long.MinValue || f >= long.MinValue && i <= (long)Math.Floor(f),
@@ -2068,6 +2068,16 @@ namespace Neo.IronLua
 			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaTable) &&
 				String.Equals(name, nameof(LuaTable.concat), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
 				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
+
+			// These Lua entry points need the original operands before the typed
+			// CLR methods would coerce integers (or even strings) to double.
+			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryMath))
+			{
+				var flags = BindingFlags.Public | BindingFlags.Static | (ignoreCase ? BindingFlags.IgnoreCase : 0);
+				var method = typeof(LuaLibraryMath.LuaFunctions).GetMethod(name, flags);
+				if (method != null)
+					return new[] { method };
+			}
 
 			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase);
 		}

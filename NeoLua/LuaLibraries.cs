@@ -705,6 +705,113 @@ namespace Neo.IronLua
 	/// <summary>Reimplements methods of the math package.</summary>
 	public static class LuaLibraryMath
 	{
+		private static bool IsInteger(object x)
+			=> x is int or long or byte or sbyte or short or ushort or uint or ulong and <= long.MaxValue;
+
+		private static object IntegerOrFloat(double x)
+			=> LuaEmit.IsExactInteger(x) ? Lua.BoxInteger((long)x) : x;
+
+		// LuaType exposes the public, typed math functions to CLR callers. For
+		// these functions Lua needs the unconverted values, even through aliases.
+		internal static class LuaFunctions
+		{
+			private static LuaRuntimeException ArgumentError(string name, int index, string reason)
+				=> new LuaRuntimeException($"bad argument #{index} to 'math.{name}' ({reason})", 1, true);
+
+			private static double Number(object x, string name, int index = 1)
+			{
+				var value = x is string text ? Lua.RtParseLuaNumber(text, true) : x;
+				if (value != null && (LuaEmit.IsLuaNumber(value.GetType()) || value is decimal))
+					return Convert.ToDouble(value);
+				throw ArgumentError(name, index, $"number expected, got {LuaGlobal.LuaTypeTest(x)}");
+			}
+
+			public static object abs(object x)
+			{
+				if (!IsInteger(x))
+					return Math.Abs(Number(x, nameof(abs)));
+				var n = Convert.ToInt64(x);
+				return Lua.BoxInteger(n < 0 ? unchecked(-n) : n);
+			}
+
+			public static object floor(object x)
+				=> IsInteger(x) ? x : IntegerOrFloat(Math.Floor(Number(x, nameof(floor))));
+
+			public static object ceil(object x)
+				=> IsInteger(x) ? x : IntegerOrFloat(Math.Ceiling(Number(x, nameof(ceil))));
+
+			public static object fmod(object x, object y)
+			{
+				if (!IsInteger(x) || !IsInteger(y))
+					return Number(x, nameof(fmod)) % Number(y, nameof(fmod), 2);
+
+				var divisor = Convert.ToInt64(y);
+				if (divisor == 0)
+					throw ArgumentError(nameof(fmod), 2, "zero");
+				// The CLR throws on long.MinValue % -1.
+				return Lua.BoxInteger(divisor == -1 ? 0 : Convert.ToInt64(x) % divisor);
+			}
+
+			public static LuaResult modf(object x)
+				=> IsInteger(x) ? new LuaResult(x, 0.0) : LuaLibraryMath.modf(Number(x, nameof(modf)));
+
+			public static object tointeger([LuaArgumentList] params object[] args)
+			{
+				if (args.Length == 0)
+					throw ArgumentError(nameof(tointeger), 1, "value expected");
+				return LuaLibraryMath.tointeger(args[0]) ?? new LuaResult((object)null);
+			}
+
+			public static object max([LuaArgumentList] params object[] args)
+				=> Extremum(args, true);
+
+			public static object min([LuaArgumentList] params object[] args)
+				=> Extremum(args, false);
+
+			private static object Extremum(object[] args, bool maximum)
+			{
+				if (args.Length == 0)
+					throw ArgumentError(maximum ? nameof(max) : nameof(min), 1, "value expected");
+
+				// Comparing strictly from the first value preserves ties and NaNs.
+				var best = args[0];
+				for (var i = 1; i < args.Length; i++)
+				{
+					if (maximum ? LessThan(best, args[i]) : LessThan(args[i], best))
+						best = args[i];
+				}
+				return best ?? new LuaResult((object)null);
+			}
+
+			private static bool LessThan(object a, object b)
+			{
+				if (a is string left && b is string right)
+					return string.CompareOrdinal(left, right) < 0;
+				if (type(a) != null && type(b) != null)
+				{
+					if (IsInteger(a))
+					{
+						var i = Convert.ToInt64(a);
+						return IsInteger(b) ? i < Convert.ToInt64(b)
+							: LuaEmit.Ordered(i, Convert.ToDouble(b), System.Linq.Expressions.ExpressionType.LessThan);
+					}
+					var f = Convert.ToDouble(a);
+					return IsInteger(b) ? LuaEmit.Ordered(Convert.ToInt64(b), f, System.Linq.Expressions.ExpressionType.GreaterThan)
+						: f < Convert.ToDouble(b);
+				}
+
+				var handler = (a as LuaTable)?.MetaTable?.GetMemberValue("__lt", rawGet: true)
+					?? (b as LuaTable)?.MetaTable?.GetMemberValue("__lt", rawGet: true);
+				if (handler != null)
+				{
+					var result = Lua.RtInvoke(handler, a, b);
+					var first = result is ILuaValues values ? values.Value : result;
+					return first is not null and not false;
+				}
+				throw new LuaRuntimeException($"attempt to compare {LuaGlobal.LuaTypeTest(a)} with {LuaGlobal.LuaTypeTest(b)}", 1, true);
+			}
+		}
+
 		private static Random rand = null;
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-math.abs </summary>
@@ -856,16 +963,8 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static LuaResult modf(double x)
 		{
-			if (x < 0)
-			{
-				var y = Math.Ceiling(x);
-				return new LuaResult(y, y - x);
-			}
-			else
-			{
-				var y = Math.Floor(x);
-				return new LuaResult(y, x - y);
-			}
+			var integral = Math.Truncate(x);
+			return new LuaResult(IntegerOrFloat(integral), x == integral ? 0.0 : x - integral);
 		} // func modf
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-math.pow </summary>
@@ -983,14 +1082,19 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static object tointeger(object x)
 		{
-			try
+			if (x is string text)
+				x = Lua.RtParseLuaNumber(text, true);
+			if (IsInteger(x))
+				return Lua.BoxInteger(Convert.ToInt64(x));
+			if (x is float or double)
 			{
-				return (long)Lua.RtConvertValue(x, typeof(long));
+				var f = Convert.ToDouble(x);
+				if (LuaEmit.IsExactInteger(f))
+					return Lua.BoxInteger((long)f);
 			}
-			catch
-			{
-				return null;
-			}
+			if (x is decimal d && d >= long.MinValue && d <= long.MaxValue && decimal.IsInteger(d))
+				return Lua.BoxInteger((long)d);
+			return null;
 		} // func tointeger
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-math.ult </summary>
