@@ -1372,6 +1372,44 @@ namespace Neo.IronLua
 				throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, String.Empty, type.Name);
 		} // func UnaryOperationArithmeticExpression
 
+		// Lua uses floor division. Only a nonzero remainder with the wrong sign needs adjustment.
+		// Handle -1 before CLR remainder to avoid overflow for the minimum signed integer.
+		private static short LuaModulo(short x, short y)
+			=> (short)LuaModulo((int)x, y);
+
+		private static int LuaModulo(int x, int y)
+		{
+			if (y == 0)
+				throw new LuaRuntimeException("attempt to perform 'n%0'", 1, true);
+			if (y == -1)
+				return 0;
+			var r = x % y;
+			return r != 0 && (r ^ y) < 0 ? r + y : r;
+		}
+
+		private static long LuaModulo(long x, long y)
+		{
+			if (y == 0)
+				throw new LuaRuntimeException("attempt to perform 'n%0'", 1, true);
+			if (y == -1)
+				return 0;
+			var r = x % y;
+			return r != 0 && (r ^ y) < 0 ? r + y : r;
+		}
+
+		// Compare signs directly to preserve signed zero and avoid underflow for tiny operands.
+		private static float LuaModulo(float x, float y)
+		{
+			var r = x % y;
+			return (r > 0 && y < 0) || (r < 0 && y > 0) ? r + y : r;
+		}
+
+		private static double LuaModulo(double x, double y)
+		{
+			var r = x % y;
+			return (r > 0 && y < 0) || (r < 0 && y > 0) ? r + y : r;
+		}
+
 		private static Expression BinaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, Type type1org, Type type2org)
 		{
 			var liftAllowed = true;
@@ -1477,10 +1515,13 @@ namespace Neo.IronLua
 					typeOp = Enum.GetUnderlyingType(typeOp);
 				}
 
-				Expression expr = Expression.MakeBinary(op,
-					ConvertWithRuntime(lua, expr1, type1, typeOp),
-					ConvertWithRuntime(lua, expr2, type2, shift ? typeof(int) : typeOp)
-				);
+				var left = ConvertWithRuntime(lua, expr1, type1, typeOp);
+				var right = ConvertWithRuntime(lua, expr2, type2, shift ? typeof(int) : typeOp);
+				// Leave CLR enums, nullable operands and unsigned remainder on the original path.
+				Expression expr = op == ExpressionType.Modulo && type1.IsPrimitive && type2.IsPrimitive
+					&& (GetTypeCode(typeOp) & LuaEmitTypeCode.UnsignedFlag) == 0
+					? Expression.Call(typeof(LuaEmit), nameof(LuaModulo), null, left, right)
+					: Expression.MakeBinary(op, left, right);
 
 				// convert to enum
 				if (typeEnum != null)
