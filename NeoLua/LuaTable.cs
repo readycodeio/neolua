@@ -468,7 +468,7 @@ namespace Neo.IronLua
 				LuaTable t = (LuaTable)Value;
 
 				// search for the member
-				int iEntryIndex = t.FindKey(binder.Name, GetMemberHashCode(binder.Name), binder.IgnoreCase ? compareStringIgnoreCase : compareString);
+				int iEntryIndex = t.FindKey(binder.Name, GetMemberHashCode(binder.Name), binder.IgnoreCase);
 				if (iEntryIndex >= 0 && iEntryIndex < t.classDefinition.Count) // is the key a class member
 				{
 					Expression expr = null;
@@ -528,7 +528,7 @@ namespace Neo.IronLua
 				LuaTable t = (LuaTable)Value;
 
 				// search for the member
-				int iEntryIndex = t.FindKey(binder.Name, GetMemberHashCode(binder.Name), binder.IgnoreCase ? compareStringIgnoreCase : compareString);
+				int iEntryIndex = t.FindKey(binder.Name, GetMemberHashCode(binder.Name), binder.IgnoreCase);
 				if (iEntryIndex >= 0 && iEntryIndex < t.classDefinition.Count) // is the key a class member
 				{
 					Expression expr = null;
@@ -1706,12 +1706,18 @@ namespace Neo.IronLua
 			return freeItemIndex;
 		} // func InsertValue
 
+		// Match LuaRawEqual after numeric normalization. Only strings compare by value among reference keys.
+		private static int GetKeyHashCode(object key)
+			=> key is string name
+				? GetMemberHashCode(name)
+				: (key.GetType().IsValueType ? key.GetHashCode() : RuntimeHelpers.GetHashCode(key)) & 0x7FFFFFFF;
+
 		/// <summary>Search the key in the list</summary>
 		/// <param name="key">Key of the item</param>
 		/// <param name="hashCode">hash code of the key</param>
-		/// <param name="comparer">Comparer for equality</param>
+		/// <param name="ignoreCase">Use case-insensitive member lookup.</param>
 		/// <returns></returns>
-		private int FindKey(object key, int hashCode, IEqualityComparer comparer)
+		private int FindKey(object key, int hashCode, bool ignoreCase = false)
 		{
 #if DEBUG
 			//if (key == null)
@@ -1723,11 +1729,11 @@ namespace Neo.IronLua
 
 			var hashIndex = hashCode % hashLength;
 			var lastIndex = -1;
-			if (comparer == compareStringIgnoreCase)
+			if (ignoreCase)
 			{
 				for (var i = hashLists[hashIndex]; i >= 0; i = entries[i].nextHash)
 				{
-					if (entries[i].hashCode == hashCode && comparer.Equals(entries[i].key, key))
+					if (entries[i].hashCode == hashCode && entries[i].key is string name && compareStringIgnoreCase.Equals(name, key))
 						lastIndex = i;
 				}
 				if (lastIndex >= 0)
@@ -1737,7 +1743,7 @@ namespace Neo.IronLua
 			{
 				for (var i = hashLists[hashIndex]; i >= 0; i = entries[i].nextHash)
 				{
-					if (entries[i].hashCode == hashCode && comparer.Equals(entries[i].key, key))
+					if (entries[i].hashCode == hashCode && LuaGlobal.LuaRawEqual(entries[i].key, key))
 						return i;
 				}
 			}
@@ -1886,7 +1892,7 @@ namespace Neo.IronLua
 		{
 			// look up the key in the member list
 			var hashCode = GetMemberHashCode(memberName);
-			var entryIndex = FindKey(memberName, hashCode, ignoreCase ? compareStringIgnoreCase : compareString);
+			var entryIndex = FindKey(memberName, hashCode, ignoreCase);
 
 			if (value == null) // key will be removed
 			{
@@ -1976,7 +1982,7 @@ namespace Neo.IronLua
 				return null;
 
 			// find the member
-			var entryIndex = FindKey(memberName, GetMemberHashCode(memberName), ignoreCase ? compareStringIgnoreCase : comparerObject);
+			var entryIndex = FindKey(memberName, GetMemberHashCode(memberName), ignoreCase);
 			if (entryIndex < 0)
 			{
 				if (rawGet)
@@ -2016,7 +2022,7 @@ namespace Neo.IronLua
 			if (memberName == null)
 				return false;
 
-			return FindKey(memberName, GetMemberHashCode(memberName), ignoreCase ? compareStringIgnoreCase : compareString) >= 0;
+			return FindKey(memberName, GetMemberHashCode(memberName), ignoreCase) >= 0;
 		} // func ContainsMember
 
 		#endregion
@@ -2024,7 +2030,7 @@ namespace Neo.IronLua
 		#region -- Get/SetArrayValue --------------------------------------------------
 
 		private int FindKey(int index)
-			=> FindKey(index, index.GetHashCode() & 0x7FFFFFFF, comparerObject);
+			=> FindKey(index, index.GetHashCode() & 0x7FFFFFFF);
 
 		private void SetIndexCopyValuesToArray(object[] newArray, int startAt)
 		{
@@ -2157,7 +2163,7 @@ namespace Neo.IronLua
 			else // set the value in key/value part
 			{
 				var hashCode = index.GetHashCode() & 0x7FFFFFFF;
-				var entryIndex = FindKey(index, hashCode, comparerObject);
+				var entryIndex = FindKey(index, hashCode);
 				if (entryIndex >= 0)
 				{
 					if (value == null)
@@ -2452,8 +2458,8 @@ namespace Neo.IronLua
 			}
 			else // something else
 			{
-				var hashCode = hashKey.GetHashCode() & 0x7FFFFFFF;
-				index = FindKey(hashKey, hashCode, comparerObject);
+				var hashCode = GetKeyHashCode(hashKey);
+				index = FindKey(hashKey, hashCode);
 				if (index >= 0)
 				{
 					if (value == null)
@@ -2512,7 +2518,7 @@ namespace Neo.IronLua
 				return GetMemberValue(memberKey, false, rawGet);
 			else
 			{
-				index = FindKey(hashKey, hashKey.GetHashCode() & 0x7FFFFFFF, comparerObject);
+				index = FindKey(hashKey, GetKeyHashCode(hashKey));
 				if (index < 0)
 					return rawGet ? null : OnIndex(key);
 				else
@@ -2569,7 +2575,7 @@ namespace Neo.IronLua
 			else if (key is string memberKey)
 				return ContainsMember(memberKey, false);
 			else
-				return FindKey(hashKey, hashKey.GetHashCode() & 0x7FFFFFFF, comparerObject) >= 0;
+				return FindKey(hashKey, GetKeyHashCode(hashKey)) >= 0;
 		} // func ContainsKey
 
 		#endregion
@@ -2638,7 +2644,7 @@ namespace Neo.IronLua
 		{
 			bool memberCall;
 
-			var entryIndex = FindKey(memberName, GetMemberHashCode(memberName), ignoreCase ? compareStringIgnoreCase : compareString);
+			var entryIndex = FindKey(memberName, GetMemberHashCode(memberName), ignoreCase);
 			if (entryIndex < 0)
 			{
 				method = rawGet ? null : OnIndex(memberName);
@@ -2834,7 +2840,7 @@ namespace Neo.IronLua
 			// set all fields
 			foreach (var field in type.GetRuntimeFields().Where(fi => fi.IsPublic && !fi.IsStatic && !fi.IsInitOnly))
 			{
-				var entryIndex = FindKey(field.Name, GetMemberHashCode(field.Name), compareString);
+				var entryIndex = FindKey(field.Name, GetMemberHashCode(field.Name));
 				if (entryIndex >= 0)
 					field.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, field.FieldType));
 			}
@@ -2842,7 +2848,7 @@ namespace Neo.IronLua
 			// set all properties
 			foreach (var property in type.GetRuntimeProperties().Where(pi => pi.SetMethod != null && pi.SetMethod.IsPublic && !pi.SetMethod.IsStatic))
 			{
-				var entryIndex = FindKey(property.Name, GetMemberHashCode(property.Name), compareString);
+				var entryIndex = FindKey(property.Name, GetMemberHashCode(property.Name));
 				if (entryIndex >= 0)
 					property.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, property.PropertyType), null);
 			}
@@ -3357,9 +3363,7 @@ namespace Neo.IronLua
 			else
 			{
 				// Zero, negatives and large positive integers live in the hash part.
-				var entry = next is string name
-					? FindKey(name, GetMemberHashCode(name), compareString)
-					: FindKey(next, next.GetHashCode() & 0x7FFFFFFF, comparerObject);
+				var entry = FindKey(next, GetKeyHashCode(next));
 				if (entry < 0)
 					return null;
 				return NextHashKey(entry + 1);
@@ -3523,9 +3527,8 @@ namespace Neo.IronLua
 
 		// -- Static --------------------------------------------------------------
 
-		// Integer and other keys share hash buckets, including 0 and both Int64 limits.
+		// Value comparisons retain CLR equality. Key lookups use LuaRawEqual.
 		private static readonly IEqualityComparer comparerObject = EqualityComparer<object>.Default;
-		private static readonly IEqualityComparer compareString = StringComparer.Ordinal;
 		private static readonly IEqualityComparer compareStringIgnoreCase = StringComparer.OrdinalIgnoreCase;
 
 		private static readonly LuaTableEntry[] emptyLuaEntries = new LuaTableEntry[0];
