@@ -910,13 +910,16 @@ namespace Neo.IronLua
 
 		#region -- Emit Binary Operation ----------------------------------------------
 
+		internal static bool IsLuaNumber(Type type)
+			=> type.IsPrimitive && IsArithmeticType(type);
+
 		// Unknown CLR types still participate in operator overload resolution. Lua numbers
 		// share one equality category regardless of their storage type.
 		internal static Type LuaEqualityType(Type type)
 		{
 			if (type == typeof(string) || type == typeof(bool) || type == typeof(LuaThread))
 				return type;
-			if (type.IsPrimitive && IsArithmeticType(type))
+			if (IsLuaNumber(type))
 				return typeof(double);
 			if (typeof(LuaTable).IsAssignableFrom(type))
 				return typeof(LuaTable);
@@ -1410,6 +1413,26 @@ namespace Neo.IronLua
 			return (r > 0 && y < 0) || (r < 0 && y > 0) ? r + y : r;
 		}
 
+		// Lua compares the integer exactly, even beyond the precision of a double.
+		// The upper bounds are exclusive because fitting the largest integer into a
+		// double would round it up to that bound.
+		internal static bool EqualNumbers(long i, double f)
+			=> f >= long.MinValue && f < -(double)long.MinValue && double.IsInteger(f) && i == (long)f;
+
+		internal static bool EqualNumbers(ulong i, double f)
+			=> f >= 0 && f < 18_446_744_073_709_551_616.0 && double.IsInteger(f) && i == (ulong)f;
+
+		internal static bool EqualNumbers(long i, ulong u)
+			=> i >= 0 && (ulong)i == u;
+
+		// Preserve the original expression evaluation order for reversed operands.
+		private static bool EqualNumbers(double f, long i) => EqualNumbers(i, f);
+		private static bool EqualNumbers(double f, ulong i) => EqualNumbers(i, f);
+		private static bool EqualNumbers(ulong u, long i) => EqualNumbers(i, u);
+
+		private static Type EqualityOperandType(LuaEmitTypeCode type)
+			=> IsFloatType(type) ? typeof(double) : type == LuaEmitTypeCode.UInt64 ? typeof(ulong) : typeof(long);
+
 		private static Expression BinaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, Type type1org, Type type2org)
 		{
 			var liftAllowed = true;
@@ -1513,6 +1536,21 @@ namespace Neo.IronLua
 						typeEnum = typeOp; // save enum
 					}
 					typeOp = Enum.GetUnderlyingType(typeOp);
+				}
+
+				// Widen to double for smaller integers. If promotion would lose 64-bit
+				// integer precision, emit a typed comparison without boxing either value.
+				if (op is ExpressionType.Equal or ExpressionType.NotEqual && type1.IsPrimitive && type2.IsPrimitive
+					&& (typeOp == typeof(double) || typeOp == typeof(float)) && (IsIntegerType(tc1) || IsIntegerType(tc2)))
+				{
+					if (tc1 is LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64 || tc2 is LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64)
+					{
+						var equal = Expression.Call(typeof(LuaEmit), nameof(EqualNumbers), null,
+							ConvertWithRuntime(lua, expr1, type1, EqualityOperandType(tc1)),
+							ConvertWithRuntime(lua, expr2, type2, EqualityOperandType(tc2)));
+						return op == ExpressionType.Equal ? equal : Expression.Not(equal);
+					}
+					typeOp = typeof(double);
 				}
 
 				var left = ConvertWithRuntime(lua, expr1, type1, typeOp);
