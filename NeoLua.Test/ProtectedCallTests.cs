@@ -237,6 +237,8 @@ namespace LuaDLR.Test
 			StringAssert.Contains(trace, "--- inner exception ---");
 			StringAssert.Contains(trace, "Exception: root");
 			Assert.IsFalse(trace.Contains("handler"));
+			Assert.IsFalse(trace.Contains("LuaGlobal.ProtectedCall"));
+			Assert.IsFalse(trace.Contains("LuaTable.InvokeDirect"));
 		}
 
 		[TestMethod]
@@ -250,6 +252,8 @@ namespace LuaDLR.Test
 				""", "test.lua");
 			Assert.AreEqual(1, result.Count);
 			StringAssert.Contains((string)result[0], "caller");
+			Assert.IsFalse(((string)result[0]).Contains("LuaChunk.Run"));
+			Assert.IsFalse(((string)result[0]).Contains("DynamicInvokeImpl"));
 		}
 
 		[TestMethod]
@@ -317,5 +321,46 @@ namespace LuaDLR.Test
 			Assert.AreEqual(false, result[0]);
 			Assert.AreSame(payload, result[1]);
 		}
+
+		[TestMethod]
+		public void ClrAndLuaDelegatesWithTheSameSignatureKeepTheirArrayConventions()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["payload"] = new object[] { 1, 2, 3 };
+			env["host"] = new Func<object[], LuaResult>(values => new LuaResult(values.Length));
+			TestResult(env.DoChunk("""
+				local function count(...) return select("#", ...) end
+				local _, luaCount = pcall(count, payload)
+				local _, hostCount = pcall(host, payload)
+				return luaCount, hostCount
+				""", "test.lua"), 1, 3);
+		}
+
+		[TestMethod]
+		public void CallableTableHandlersRunBeforeFinally()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var cleaned = false;
+			env["host"] = new Action(() =>
+			{
+				try { throw new Exception(); }
+				finally { cleaned = true; }
+			});
+			env["cleaned"] = new Func<bool>(() => cleaned);
+			TestResult(env.DoChunk("""
+				local t = setmetatable({}, {__call = function() host() end})
+				return xpcall(t, cleaned)
+				""", "test.lua"), false, false);
+			Assert.IsTrue(cleaned);
+		}
+
+		[TestMethod]
+		public void CallableTablesCanReceiveMoreThanFourteenArguments()
+			=> TestCode("""
+				local t = setmetatable({}, {__call = function(self, ...) return select("#", ...) end})
+				return pcall(t, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)
+				""", true, 16);
 	}
 }

@@ -66,6 +66,15 @@ namespace Neo.IronLua
 			}
 		}
 
+		private static bool IsDispatchFrame(MethodBase method)
+		{
+			var type = method.DeclaringType;
+			return type == null || type == typeof(LuaTraceback) || type == typeof(LuaChunk) ||
+				type == typeof(Delegate) || type.Namespace is "System.Dynamic" or "System.Reflection" ||
+				(type == typeof(LuaTable) && method.Name == nameof(LuaTable.InvokeDirect)) ||
+				(type == typeof(LuaGlobal) && method.Name is "ProtectedCall" or "HandleError" or "DoChunk" or "LuaPCall" or "LuaXPCall");
+		}
+
 		private static void AppendFrames(StringBuilder text, Exception error, bool includeClr, int skip)
 		{
 			var stack = error == null ? new StackTrace(true) : new StackTrace(error, true);
@@ -87,10 +96,7 @@ namespace Neo.IronLua
 				}
 				else
 				{
-					if (!includeClr || method.DeclaringType == null ||
-						method.DeclaringType == typeof(LuaTraceback) ||
-						method.DeclaringType.Namespace == "System.Dynamic" ||
-						method.DeclaringType.Namespace == "System.Reflection")
+					if (!includeClr || IsDispatchFrame(method))
 						continue;
 					text.Append("\n\t[CLR] ").Append(method.DeclaringType.FullName).Append('.').Append(method.Name);
 				}

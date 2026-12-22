@@ -2815,6 +2815,35 @@ namespace Neo.IronLua
 			}
 		} // func CallMemberDirect
 
+		// DynamicInvoke would catch and wrap the error before our filter could run.
+		// Compile the same DLR invocation as a Lua call, once per argument count.
+		private Dictionary<int, Func<object, object[], object>> directSites;
+
+		internal LuaResult InvokeDirect(object target, object[] args)
+		{
+			if (!Lua.RtInvokeable(target))
+				throw new LuaRuntimeException($"attempt to call a {LuaGlobal.LuaTypeTest(target)} value", 1, true);
+
+			Func<object, object[], object> site;
+			lock (callSites)
+			{
+				directSites ??= new();
+				if (!directSites.TryGetValue(args.Length, out site))
+				{
+					var function = Expression.Parameter(typeof(object));
+					var values = Expression.Parameter(typeof(object[]));
+					var parameters = new Expression[args.Length + 1];
+					parameters[0] = function;
+					for (var i = 0; i < args.Length; i++)
+						parameters[i + 1] = Expression.ArrayIndex(values, Expression.Constant(i));
+					var call = Expression.Dynamic(GetInvokeBinder(new CallInfo(args.Length)), typeof(object), parameters);
+					site = Expression.Lambda<Func<object, object[], object>>(call, function, values).Compile();
+					directSites.Add(args.Length, site);
+				}
+			}
+			return new LuaResult(site(target, args));
+		}
+
 		internal object RtInvokeSite(object target, params object[] args)
 		{
 			// create the argument array
@@ -2881,7 +2910,10 @@ namespace Neo.IronLua
 				{
 					if (Lua.RtInvokeable(o))
 					{
-						r = (TRETURN)Lua.RtConvertValue(RtInvokeSite(o, args), typeof(TRETURN));
+						// __call can itself be the protected target. Keep its original
+						// stack visible to xpcall and support arbitrary argument counts.
+						var result = key == "__call" ? InvokeDirect(o, args) : RtInvokeSite(o, args);
+						r = (TRETURN)Lua.RtConvertValue(result, typeof(TRETURN));
 						return true;
 					}
 					if (raise)

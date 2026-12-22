@@ -294,7 +294,18 @@ namespace Neo.IronLua
 					}
 					else
 					{
-						var methodParameters = invokeTarget.GetMethodInfo().GetParameters();
+						var method = invokeTarget.GetMethodInfo();
+						var methodParameters = method.GetParameters();
+						// The same Func<object[], LuaResult> may be a CLR delegate or a
+						// compiled Lua vararg function. Their array packing rules differ.
+						if (args.Length > 0 && args[^1].LimitType.IsArray &&
+							methodParameters.Length > 0 && methodParameters[^1].ParameterType == typeof(object[]))
+						{
+							var current = Expression.Property(EnsureType(target.Expression, typeof(Delegate)), nameof(Delegate.Method));
+							var dynamicMethod = Expression.TypeIs(current, typeof(System.Reflection.Emit.DynamicMethod));
+							restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+								method is System.Reflection.Emit.DynamicMethod ? dynamicMethod : Expression.Not(dynamicMethod)));
+						}
 						var parameters = (ParameterInfo[])null;
 						var mi = target.LimitType.GetTypeInfo().FindDeclaredMethod("Invoke", ReflectionFlag.Public | ReflectionFlag.Instance | ReflectionFlag.NoException | ReflectionFlag.NoArguments);
 						if (mi != null)

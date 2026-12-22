@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Dynamic;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -389,6 +388,8 @@ namespace Neo.IronLua
 		/// <param name="message"></param>
 		/// <param name="level"></param>
 		[LuaMember("error")]
+		// LuaExceptionDebugger uses this frame for the level of error().
+		[MethodImpl(MethodImplOptions.NoInlining)]
 		private static void RaiseLuaError(object message, int level)
 		{
 			// A CLR exception passed as a Lua value is data, distinct from a host throw.
@@ -768,34 +769,6 @@ namespace Neo.IronLua
 			return ProtectedCall(args[0], args[1], args[2..]);
 		}
 
-		// DynamicInvoke would catch and wrap the error before our filter could run.
-		// Compile the same DLR invocation as a Lua call, once per argument count.
-		private readonly Dictionary<int, Func<object, object[], object>> protectedSites = new();
-
-		private LuaResult InvokeProtected(object target, object[] args)
-		{
-			if (!Lua.RtInvokeable(target))
-				throw new LuaRuntimeException($"attempt to call a {LuaTypeTest(target)} value", 1, true);
-
-			Func<object, object[], object> site;
-			lock (protectedSites)
-			{
-				if (!protectedSites.TryGetValue(args.Length, out site))
-				{
-					var function = Expression.Parameter(typeof(object));
-					var values = Expression.Parameter(typeof(object[]));
-					var parameters = new Expression[args.Length + 1];
-					parameters[0] = function;
-					for (var i = 0; i < args.Length; i++)
-						parameters[i + 1] = Expression.ArrayIndex(values, Expression.Constant(i));
-					var call = Expression.Dynamic(GetInvokeBinder(new CallInfo(args.Length)), typeof(object), parameters);
-					site = Expression.Lambda<Func<object, object[], object>>(call, function, values).Compile();
-					protectedSites.Add(args.Length, site);
-				}
-			}
-			return new LuaResult(site(target, args));
-		}
-
 		// Nested metatable calls can still cross a DynamicInvoke boundary. A
 		// TargetInvocationException explicitly thrown by host code is itself the error.
 		private static Exception Unwrap(Exception error)
@@ -819,7 +792,7 @@ namespace Neo.IronLua
 			object result = null;
 			try
 			{
-				return new LuaResult(true, InvokeProtected(target, args));
+				return new LuaResult(true, InvokeDirect(target, args));
 			}
 			catch (Exception error) when (handler != null && HandleError(handler, error, out result))
 			{
@@ -841,7 +814,7 @@ namespace Neo.IronLua
 				{
 					error = Unwrap(error);
 					using var scope = new LuaErrorScope(error);
-					result = InvokeProtected(handler, new[] { ErrorValue(error) })[0];
+					result = InvokeDirect(handler, new[] { ErrorValue(error) })[0];
 					return true;
 				}
 				catch (Exception next)
