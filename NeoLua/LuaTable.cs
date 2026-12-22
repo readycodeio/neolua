@@ -3605,18 +3605,88 @@ namespace Neo.IronLua
 
 		#region -- concat --
 
-		/// <summary></summary>
-		/// <param name="t"></param>
-		/// <param name="sep"></param>
-		/// <param name="i"></param>
-		/// <param name="j"></param>
-		/// <returns></returns>
-		public static string concat(LuaTable t, string sep = null, Nullable<int> i = null, Nullable<int> j = null)
-			=> concat(t, sep, (long?)i, j);
+		/// <summary>Concatenates consecutive strings and numbers using Lua's range and type checks.</summary>
+		public static string concat(LuaTable t, string sep = null, int? i = null, int? j = null)
+			=> ConcatCore(t, sep, i, j);
 
 		/// <summary>Concatenates values across the full signed Lua integer range.</summary>
 		public static string concat(LuaTable t, string sep, long? i, long? j = null)
-			=> String.Join(sep, CollectRange(t, i ?? 1, j ?? t.arrayLength, Array.Empty<string>()));
+			=> ConcatCore(t, sep, i, j);
+
+		internal static string LuaConcat([LuaArgumentList] params object[] args)
+		{
+			if (args.Length == 0)
+				throw ConcatArgumentError(1, "table expected, got no value");
+
+			return ConcatCore(args[0], args.ElementAtOrDefault(1), args.ElementAtOrDefault(2), args.ElementAtOrDefault(3));
+		}
+
+		private static LuaRuntimeException ConcatArgumentError(int position, string reason)
+			=> new LuaRuntimeException($"bad argument #{position} to 'table.concat' ({reason})", 1, true);
+
+		private static long ConcatInteger(object value, int position)
+		{
+			var number = value is string text ? Lua.RtParseLuaNumber(text, true) : value;
+			if (TryGetIndex(number, out var index, out var key))
+				return index;
+			if (key is long wide)
+				return wide;
+			if (position == 0)
+				throw new LuaRuntimeException("object length is not an integer", 1, true);
+			throw ConcatArgumentError(position, number is double or float or ulong
+				? "number has no integer representation"
+				: $"number expected, got {LuaGlobal.LuaTypeTest(value)}");
+		}
+
+		private static string ConcatString(object value)
+		{
+			if (value is string text)
+				return text;
+			if (value == null || !LuaEmit.IsLuaNumber(value.GetType()))
+				return null;
+			if (value is not (double or float))
+				return Convert.ToString(value, CultureInfo.InvariantCulture);
+
+			// Lua 5.4 prints a decimal point for integral floats in fixed notation.
+			var number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+			if (double.IsInfinity(number))
+				return number < 0 ? "-inf" : "inf";
+			if (double.IsNaN(number))
+				return double.IsNegative(number) ? "-nan" : "nan";
+			var digits = number.ToString("g14", CultureInfo.InvariantCulture);
+			return digits.Contains('.') || digits.Contains('e') ? digits : digits + ".0";
+		}
+
+		private static string ConcatCore(object table, object separator, object start, object end)
+		{
+			if (table is not LuaTable t)
+				throw ConcatArgumentError(1, $"table expected, got {LuaGlobal.LuaTypeTest(table)}");
+
+			// Lua evaluates #t before the optional arguments, even with an explicit end.
+			var length = t.metaTable?.GetMemberValue("__len", rawGet: true) is object handler
+				? ConcatInteger(t.InvokeDirect(handler, new object[] { t, t })[0], 0)
+				: t.arrayLength;
+			var sep = separator == null ? "" : ConcatString(separator)
+				?? throw ConcatArgumentError(2, $"string expected, got {LuaGlobal.LuaTypeTest(separator)}");
+			var first = start == null ? 1 : ConcatInteger(start, 3);
+			var last = end == null ? length : ConcatInteger(end, 4);
+			if (first > last)
+				return "";
+
+			// Read in order through __index. Never size a buffer from a potentially
+			// sparse interval or increment past the maximum signed Lua integer.
+			var result = new StringBuilder();
+			for (var i = first; ; i++)
+			{
+				var value = i is >= int.MinValue and <= int.MaxValue ? t.GetArrayValue((int)i) : t.GetValue(i);
+				var part = ConcatString(value)
+					?? throw new LuaRuntimeException($"invalid value ({LuaGlobal.LuaTypeTest(value)}) at index {i} in table for 'concat'", 1, true);
+				result.Append(part);
+				if (i == last)
+					return result.ToString();
+				result.Append(sep);
+			}
+		}
 
 		#endregion
 
