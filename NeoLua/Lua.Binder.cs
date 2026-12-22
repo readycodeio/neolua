@@ -429,11 +429,22 @@ namespace Neo.IronLua
 				Expression expr;
 				try
 				{
-					expr = EnsureType(LuaEmit.BinaryOperationExpression(lua,
-						isInteger && Operation == ExpressionType.Divide ? Lua.IntegerDivide : Operation,
-						target.Expression, target.LimitType,
-						arg.Expression, arg.LimitType, false), this.ReturnType
-					);
+					// LimitType alone cannot distinguish nil from an object. The restrictions
+					// below guard the result against a different pair at the same call site.
+					if (Operation is ExpressionType.Equal or ExpressionType.NotEqual &&
+						(target.Value is null && LuaEmit.LuaEqualityType(arg.LimitType) != null ||
+						 arg.Value is null && LuaEmit.LuaEqualityType(target.LimitType) != null))
+					{
+						expr = Expression.Constant(Operation == ExpressionType.NotEqual, ReturnType);
+					}
+					else
+					{
+						expr = EnsureType(LuaEmit.BinaryOperationExpression(lua,
+							isInteger && Operation == ExpressionType.Divide ? Lua.IntegerDivide : Operation,
+							target.Expression, target.LimitType,
+							arg.Expression, arg.LimitType, false), this.ReturnType
+						);
+					}
 				}
 				catch (LuaEmitException e)
 				{

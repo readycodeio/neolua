@@ -258,9 +258,14 @@ namespace Neo.IronLua
 					case ExpressionType.RightShift:
 						return BindBinaryCall(binder, Lua.TableShrMethodInfo, arg);
 					case ExpressionType.Equal:
-						return new DynamicMetaObject(Lua.EnsureType(BinaryOperationCall(binder, Lua.TableEqualMethodInfo, arg), binder.ReturnType), GetBinaryRestrictions(arg));
 					case ExpressionType.NotEqual:
-						return new DynamicMetaObject(Lua.EnsureType(Expression.Not(BinaryOperationCall(binder, Lua.TableEqualMethodInfo, arg)), binder.ReturnType), GetBinaryRestrictions(arg));
+						// Only compare Lua tables through __eq when both operands are tables.
+						if (binder is Lua.LuaBinaryOperationBinder && LuaEmit.DifferentLuaTypes(typeof(LuaTable), arg.LimitType))
+							return binder.FallbackBinaryOperation(this, arg);
+						var equal = BinaryOperationCall(binder, Lua.TableEqualMethodInfo, arg);
+						if (binder.Operation == ExpressionType.NotEqual)
+							equal = Expression.Not(equal);
+						return new DynamicMetaObject(Lua.EnsureType(equal, binder.ReturnType), GetBinaryRestrictions(arg));
 					case ExpressionType.LessThan:
 						return new DynamicMetaObject(Lua.EnsureType(BinaryOperationCall(binder, Lua.TableLessThanMethodInfo, arg), binder.ReturnType), GetBinaryRestrictions(arg));
 					case ExpressionType.LessThanOrEqual:

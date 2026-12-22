@@ -910,6 +910,24 @@ namespace Neo.IronLua
 
 		#region -- Emit Binary Operation ----------------------------------------------
 
+		// Unknown CLR types still participate in operator overload resolution. Lua numbers
+		// share one equality category regardless of their storage type.
+		internal static Type LuaEqualityType(Type type)
+		{
+			if (type == typeof(string) || type == typeof(bool) || type == typeof(LuaThread))
+				return type;
+			if (type.IsPrimitive && IsArithmeticType(type))
+				return typeof(double);
+			if (typeof(LuaTable).IsAssignableFrom(type))
+				return typeof(LuaTable);
+			if (typeof(Delegate).IsAssignableFrom(type) || typeof(ILuaMethod).IsAssignableFrom(type))
+				return typeof(Delegate);
+			return null;
+		}
+
+		internal static bool DifferentLuaTypes(Type left, Type right)
+			=> left != right && LuaEqualityType(left) is Type a && LuaEqualityType(right) is Type b && a != b;
+
 		public static Expression BinaryOperationExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, bool forParse)
 		{
 			if (op == ExpressionType.OrElse || op == ExpressionType.AndAlso) // and, or are conditions no operations
@@ -918,6 +936,18 @@ namespace Neo.IronLua
 				return expr;
 			else if (forParse && (IsDynamicType(type1) || IsDynamicType(type2))) // is one of the type a dynamic type, than make a dynamic expression
 				return BinaryOperationDynamicExpression(lua, op, expr1, type1, expr2, type2);
+			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && DifferentLuaTypes(type1, type2))
+			{
+				// Different reference types can both contain nil.
+				if (!type1.IsValueType && !type2.IsValueType)
+				{
+					var same = Expression.ReferenceEqual(Lua.EnsureType(expr1, typeof(object)), Lua.EnsureType(expr2, typeof(object)));
+					return op == ExpressionType.Equal ? same : Expression.Not(same);
+				}
+
+				// Evaluate both operands in order even when their types determine the result.
+				return Expression.Block(expr1, expr2, Expression.Constant(op == ExpressionType.NotEqual));
+			}
 			else if (op == ExpressionType.Power)
 			{
 				if (!TryConvertWithRuntime(lua, ref expr1, ref type1, typeof(double)))
