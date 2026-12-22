@@ -74,7 +74,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestSingle01()
 		{
-			TestCode("return 0xfffffffffffff800", 0xfffffffffffff800);
+			TestCode("return 0xfffffffffffff800", -2048);
 		}
 
 		[TestMethod]

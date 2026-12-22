@@ -483,11 +483,17 @@ namespace AT.MIN
 					#endregion
 					#region -- q - string --
 					case 'q':
-						using (var tw = new StringWriter())
+						// Lua parses the minus sign separately. The decimal magnitude
+						// of long.MinValue overflows to a float, so quote it in hex.
+						if (o is long.MinValue)
+							w = $"0x{long.MinValue:x}";
+						else
 						{
+							using var tw = new StringWriter();
 							Lua.RtWriteValue(tw, o, false, 0, String.Empty);
 							w = tw.GetStringBuilder().ToString();
 						}
+						defaultParamIx++;
 						break;
 					#endregion
 					#region f - double number

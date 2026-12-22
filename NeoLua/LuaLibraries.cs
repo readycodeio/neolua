@@ -998,7 +998,7 @@ namespace Neo.IronLua
 		/// <param name="n"></param>
 		/// <returns></returns>
 		public static bool ult(long m, long n)
-			=> m < n;
+			=> unchecked((ulong)m < (ulong)n);
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-math.pi </summary>
 		public static double pi => Math.PI;
@@ -1006,9 +1006,9 @@ namespace Neo.IronLua
 		public static double e => Math.E;
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-math.mininteger </summary>
-		public static int mininteger => Int32.MinValue;
+		public static long mininteger => Int64.MinValue;
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-math.maxinteger </summary>
-		public static int maxinteger => Int32.MaxValue;
+		public static long maxinteger => Int64.MaxValue;
 	} // clas LuaLibraryMath
 
 	#endregion

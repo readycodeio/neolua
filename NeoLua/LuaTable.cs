@@ -2024,7 +2024,7 @@ namespace Neo.IronLua
 		#region -- Get/SetArrayValue --------------------------------------------------
 
 		private int FindKey(int index)
-			=> FindKey(index, index.GetHashCode() & 0x7FFFFFFF, comparerInt);
+			=> FindKey(index, index.GetHashCode() & 0x7FFFFFFF, comparerObject);
 
 		private void SetIndexCopyValuesToArray(object[] newArray, int startAt)
 		{
@@ -2149,7 +2149,7 @@ namespace Neo.IronLua
 			else // set the value in key/value part
 			{
 				var hashCode = index.GetHashCode() & 0x7FFFFFFF;
-				var entryIndex = FindKey(index, hashCode, comparerInt);
+				var entryIndex = FindKey(index, hashCode, comparerObject);
 				if (entryIndex >= 0)
 				{
 					if (value == null)
@@ -2413,7 +2413,7 @@ namespace Neo.IronLua
 					unchecked
 					{
 						var t = (long)item;
-						if (t < Int32.MaxValue)
+						if (t >= Int32.MinValue && t <= Int32.MaxValue)
 						{
 							index = (int)t;
 							return true;
@@ -3547,8 +3547,8 @@ namespace Neo.IronLua
 
 		// -- Static --------------------------------------------------------------
 
+		// Integer and other keys share hash buckets, including 0 and both Int64 limits.
 		private static readonly IEqualityComparer comparerObject = EqualityComparer<object>.Default;
-		private static readonly IEqualityComparer comparerInt = EqualityComparer<int>.Default;
 		private static readonly IEqualityComparer compareString = StringComparer.Ordinal;
 		private static readonly IEqualityComparer compareStringIgnoreCase = StringComparer.OrdinalIgnoreCase;
 
@@ -3567,15 +3567,11 @@ namespace Neo.IronLua
 		/// <param name="j"></param>
 		/// <returns></returns>
 		public static string concat(LuaTable t, string sep = null, Nullable<int> i = null, Nullable<int> j = null)
-		{
-			if (!i.HasValue)
-				i = 1;
-			if (!j.HasValue)
-				j = t.arrayLength;
+			=> concat(t, sep, (long?)i, j);
 
-			var r = collect<string>(t, i.Value, j.Value, null);
-			return r == null ? String.Empty : String.Join(sep == null ? String.Empty : sep, r);
-		} // func concat
+		/// <summary>Concatenates values across the full signed Lua integer range.</summary>
+		public static string concat(LuaTable t, string sep, long? i, long? j = null)
+			=> String.Join(sep, CollectRange(t, i ?? 1, j ?? t.arrayLength, Array.Empty<string>()));
 
 		#endregion
 
@@ -3857,6 +3853,9 @@ namespace Neo.IronLua
 		/// <param name="empty">Return value for empty lists</param>
 		/// <returns></returns>
 		public static T[] collect<T>(LuaTable t, int i, int j, T[] empty)
+			=> CollectRange(t, i, j, empty);
+
+		private static T[] CollectRange<T>(LuaTable t, long i, long j, T[] empty)
 		{
 			if (j < i)
 				return empty;
@@ -3864,37 +3863,39 @@ namespace Neo.IronLua
 			if (i >= 1 && i <= t.arrayLength && j >= 1 && j <= t.arrayLength) // within the array
 			{
 
-				var list = new T[j - i + 1];
+				var list = new T[(int)(j - i + 1)];
 
 				// convert the values
 				int iLength = list.Length;
 				for (int k = 0; k < iLength; k++)
-					list[k] = (T)Lua.RtConvertValue(t.arrayList[i + k - 1], typeof(T));
+					list[k] = (T)Lua.RtConvertValue(t.arrayList[(int)i + k - 1], typeof(T));
 
 				return list;
 			}
 			else
 			{
-				var indexList = new List<KeyValuePair<int, T>>(Math.Max(Math.Min(j - i + 1, t.count), 1));
+				// Scan stored keys only. Even the length of a sparse range can overflow Int64.
+				var indexList = new List<KeyValuePair<long, T>>();
 
 				// scan array part
 				if (i <= t.arrayList.Length && j >= 1)
 				{
-					int idxStart = Math.Max(i - 1, 0);
-					int idxEnd = Math.Min(t.arrayList.Length - 1, j - 1);
+					int idxStart = (int)Math.Max(i, 1) - 1;
+					int idxEnd = (int)Math.Min(t.arrayList.Length, j) - 1;
 					for (int k = idxStart; k <= idxEnd; k++)
 						if (t.arrayList[k] != null)
-							indexList.Add(new KeyValuePair<int, T>(k + 1, (T)Lua.RtConvertValue(t.arrayList[k], typeof(T))));
+							indexList.Add(new KeyValuePair<long, T>(k + 1, (T)Lua.RtConvertValue(t.arrayList[k], typeof(T))));
 				}
 
 				// scan hash part
 				for (var k = 0; k < t.entries.Length; k++)
 				{
-					if (t.entries[k].key is int)
+					var key = t.entries[k].key;
+					if (key is int or long)
 					{
-						int l = (int)t.entries[k].key;
-						if (l >= i && l <= j)
-							indexList.Add(new KeyValuePair<int, T>(l, (T)Lua.RtConvertValue(t.entries[k].value, typeof(T))));
+						long index = key is int n ? n : (long)key;
+						if (index >= i && index <= j)
+							indexList.Add(new KeyValuePair<long, T>(index, (T)Lua.RtConvertValue(t.entries[k].value, typeof(T))));
 					}
 				}
 
@@ -3903,7 +3904,7 @@ namespace Neo.IronLua
 				else
 				{
 					// sort the result
-					indexList.Sort((a, b) => a.Key - b.Key);
+					indexList.Sort((a, b) => a.Key.CompareTo(b.Key));
 
 					// create the result array
 					var result = new T[indexList.Count];

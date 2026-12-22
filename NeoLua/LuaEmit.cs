@@ -657,7 +657,7 @@ namespace Neo.IronLua
 			var toTypeInfo = toType.GetTypeInfo();
 			if (toType == typeof(object) || toTypeInfo.IsAssignableFrom(fromTypeInfo)) // Type is assignable
 			{
-				result = Expression.Convert(expr, toType);
+				result = Lua.EnsureType(expr, toType);
 				return true;
 			}
 			else if (toType == typeof(bool)) // we need a true or false
@@ -1273,6 +1273,14 @@ namespace Neo.IronLua
 					type = Enum.GetUnderlyingType(type);
 				}
 
+				if (typeEnum == null && lua?.IntegerType == LuaIntegerType.Int64 && op == ExpressionType.Negate
+					&& (type == typeof(int) || expr is WidenedInteger))
+				{
+					if (expr is ConstantExpression { Value: int n } && n != int.MinValue)
+						return Expression.Constant(-n);
+					return new WidenedInteger(Expression.Negate(ConvertWithRuntime(lua, expr, type, typeof(long))));
+				}
+
 				if (op == ExpressionType.OnesComplement)
 				{
 					expr = ConvertWithRuntime(lua, expr, type, LiftIntegerType(lua, type));
@@ -1375,6 +1383,50 @@ namespace Neo.IronLua
 				throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, String.Empty, type.Name);
 		} // func UnaryOperationArithmeticExpression
 
+		// Track which expressions began as compact Lua integers. They stay unboxed
+		// and wide through an expression chain, including in typed hot paths.
+		internal sealed class WidenedInteger : Expression
+		{
+			private readonly Expression value;
+			public WidenedInteger(Expression value) => this.value = value;
+			public override ExpressionType NodeType => ExpressionType.Extension;
+			public override Type Type => typeof(long);
+			public override bool CanReduce => true;
+			public override Expression Reduce() => value;
+		}
+
+		private static long ShiftInteger(double number)
+		{
+			if (number >= long.MinValue && number < -(double)long.MinValue && Math.Truncate(number) == number)
+				return (long)number;
+			throw new LuaRuntimeException("number has no integer representation", 1, true);
+		}
+
+		// Check the conversions inside the call so both operand expressions run first.
+		private static long LuaShift(double value, long count, int width, bool right)
+			=> LuaShift(ShiftInteger(value), count, width, right);
+
+		private static long LuaShift(long value, double count, int width, bool right)
+			=> LuaShift(value, ShiftInteger(count), width, right);
+
+		private static long LuaShift(double value, double count, int width, bool right)
+			=> LuaShift(ShiftInteger(value), ShiftInteger(count), width, right);
+
+		private static long LuaShift(long value, long count, int width, bool right)
+		{
+			// Check before negating or narrowing. CLR shifts mask the count, Lua shifts discard all bits.
+			if (count <= -width || count >= width)
+				return 0;
+
+			var distance = right ? -(int)count : (int)count;
+			if (distance >= 0)
+				return value << distance;
+
+			// Remove sign extension from narrower Lua integers before shifting in zeros.
+			var bits = (ulong)value & (ulong.MaxValue >> (64 - width));
+			return (long)(bits >> -distance);
+		}
+
 		// DivRem truncates toward zero. Subtract one for negative, nonintegral quotients.
 		// Negation handles the minimum signed integer divided by -1 without trapping.
 		private static short LuaFloorDivide(short x, short y)
@@ -1461,6 +1513,27 @@ namespace Neo.IronLua
 		private static bool EqualNumbers(double f, ulong i) => EqualNumbers(i, f);
 		private static bool EqualNumbers(ulong u, long i) => EqualNumbers(i, u);
 
+		// Avoid rounding i to the nearest double above 2^53. Check the range
+		// before conversion, including the first double above long.MaxValue.
+		private static bool Ordered(long i, double f, ExpressionType op) => op switch
+		{
+			ExpressionType.LessThan => f >= -(double)long.MinValue || f >= long.MinValue && i < (long)Math.Ceiling(f),
+			ExpressionType.LessThanOrEqual => f >= -(double)long.MinValue || f >= long.MinValue && i <= (long)Math.Floor(f),
+			ExpressionType.GreaterThan => f < long.MinValue || f < -(double)long.MinValue && i > (long)Math.Floor(f),
+			ExpressionType.GreaterThanOrEqual => f < long.MinValue || f < -(double)long.MinValue && i >= (long)Math.Ceiling(f),
+			_ => throw new ArgumentOutOfRangeException(nameof(op))
+		};
+
+		// Reverse the comparison only after the operands have been evaluated.
+		private static bool Ordered(double f, long i, ExpressionType op) => Ordered(i, f, op switch
+		{
+			ExpressionType.LessThan => ExpressionType.GreaterThan,
+			ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
+			ExpressionType.GreaterThan => ExpressionType.LessThan,
+			ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
+			_ => throw new ArgumentOutOfRangeException(nameof(op))
+		});
+
 		private static Type EqualityOperandType(LuaEmitTypeCode type)
 			=> IsFloatType(type) ? typeof(double) : type == LuaEmitTypeCode.UInt64 ? typeof(ulong) : typeof(long);
 
@@ -1476,6 +1549,9 @@ namespace Neo.IronLua
 			{
 				Type typeOp;
 				var shift = false;
+				var compact = lua?.IntegerType == LuaIntegerType.Int64
+					&& (type1 == typeof(int) || expr1 is WidenedInteger)
+					&& (type2 == typeof(int) || expr2 is WidenedInteger);
 
 				#region -- Get the type for the operation --
 
@@ -1490,7 +1566,20 @@ namespace Neo.IronLua
 
 					case ExpressionType.LeftShift:
 					case ExpressionType.RightShift:
-						// the right one must be a interger
+						if (lua != null && type1.IsPrimitive && type2.IsPrimitive)
+						{
+							typeOp = Lua.GetIntegerType(lua.NumberType);
+							var width = typeOp == typeof(long) ? 64 : typeOp == typeof(int) ? 32 : 16;
+							var result = Expression.Call(typeof(LuaEmit), nameof(LuaShift), null,
+								ConvertWithRuntime(lua, expr1, type1, IsFloatType(tc1) ? typeof(double) : typeof(long)),
+								ConvertWithRuntime(lua, expr2, type2, IsFloatType(tc2) ? typeof(double) : typeof(long)),
+								Expression.Constant(width), Expression.Constant(op == ExpressionType.RightShift));
+							return typeOp == typeof(long) && (type1 == typeof(int) || expr1 is WidenedInteger)
+								? new WidenedInteger(result)
+								: Lua.EnsureType(result, typeOp);
+						}
+
+						// Keep CLR shift conversions for enum and nullable operands.
 						typeOp = LiftIntegerType(lua, type1);
 						shift = true;
 						break;
@@ -1500,8 +1589,7 @@ namespace Neo.IronLua
 					case ExpressionType.Multiply:
 					case ExpressionType.Modulo:
 					case Lua.IntegerDivide when type1.IsPrimitive && type2.IsPrimitive:
-						// both types must be the same
-						typeOp = LiftType(type1, tc1, type2, tc2, false);
+						typeOp = compact ? typeof(long) : LiftType(type1, tc1, type2, tc2, false);
 						switch (GetTypeCode(typeOp))
 						{
 							case LuaEmitTypeCode.SByte:
@@ -1536,12 +1624,18 @@ namespace Neo.IronLua
 						op = ExpressionType.Divide;
 						break;
 
-					case ExpressionType.Equal:
-					case ExpressionType.NotEqual:
 					case ExpressionType.LessThan:
 					case ExpressionType.LessThanOrEqual:
 					case ExpressionType.GreaterThan:
 					case ExpressionType.GreaterThanOrEqual:
+						if (type1 == typeof(long) && IsFloatType(tc2) || type2 == typeof(long) && IsFloatType(tc1))
+							return Expression.Call(typeof(LuaEmit), nameof(Ordered), null,
+								ConvertWithRuntime(lua, expr1, type1, EqualityOperandType(tc1)),
+								ConvertWithRuntime(lua, expr2, type2, EqualityOperandType(tc2)),
+								Expression.Constant(op));
+						goto case ExpressionType.Equal;
+					case ExpressionType.Equal:
+					case ExpressionType.NotEqual:
 						typeOp = LiftType(type1, tc1, type2, tc2, false);
 						break;
 
@@ -1600,7 +1694,7 @@ namespace Neo.IronLua
 				if (typeEnum != null)
 					expr = Expression.Convert(expr, typeEnum);
 
-				return expr;
+				return compact && expr.Type == typeof(long) ? new WidenedInteger(expr) : expr;
 
 				#endregion
 			}

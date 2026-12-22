@@ -342,11 +342,66 @@ namespace Neo.IronLua
 
 		#region -- RtParseNumber ------------------------------------------------------
 
+		internal static object BoxInteger(long value)
+			=> value >= int.MinValue && value <= int.MaxValue ? (object)(int)value : value;
+
+		// Lua literals and tonumber use signed integers. Keep CLR conversions on
+		// RtParseNumber, where unsigned results and fractional bases are allowed.
+		internal static object RtParseLuaNumber(string number, bool useDouble, int? numberBase = null)
+		{
+			if (numberBase < 2 || numberBase > 36)
+				throw new ArgumentException("Invalid base");
+
+			var text = number.AsSpan().Trim();
+			if (text.IsEmpty)
+				return null;
+			var negative = text[0] == '-';
+			var digits = negative || text[0] == '+' ? text[1..] : text;
+
+			if (!numberBase.HasValue)
+			{
+				if (digits.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+				{
+					digits = digits[2..];
+					if (digits.ContainsAny('.', 'p', 'P'))
+						return RtParseNumber(number, useDouble, false, keepFloat: true);
+					numberBase = 16;
+				}
+				else
+				{
+					if (digits.IsEmpty)
+						return null;
+					if (digits.ContainsAnyExceptInRange('0', '9'))
+						return RtParseNumber(number, useDouble, false, keepFloat: true);
+
+					// Only implicit decimal integers fall back to floating point on overflow.
+					if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+						return BoxInteger(value);
+					if (useDouble)
+						return double.Parse(text, CultureInfo.InvariantCulture);
+					return float.Parse(text, CultureInfo.InvariantCulture);
+				}
+			}
+
+			// Hexadecimal integers and explicit bases accumulate modulo 2^64.
+			if (digits.IsEmpty)
+				return null;
+			long result = 0;
+			foreach (var c in digits)
+			{
+				var digit = GetDigit(c);
+				if (digit < 0 || digit >= numberBase.Value)
+					return null;
+				result = unchecked(result * numberBase.Value + digit);
+			}
+			return BoxInteger(negative ? unchecked(-result) : result);
+		}
+
 		/// <summary>This function convert numbers, that are automatically convert from strings.</summary>
 		internal static object RtParseNumber(string number, bool useDouble)
 			=> RtParseNumber(number, useDouble, true);
 
-		internal static object RtParseNumber(string number, bool useDouble, bool throwException)
+		internal static object RtParseNumber(string number, bool useDouble, bool throwException, bool keepFloat = false)
 		{
 			if (number == null || number.Length == 0)
 				return ThrowFormatExpression(throwException, "nil", 10);
@@ -404,7 +459,7 @@ namespace Neo.IronLua
 				}
 			}
 
-			return RtParseNumber(isNegative, number, offset, numberBase, useDouble, throwException);
+			return RtParseNumber(isNegative, number, offset, numberBase, useDouble, throwException, keepFloat);
 		} // proc RtParseNumber
 
 		internal static object RtParseNumber(string number)
@@ -437,7 +492,7 @@ namespace Neo.IronLua
 			return offset;
 		} // func SkipSpaces
 
-		internal static object RtParseNumber(bool? isNegative, string number, int offset, int numberBase, bool useDouble, bool throwException)
+		internal static object RtParseNumber(bool? isNegative, string number, int offset, int numberBase, bool useDouble, bool throwException, bool keepFloat = false)
 		{
 			if (numberBase < 2 || numberBase > 36)
 				throw new ArgumentException("Invalid base");
@@ -649,7 +704,7 @@ namespace Neo.IronLua
 				if (isNeg)
 					r = -r;
 
-				if (state == 7 && (r % 1) == 0)
+				if (!keepFloat && state == 7 && (r % 1) == 0)
 				{
 					if (r >= 0)
 					{

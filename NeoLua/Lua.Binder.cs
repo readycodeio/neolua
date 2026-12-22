@@ -847,6 +847,10 @@ namespace Neo.IronLua
 		{
 			if (expr.Type == returnType)
 				return expr;
+			// Widen for arithmetic, then keep the compact CLR representation when
+			// boxing a computed integer. Direct host values retain their own types.
+			else if (returnType == typeof(object) && expr is LuaEmit.WidenedInteger)
+				return Expression.Call(typeof(Lua), nameof(BoxInteger), null, expr);
 			else if (expr.Type == typeof(void))
 				if (forResult)
 					return Expression.Block(expr, Expression.Property(null, Lua.ResultEmptyPropertyInfo));

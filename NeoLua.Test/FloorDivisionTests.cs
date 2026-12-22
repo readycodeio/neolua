@@ -33,7 +33,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void MinimumIntegerDividedByMinusOneWrapsInItsStorageWidth()
 		{
-			using var lua = new Lua();
+			using var lua = new Lua(LuaIntegerType.Int32, LuaFloatType.Double);
 			var env = lua.CreateEnvironment();
 			env["i"] = int.MinValue;
 			env["l"] = long.MinValue;
