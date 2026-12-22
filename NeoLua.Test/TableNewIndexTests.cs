@@ -83,6 +83,26 @@ namespace LuaDLR.Test
 				""", true, 3, kind, null);
 
 		[TestMethod]
+		[DataRow("{}")]
+		[DataRow("setmetatable({}, {__newindex = {}})")]
+		[DataRow("setmetatable({}, {__newindex = setmetatable({}, {__index = {}})})")]
+		public void UnhandledNilKeyRaisesLuaError(string table)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var error = Assert.ThrowsExactly<LuaRuntimeException>(() =>
+				env.DoChunk($"local t = {table}; t[nil] = 4", "nil-key.lua"));
+			Assert.AreEqual("table index is nil", error.Message);
+		}
+
+		[TestMethod]
+		public void RawHostWriteStillRejectsNullKey()
+		{
+			var t = new LuaTable();
+			Assert.ThrowsExactly<System.ArgumentNullException>(() => t.SetValue((object)null, 4, rawSet: true));
+		}
+
+		[TestMethod]
 		public void HandlerCanReenterAndPropagateTheOriginalError()
 			=> TestCode("""
 				local t, reason, dst = {}, {}, {}

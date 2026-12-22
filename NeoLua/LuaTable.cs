@@ -2456,11 +2456,18 @@ namespace Neo.IronLua
 		public object SetValue(object key, object value, bool rawSet = false)
 		{
 			if (key == null)
-			{
-				// A function can handle nil keys even though a table cannot store them.
-				if (!rawSet && OnNewIndex(key, value))
-					return value;
 				throw new ArgumentNullException(Properties.Resources.rsTableKeyNotNullable);
+			return SetValueCore(key, value, rawSet);
+		}
+
+		// Lua assignments can pass nil to a function handler. The host API requires a key.
+		internal object SetValueCore(object key, object value, bool rawSet)
+		{
+			if (key == null)
+			{
+				if (rawSet || !OnNewIndex(key, value))
+					throw new LuaRuntimeException("table index is nil", 0, true);
+				return value;
 			}
 			else if (TryGetIndex(key, out var index, out var hashKey))
 				return SetArrayValue(index, value, rawSet, key);
@@ -2490,7 +2497,7 @@ namespace Neo.IronLua
 
 				return value;
 			}
-		} // func SetValue
+		} // func SetValueCore
 
 		/// <summary>Set multi indexed values.</summary>
 		/// <param name="keyList">Keys</param>
@@ -3082,7 +3089,7 @@ namespace Neo.IronLua
 					if (ReferenceEquals(table, this))
 						return false;
 					// Preserve host OnNewIndex overrides on destinations without a metatable.
-					table.SetValue(key, value, rawSet: table.metaTable != null);
+					table.SetValueCore(key, value, rawSet: table.metaTable != null);
 					return true;
 				}
 
