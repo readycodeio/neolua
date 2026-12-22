@@ -144,22 +144,23 @@ namespace Neo.IronLua
 
 		// error(value) can raise any Lua value, including nil. Keep Message for CLR diagnostics.
 		internal object ErrorObject { get; init; }
-		private readonly Lazy<string> tableMessage;
+		private readonly Lazy<string> diagnostic;
 
-		internal LuaRuntimeException(LuaTable table, int level)
-			: this("table", level, true)
+		internal LuaRuntimeException(object value, int level)
+			: this(value == null ? String.Empty : LuaGlobal.LuaTypeTest(value), level, true)
 		{
-			ErrorObject = table;
-			// A table's __tostring may run Lua or throw. Only invoke it for diagnostic consumers.
-			tableMessage = new Lazy<string>(() =>
+			ErrorObject = value;
+			// A table's __tostring or a host's ToString may run arbitrary code.
+			// Only diagnostic consumers need this text.
+			diagnostic = new Lazy<string>(() =>
 			{
-				try { return table.ToString(); }
+				try { return value?.ToString(); }
 				catch (Exception) { return null; }
 			});
 		}
 
 		/// <inheritdoc/>
-		public override string Message => tableMessage?.Value ?? base.Message;
+		public override string Message => diagnostic?.Value ?? base.Message;
 
 		/// <summary>Lua Exception for runtime errors.</summary>
 		/// <param name="message">Error message</param>

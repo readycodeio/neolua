@@ -1176,6 +1176,9 @@ namespace Neo.IronLua
 
 	internal static class LuaLibraryDebug
 	{
+		public static object traceback(object message = null, object level = null)
+			=> LuaTraceback.Debug(message, level);
+
 		public static LuaResult getupvalue(object f, int index)
 			=> Lua.RtGetUpValue(f as Delegate, index);
 

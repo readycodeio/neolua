@@ -31,6 +31,10 @@ using System.Text;
 
 namespace Neo.IronLua
 {
+	// A Lua argument list collects even a single CLR array as one value.
+	[AttributeUsage(AttributeTargets.Parameter)]
+	internal sealed class LuaArgumentListAttribute : Attribute { }
+
 	#region -- enum LuaTryGetMemberReturn ---------------------------------------------
 
 	internal enum LuaTryGetMemberReturn
@@ -390,6 +394,14 @@ namespace Neo.IronLua
 					return false;
 			}
 		} // func IsFloatType
+
+		internal static bool IsLuaFunction(MethodInfo method)
+			=> method is System.Reflection.Emit.DynamicMethod && method.ReturnType == typeof(LuaResult);
+
+		private static bool IsLuaArgumentList(ParameterInfo parameter)
+			=> parameter.ParameterType == typeof(object[]) &&
+				(parameter.Member is MethodInfo method && IsLuaFunction(method)
+				 || parameter.IsDefined(typeof(LuaArgumentListAttribute), false));
 
 		internal static bool IsParamArray(this ParameterInfo parameterInfo)
 			=> parameterInfo.ParameterType.IsArray && parameterInfo.GetCustomAttribute<ParamArrayAttribute>() is not null;
@@ -2392,7 +2404,8 @@ namespace Neo.IronLua
 						lastParameter.ParameterType
 					);
 				}
-				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues && getType(arguments[argumentsIndex]).IsArray)
+				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues && getType(arguments[argumentsIndex]).IsArray
+					&& !IsLuaArgumentList(lastParameter))
 				{
 					if (getType(arguments[argumentsIndex]) == lastParameter.ParameterType) // same type
 						argumentExpression = Expression.Convert(getExpr(arguments[argumentsIndex]), lastParameter.ParameterType);
