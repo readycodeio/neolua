@@ -1259,12 +1259,15 @@ namespace Neo.IronLua
 		{
 			private readonly Type type;
 			private readonly LuaTableDefine[] defines = null;
+			public bool OverridesOnIndex { get; }
 
 			#region -- Ctor/Dtor --------------------------------------------------------
 
 			public LuaTableClass(Type type)
 			{
 				this.type = type;
+				OverridesOnIndex = type.GetMethod(nameof(OnIndex), BindingFlags.Instance | BindingFlags.NonPublic,
+					null, new[] { typeof(object) }, null)?.DeclaringType != typeof(LuaTable);
 
 				// collect the type information
 				var collected = new List<LuaCollectedMember>();
@@ -3066,13 +3069,37 @@ namespace Neo.IronLua
 			if (metaTable is null)
 				return null;
 
-			var index = metaTable["__index"];
-			if (index is LuaTable t) // default table
-				return t.GetValue(key, false);
-			else if (Lua.RtInvokeable(index)) // default function
-				return new LuaResult(RtInvokeSite(index, this, key))[0];
-			else
-				return null;
+			var table = this;
+			// Limit redirects per lookup. Function handlers can start independent lookups.
+			for (var depth = 0; depth < 2000; depth++)
+			{
+				var handler = table.metaTable?.GetMemberValue("__index", rawGet: true);
+				// Keep the existing missing-key behavior for indexable strings.
+				if (handler == null || handler is string)
+					return null;
+
+				if (handler is LuaTable target)
+				{
+					var value = target.GetValue(key, rawGet: true);
+					if (value != null)
+						return value;
+					if (target.classDefinition.OverridesOnIndex)
+					{
+						// A host override may call base.OnIndex and reenter this chain.
+						if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+							break;
+						return target.OnIndex(key);
+					}
+					table = target;
+					continue;
+				}
+
+				if (!Lua.RtInvokeable(handler))
+					throw new LuaRuntimeException($"attempt to index a {LuaGlobal.LuaTypeTest(handler)} value", 1, true);
+				return table.InvokeDirect(handler, new[] { table, key })[0];
+			}
+
+			throw new LuaRuntimeException("'__index' chain too long; possible loop", 1, true);
 		} // func OnIndex
 
 		/// <summary></summary>
