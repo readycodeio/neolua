@@ -88,8 +88,8 @@ namespace Neo.IronLua
 		/// <summary>Keyword cast</summary>
 		[TokenName("cast")]
 		KwCast,
-		/// <summary>Keyword const</summary>
-		[TokenName("const")]
+		/// <summary>Retained for compatibility with existing token values.</summary>
+		[Obsolete("const is now an identifier.")]
 		KwConst,
 		/// <summary>Keyword do</summary>
 		[TokenName("do")]
@@ -1342,15 +1342,10 @@ namespace Neo.IronLua
 					case 1143: if (c == 'e') EatChar(1144); else goto case 1000; break;
 					case 1144: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwWhile); else goto case 1000;
 					// cast
-					case 1150: if (c == 'a') EatChar(1151); else if (c == 'o') EatChar(1160); else goto case 1000; break;
+					case 1150: if (c == 'a') EatChar(1151); else goto case 1000; break;
 					case 1151: if (c == 's') EatChar(1152); else goto case 1000; break;
 					case 1152: if (c == 't') EatChar(1153); else goto case 1000; break;
 					case 1153: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwCast); else goto case 1000;
-					// const
-					case 1160: if (c == 'n') EatChar(1161); else goto case 1000; break;
-					case 1161: if (c == 's') EatChar(1162); else goto case 1000; break;
-					case 1162: if (c == 't') EatChar(1163); else goto case 1000; break;
-					case 1163: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwConst); else goto case 1000;
 						#endregion
 				}
 			}
@@ -1683,7 +1678,6 @@ namespace Neo.IronLua
 				case LuaToken.KwAnd:
 				case LuaToken.KwBreak:
 				case LuaToken.KwCast:
-				case LuaToken.KwConst:
 				case LuaToken.KwDo:
 				case LuaToken.KwElse:
 				case LuaToken.KwElseif:

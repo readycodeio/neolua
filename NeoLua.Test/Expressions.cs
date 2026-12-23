@@ -887,9 +887,9 @@ namespace LuaDLR.Test
 				l.PrintExpressionTree = Console.Out;
 				var g = l.CreateEnvironment();
 
-				TestResult(g.DoChunk("const a = 20; return a;", "dummy"), 20);
-				TestResult(g.DoChunk("const a = cast(ushort, 20); return a;", "dummy"), (ushort)20);
-				TestResult(g.DoChunk("const a = cast(int, '20'); return a;", "dummy"), 20);
+				TestResult(g.DoChunk("local a <const> = 20; return a;", "dummy"), 20);
+				TestResult(g.DoChunk("local a <const> = cast(ushort, 20); return a;", "dummy"), (ushort)20);
+				TestResult(g.DoChunk("local a <const> = cast(int, '20'); return a;", "dummy"), 20);
 			}
 		}
 

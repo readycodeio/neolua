@@ -132,12 +132,6 @@
   <data name="rsClrGenericTypeExpected" xml:space="preserve">
     <value>Clr type expected.</value>
   </data>
-  <data name="rsConstExpressionEvalError" xml:space="preserve">
-    <value>Constant expression could not evaluate ({0}).</value>
-  </data>
-  <data name="rsConstExpressionNeeded" xml:space="preserve">
-    <value>Constant expression expected.</value>
-  </data>
   <data name="rsCoroutineInvalidAR" xml:space="preserve">
     <value>Argument ar must from the same LuaThread.</value>
   </data>
