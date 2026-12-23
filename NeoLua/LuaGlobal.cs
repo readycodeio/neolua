@@ -314,55 +314,107 @@ namespace Neo.IronLua
 			return new Func<object[], LuaResult>(run.Run);
 		} // func LuaLoadReturn
 
-		/// <summary></summary>
-		/// <param name="ld"></param>
-		/// <param name="source"></param>
-		/// <param name="mode"></param>
-		/// <param name="env"></param>
-		/// <returns></returns>
-		[LuaMember("load")]
-		private object LuaLoad(object ld, string source, string mode, LuaTable env)
+		private static string LoadMode(object value, string function, int index)
 		{
+			if (value == null)
+				return "bt";
+			var mode = ConcatString(value)
+				?? throw new LuaRuntimeException($"bad argument #{index} to '{function}' (string expected, got {LuaTypeTest(value)})", 1, true);
+			// Lua passes the mode to the parser as a zero-terminated string.
+			var end = mode.IndexOf('\0');
+			return end < 0 ? mode : mode[..end];
+		}
+
+		private static LuaResult CheckLoadMode(string mode, int first)
+		{
+			// Only the first byte selects binary input. EOF is an empty text chunk.
+			var binary = first == 0x1b;
+			var kind = binary ? "binary" : "text";
+			if (!mode.Contains(kind[0]))
+				return new LuaResult(null, $"attempt to load a {kind} chunk (mode is '{mode}')");
+			return binary ? new LuaResult(null, "binary chunks are not supported") : null;
+		}
+
+		private string ReadLoadPiece(object reader)
+		{
+			var value = InvokeDirect(reader, Array.Empty<object>())[0];
+			if (value == null)
+				return "";
+			return ConcatString(value) ?? throw new LuaRuntimeException("reader function must return a string", 1, true);
+		}
+
+		[LuaMember("load")]
+		private object LuaLoad(object ld, string source, object mode, LuaTable env)
+		{
+			var allowed = LoadMode(mode, "load", 3);
 			if (String.IsNullOrEmpty(source))
 				source = "=(load)";
 
-			if (mode == "b" || !(ld is string || ld is LuaMethod || ld is Delegate)) // binary chunks are not implementeted
-				throw new NotImplementedException();
+			var text = ConcatString(ld);
+			if (text == null && ld is not (ILuaMethod or Delegate))
+				throw new LuaRuntimeException($"bad argument #1 to 'load' (function expected, got {LuaTypeTest(ld)})", 1, true);
 
 			try
 			{
-				// collect the chunks
-				if (Lua.RtInvokeable(ld))
+				var code = text ?? ReadLoadPiece(ld);
+				var error = CheckLoadMode(allowed, code.Length == 0 ? -1 : code[0]);
+				if (error != null)
+					return error;
+
+				if (text == null && code.Length != 0)
 				{
-					var sbCode = new StringBuilder();
+					var buffer = new StringBuilder(code);
 					string part;
-					while (!String.IsNullOrEmpty(part = (string)new LuaResult(RtInvokeSite(ld))[0]))
-						sbCode.Append(part);
-					ld = sbCode.ToString();
+					while ((part = ReadLoadPiece(ld)).Length != 0)
+						buffer.Append(part);
+					code = buffer.ToString();
 				}
 
-				// create the chunk
-				return LuaLoadReturn(Lua.CompileChunk((string)ld, source, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
+				return LuaLoadReturn(Lua.CompileChunk(code, source, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
 			}
 			catch (Exception e)
 			{
-				return new LuaResult(null, e.Message);
+				return new LuaResult(null, ErrorValue(Unwrap(e)));
 			}
 		} // func LuaLoad
 
-		/// <summary></summary>
-		/// <param name="filename"></param>
-		/// <param name="mode"></param>
-		/// <param name="env"></param>
-		/// <returns></returns>
 		[LuaMember("loadfile")]
-		private object LuaLoadFile(string filename, string mode, LuaTable env)
+		private object LuaLoadFile(string filename, object mode, LuaTable env)
 		{
-			if (mode == "b") // binary chunks are not implementeted
-				throw new NotImplementedException();
+			var allowed = LoadMode(mode, "loadfile", 2);
+			try
+			{
+				StreamReader file;
+				try
+				{
+					file = new StreamReader(filename);
+				}
+				catch (ArgumentException e)
+				{
+					return new LuaResult(null, e.Message);
+				}
 
-			// create the chunk
-			return LuaLoadReturn(Lua.CompileChunk(filename, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
+				using var reader = file;
+				// StreamReader skips the BOM. Lua also ignores a leading # line.
+				var header = reader.Peek() == '#';
+				if (header)
+				{
+					while (reader.Read() is not (-1 or '\n'))
+					{
+					}
+				}
+
+				var error = CheckLoadMode(allowed, reader.Peek());
+				if (error != null)
+					return error;
+
+				using var lexer = LuaLexer.Create(Path.GetFileName(filename), reader, true, currentLine: header ? 2 : 1);
+				return LuaLoadReturn(Lua.CompileChunk(lexer, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
+			}
+			catch (Exception e) when (e is IOException or UnauthorizedAccessException or LuaParseException)
+			{
+				return new LuaResult(null, e.Message);
+			}
 		} // func LuaLoadFile
 
 		#endregion
