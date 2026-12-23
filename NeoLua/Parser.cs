@@ -1646,14 +1646,14 @@ namespace Neo.IronLua
 
 		private static Expression ParseExpressionPower(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{
-			// expPow ::= cast [ ^ expPow ]
+			// expPow ::= cast [ ^ expUn ]
 			var expr = ParseExpressionCast(scope, code, result, ref doWrap);
 
 			if (code.Current.Typ == LuaToken.Caret)
 			{
 				code.Next();
 				doWrap |= true;
-				return BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.Power, expr, ParseExpressionPower(scope, code, InvokeResult.Object, ref doWrap));
+				return BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.Power, expr, ParseExpressionUnary(scope, code, InvokeResult.Object, ref doWrap));
 			}
 			else
 				return expr;
