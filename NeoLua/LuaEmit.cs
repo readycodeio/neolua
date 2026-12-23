@@ -321,45 +321,12 @@ namespace Neo.IronLua
 			var parameterType = parameterInfo.ParameterType.GetTypeInfo();
 			if (parameterType == argumentType)
 				return MemberMatchValue.Exact;
-			else if (parameterType.IsGenericParameter) // special checks for generic parameter
-			{
-				#region -- check generic --
-				var typeConstraints = parameterType.GetGenericParameterConstraints();
-
-				// check "class"
-				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0 && argumentType.IsValueType)
-					return MemberMatchValue.GenericMatch;
-
-				// check struct
-				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0 && !argumentType.IsValueType)
-					return MemberMatchValue.GenericMatch;
-
-				// check new()
-				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.DefaultConstructorConstraint) != 0)
-				{
-					// check default ctor
-					if (argumentType.FindDeclaredConstructor(ReflectionFlag.Public | ReflectionFlag.Instance, Type.EmptyTypes) == null)
-						return MemberMatchValue.Exact;
-				}
-
-				// no contraints, all is allowed
-				if (typeConstraints.Length == 0)
-					return MemberMatchValue.GenericMatch;
-
-				// search for the constraint
-				var noneExactMatch = false;
-				var t = argumentType.AsType();
-				for (int i = 0; i < typeConstraints.Length; i++)
-				{
-					if (typeConstraints[i] == t)
-						return MemberMatchValue.Exact;
-					else if (typeConstraints[i].GetTypeInfo().IsAssignableFrom(argumentType))
-						noneExactMatch = true;
-				}
-
-				return noneExactMatch ? MemberMatchValue.ImplicitConversion : MemberMatchValue.ExplicitConversion;
-				#endregion
-			}
+			// An implicit box conversion must not tie with an exact by-value
+			// match or outrank T inferred from the struct.
+			else if (LuaStruct.CanHoldBox(parameterType.AsType()) && parameterType.IsAssignableFrom(argumentType) && LuaStruct.IsStruct(argumentType.AsType()))
+				return MemberMatchValue.StructBox;
+			else if (parameterType.ContainsGenericParameters)
+				return MemberMatchValue.GenericMatch; // constraints were validated when closing this candidate
 			else if (TypesMatch(parameterType.AsType(), argumentType.AsType(), out var match, toTypeIsParamsArray: parameterIsParamsArray)) // is at least assignable
 			{
 				return match;
@@ -778,10 +745,17 @@ namespace Neo.IronLua
 
 		public static Expression ConvertToSingleResultExpression(Expression expr, Type fromType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder)
 		{
-			// correct to the limit type
-			if (fromType == null)
-				fromType = expr.Type;
-			else if (expr.Type != fromType)
+			// A reference conversion must preserve both the box and its permissions.
+			// Converting to the limit type first would unbox and then rebox the value.
+			if (expr.Type == typeof(object) && fromType?.IsValueType == true)
+			{
+				if (toType == typeof(object) || toType == typeof(LuaResult))
+					return expr;
+				if (!toType.IsValueType && toType.IsAssignableFrom(fromType))
+					return Expression.Convert(expr, toType);
+			}
+
+			if (fromType != null && expr.Type != fromType)
 				expr = Expression.Convert(expr, fromType);
 
 			if (getDynamicConvertBinder != null)
@@ -874,9 +848,14 @@ namespace Neo.IronLua
 			);
 		} // func GetResultExpression
 
+		// BindParameter stores both result lists and one-based Lua varargs
+		// behind ILuaValues. Preserve the actual list's indexing convention.
+		private static object GetArgument(ILuaValues values, int index)
+			=> values[values is LuaVarArg ? index + 1 : index];
+
 		public static Expression GetResultExpression(Lua lua, Expression target, int index, Type returnType, Expression defaultReturn)
 		{
-			var getExpression = GetResultExpression(target, index);
+			Expression getExpression = Expression.Call(typeof(LuaEmit), nameof(GetArgument), null, target, Expression.Constant(index));
 
 			// ?? operator
 			if (defaultReturn != null)
@@ -951,6 +930,13 @@ namespace Neo.IronLua
 				return expr;
 			else if (forParse && (IsDynamicType(type1) || IsDynamicType(type2))) // is one of the type a dynamic type, than make a dynamic expression
 				return BinaryOperationDynamicExpression(lua, op, expr1, type1, expr2, type2);
+			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && type1 == type2 && LuaStruct.IsStruct(type1))
+			{
+				// Ordinary equality uses the struct's value contract even for distinct writable boxes.
+				var same = Expression.Call(Lua.ObjectEqualsMethodInfo,
+					Expression.Convert(expr1, typeof(object)), Expression.Convert(expr2, typeof(object)));
+				return op == ExpressionType.Equal ? same : Expression.Not(same);
+			}
 			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && DifferentLuaTypes(type1, type2))
 			{
 				// Different reference types can both contain nil.
@@ -1057,6 +1043,11 @@ namespace Neo.IronLua
 			return true;
 		} // func TestParameter
 
+		// A conversion to an interface can preserve either operand's original box.
+		private static Expression ProtectOperand(Expression value)
+			=> value.Type.IsValueType ? value : Expression.Convert(
+				Expression.Call(typeof(LuaStruct), nameof(LuaStruct.CopySnapshot), null, value), value.Type);
+
 		private static Expression BinaryOperationCompareToExpression(Lua lua, Type compareInterface, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2)
 		{
 			var compareMethodInfo = (
@@ -1067,9 +1058,9 @@ namespace Neo.IronLua
 
 			return Expression.MakeBinary(op,
 				Expression.Call(
-					ConvertWithRuntime(null, expr1, type1, compareInterface),
+					ProtectOperand(ConvertWithRuntime(null, expr1, type1, compareInterface)),
 					compareMethodInfo,
-					ConvertWithRuntime(lua, expr2, type2, compareMethodInfo.GetParameters()[0].ParameterType)
+					ProtectOperand(ConvertWithRuntime(lua, expr2, type2, compareMethodInfo.GetParameters()[0].ParameterType))
 				),
 				Expression.Constant(0, typeof(int))
 			);
@@ -1087,9 +1078,9 @@ namespace Neo.IronLua
 			).FirstOrDefault();
 
 			Expression expr = Expression.Call(
-				ConvertWithRuntime(null, expr1, type1, equalableInterface),
+				ProtectOperand(ConvertWithRuntime(null, expr1, type1, equalableInterface)),
 				equalsMethodInfo,
-				ConvertWithRuntime(lua, expr2, type2, typeParam)
+				ProtectOperand(ConvertWithRuntime(lua, expr2, type2, typeParam))
 			);
 			return op == ExpressionType.NotEqual ? Expression.Not(expr) : expr;
 		} // func BinaryOperationCompareToExpression
@@ -2108,6 +2099,77 @@ namespace Neo.IronLua
 			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase);
 		}
 
+		private static bool IsReadOnly(Type type, MemberInfo member)
+		{
+			if (member is not MethodInfo method)
+				return false;
+			if (method.DeclaringType.IsInterface && type.IsValueType)
+			{
+				var map = type.GetInterfaceMap(method.DeclaringType);
+				var index = Array.IndexOf(map.InterfaceMethods, method.IsGenericMethod ? method.GetGenericMethodDefinition() : method);
+				if (index >= 0)
+					method = map.TargetMethods[index];
+			}
+			return method.IsDefined(typeof(IsReadOnlyAttribute), false)
+				|| method.DeclaringType.IsDefined(typeof(IsReadOnlyAttribute), false);
+		}
+
+		private static string ImmutableError(Type type, MemberInfo member)
+			=> $"Cannot use '{member.Name}' on an immutable {type.Name}. Use clone(value) to edit a copy.";
+
+		// Cached call sites see mutable and immutable boxes of the same type.
+		// Check the actual receiver each time, before taking its address.
+		internal static object CheckReceiver(object target, MemberInfo member, bool getter)
+		{
+			if (!LuaStruct.IsSnapshot(target) || IsReadOnly(target.GetType(), member))
+				return target;
+			if (getter)
+				return RuntimeHelpers.GetObjectValue(target);
+			throw new LuaRuntimeException(ImmutableError(target.GetType(), member), null);
+		}
+
+		private static Expression GetReceiver(Expression target, Type type, MemberInfo member = null, bool getter = false)
+		{
+			if (target == null)
+				return null;
+			if (member != null && (LuaStruct.IsStruct(type) || type.IsInterface || type == typeof(ValueType))
+				&& !IsReadOnly(type, member))
+			{
+				if (target.Type.IsValueType)
+				{
+					// A typed value is a snapshot. Evaluate the receiver exactly once,
+					// even on failure, and never give a getter its original address.
+					if (!getter)
+						return Expression.Block(target, Lua.ThrowExpression(ImmutableError(type, member), type));
+					var copy = Expression.Variable(type);
+					return Expression.Block(new[] { copy }, Expression.Assign(copy, target), copy);
+				}
+
+				target = Expression.Call(typeof(LuaEmit), nameof(CheckReceiver), null,
+					target, Expression.Constant(member, typeof(MemberInfo)), Expression.Constant(getter));
+			}
+
+			// A conversion would copy a writable box. Unbox keeps its address.
+			return target.Type == typeof(object) && type.IsValueType
+				? Expression.Unbox(target, type)
+				: Lua.EnsureType(target, type);
+		}
+
+		private static Expression CaptureReceiver(Expression target)
+			=> target == null ? Expression.Default(typeof(object)) : Lua.EnsureType(target, typeof(object));
+
+		// Setter methods can also be called directly or captured as delegates.
+		// Check the selected overload even when no property syntax was used.
+		internal static bool IsInitOnlySetter(MethodInfo method)
+			=> method.IsSpecialName && method.ReturnParameter.GetRequiredCustomModifiers()
+				.Any(t => t.FullName == typeof(IsExternalInit).FullName);
+
+		internal static string InitOnlyError(MethodInfo method)
+			=> LuaEmitException.GetMessageText(LuaEmitException.CanNotWriteMember, method.DeclaringType.Name, method.Name);
+
+		private static bool CanWrite(PropertyInfo property)
+			=> property.SetMethod is { IsPublic: true } setter && !IsInitOnlySetter(setter);
+
 		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
@@ -2135,7 +2197,7 @@ namespace Neo.IronLua
 					if (memberEnum.MoveNext()) // more than one overload
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,
-							target ?? Expression.Default(typeof(object)),
+							CaptureReceiver(target),
 							Expression.Constant(luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase).ToArray()),
 							Expression.Constant(false),
 							Expression.Constant(methodInfo.DeclaringType != targetType ? targetType : null, typeof(Type))
@@ -2145,7 +2207,7 @@ namespace Neo.IronLua
 					else // only one method member -> return the member
 					{
 						result = Expression.New(Lua.MethodConstructorInfo,
-							target ?? Expression.Default(typeof(object)),
+							CaptureReceiver(target),
 							Expression.Constant(methodInfo, typeof(MethodInfo)),
 							Expression.Constant(false),
 							Expression.Constant(methodInfo.DeclaringType != targetType ? targetType : null, typeof(Type))
@@ -2157,29 +2219,26 @@ namespace Neo.IronLua
 				{
 					var memberInfo = memberEnum.Current;
 
-					if (target != null && target.Type != targetType) // limitType can be different to the act
-						target = Expression.Convert(target, targetType);
-
 					if (memberInfo is FieldInfo)
 					{
-						result = Expression.MakeMemberAccess(target, memberInfo);
+						result = Expression.MakeMemberAccess(GetReceiver(target, targetType), memberInfo);
 						return LuaTryGetMemberReturn.ValidExpression;
 					}
 					else if (memberInfo is PropertyInfo propertyInfo)
 					{
-						if (!propertyInfo.CanRead)
+						if (propertyInfo.GetMethod?.IsPublic != true || propertyInfo.GetIndexParameters().Length != 0)
 						{
 							result = null;
 							return LuaTryGetMemberReturn.NotReadable;
 						}
 
-						result = Expression.MakeMemberAccess(target, memberInfo);
+						result = Expression.MakeMemberAccess(GetReceiver(target, targetType, propertyInfo.GetMethod, getter: true), memberInfo);
 						return LuaTryGetMemberReturn.ValidExpression;
 					}
 					else if (memberInfo is EventInfo eventInfo)
 					{
 						result = Expression.New(Lua.EventConstructorInfo,
-							target ?? Expression.Default(typeof(object)),
+							CaptureReceiver(target),
 							Expression.Constant(eventInfo)
 						);
 						return LuaTryGetMemberReturn.ValidExpression;
@@ -2232,24 +2291,29 @@ namespace Neo.IronLua
 				var memberInfo = memberEnum.Current;
 				if (memberInfo is PropertyInfo propertyInfo)
 				{
-					if (!propertyInfo.CanWrite)
+					if (!CanWrite(propertyInfo) || propertyInfo.GetIndexParameters().Length != 0)
 					{
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
 					}
-					result = Expression.Assign(Expression.Property(target != null ? Lua.EnsureType(target, targetType) : null, propertyInfo), set(propertyInfo.PropertyType));
+					result = Expression.Assign(Expression.Property(GetReceiver(target, targetType, propertyInfo.SetMethod), propertyInfo), GuardArgument(set(propertyInfo.PropertyType), propertyInfo));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is FieldInfo fieldInfo)
 				{
-					result = Expression.Assign(Expression.Field(target != null ? Lua.EnsureType(target, targetType) : null, fieldInfo), set(fieldInfo.FieldType));
+					if (fieldInfo.IsInitOnly || fieldInfo.IsLiteral)
+					{
+						result = null;
+						return LuaTrySetMemberReturn.NotWritable;
+					}
+					result = Expression.Assign(Expression.Field(GetReceiver(target, targetType, fieldInfo), fieldInfo), GuardArgument(set(fieldInfo.FieldType), fieldInfo));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is EventInfo eventInfo)
 				{
 					result = target == null
 						? Expression.Call(eventInfo.AddMethod, set(eventInfo.EventHandlerType))
-						: Expression.Call(target, eventInfo.AddMethod, set(eventInfo.EventHandlerType));
+						: Expression.Call(GetReceiver(target, targetType, eventInfo.AddMethod), eventInfo.AddMethod, set(eventInfo.EventHandlerType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else
@@ -2290,11 +2354,12 @@ namespace Neo.IronLua
 			}
 
 			// Emit the index set
-			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse);
-			return Expression.Assign(exprIndexAccess, ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type));
+			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse, forWrite: true);
+			var value = ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type);
+			return Expression.Assign(exprIndexAccess, GuardArgument(value, (exprIndexAccess as IndexExpression)?.Indexer));
 		} // func SetIndex
 
-		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse)
+		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, bool forWrite = false)
 			where TARG : class
 		{
 			if (typeof(Array).GetTypeInfo().IsAssignableFrom(instanceType.GetTypeInfo())) // type is an array
@@ -2311,7 +2376,7 @@ namespace Neo.IronLua
 				var properties =
 					(
 						from pi in instanceType.GetRuntimeProperties()
-						where pi.GetMethod.IsStatic == (instance == null) && pi.GetIndexParameters().Length > 0
+						where (pi.GetMethod ?? pi.SetMethod).IsStatic == (instance == null) && pi.GetIndexParameters().Length > 0
 						select pi
 					).ToArray();
 
@@ -2320,10 +2385,12 @@ namespace Neo.IronLua
 
 				if (piIndex == null)
 					throw new LuaEmitException(LuaEmitException.IndexNotFound, instanceType.Name);
+				else if (forWrite ? !CanWrite(piIndex) : piIndex.GetMethod?.IsPublic != true)
+					throw new LuaEmitException(forWrite ? LuaEmitException.CanNotWriteMember : LuaEmitException.CanNotReadMember, instanceType.Name, piIndex.Name);
 				else
 				{
 					return BindParameter(runtime,
-						  args => Expression.MakeIndex(ConvertWithRuntime(runtime, instance, instanceType, instanceType), piIndex, args),
+						  args => Expression.MakeIndex(GetReceiver(instance, instanceType, forWrite ? piIndex.SetMethod : piIndex.GetMethod, getter: !forWrite), piIndex, args),
 						  piIndex.GetIndexParameters(),
 						  callInfo,
 						  arguments,
@@ -2339,7 +2406,60 @@ namespace Neo.IronLua
 
 		#region -- BindParameter ------------------------------------------------------
 
-		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse)
+		// A compiled CLR expression and a Lua function can have the same delegate
+		// type and both use DynamicMethod. Remember only Lua-generated methods.
+		private static readonly ConditionalWeakTable<MethodInfo, object> luaFunctions = new();
+
+		internal static T RegisterLuaFunction<T>(T function) where T : Delegate
+		{
+			luaFunctions.GetOrCreateValue(function.Method);
+			return function;
+		}
+
+		private static bool IsLuaTransport(Delegate target)
+		{
+			if (target == null)
+				return false;
+
+			foreach (var entry in Delegate.EnumerateInvocationList(target))
+			{
+				var method = entry.Method;
+				if (method.DeclaringType?.Assembly != typeof(Lua).Assembly && !luaFunctions.TryGetValue(method, out _))
+					return false;
+			}
+			return true;
+		}
+
+		internal static object CheckObject(object value, Delegate target)
+		{
+			if (LuaStruct.IsSnapshot(value) && !IsLuaTransport(target))
+				throw new LuaRuntimeException($"Cannot pass a readonly {value.GetType().Name} as a CLR object. Use clone(value) to supply a writable copy.", 1, true);
+			return value;
+		}
+
+		private static object[] CheckObjects(object[] values, Delegate target)
+		{
+			if (values != null)
+				foreach (var value in values)
+					CheckObject(value, target);
+			return values;
+		}
+
+		// Apply the object rule at the selected CLR boundary, never during
+		// ordinary Lua conversions. Inspect the completed array after expansion.
+		internal static Expression GuardArgument(Expression value, MemberInfo member, Expression target = null, bool packed = false)
+		{
+			if (value == null || (target == null && member?.DeclaringType?.Assembly == typeof(Lua).Assembly))
+				return value;
+			var type = value.Type;
+			if (!LuaStruct.CanHoldBox(packed ? type.GetElementType() : type))
+				return value;
+			var checkedValue = Expression.Call(typeof(LuaEmit), packed ? nameof(CheckObjects) : nameof(CheckObject), null,
+				value, target ?? Expression.Constant(null, typeof(Delegate)));
+			return Lua.EnsureType(checkedValue, type);
+		}
+
+		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null)
 		{
 			var argumentExpressions = new Expression[parameterInfo.Length]; // argument-array for the call
 			var variablesToReturn = new List<ParameterExpression>(); // variables the are needed for the call
@@ -2404,6 +2524,7 @@ namespace Neo.IronLua
 				else // No arguments left, if we have a default value, set it or use the default of the type
 					argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
 
+				argumentExpression = GuardArgument(argumentExpression, parameter.Member, delegateTarget);
 				// Create a variable for the byref parameters
 				if (parameter.ParameterType.IsByRef)
 					TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
@@ -2436,6 +2557,7 @@ namespace Neo.IronLua
 						argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
 					}
 
+					argumentExpression = GuardArgument(argumentExpression, parameter.Member, delegateTarget);
 					// Create a variable for the byref parameters
 					if (parameter.ParameterType.IsByRef)
 						TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
@@ -2521,7 +2643,7 @@ namespace Neo.IronLua
 				else // nothing left, create empty array
 					argumentExpression = Expression.NewArrayInit(arrayType);
 
-				argumentExpressions[parameterIndex] = argumentExpression;
+				argumentExpressions[parameterIndex] = GuardArgument(argumentExpression, lastParameter.Member, delegateTarget, packed: true);
 				parameterIndex++;
 				#endregion
 			}
@@ -2642,12 +2764,13 @@ namespace Neo.IronLua
 			/// <summary>There is a string autoconvert (penalty 10).</summary>
 			StringAutoConvert,
 			/// <summary>Dynamic conversation possible (penalty 5).</summary>
-			DynamicAutoConvert
+			DynamicAutoConvert,
+			StructBox
 		} // enum MemberMatchValue
 
 		internal static int[] memberMatchPenalty = new int[] { -1,
 			0, 0, 1, 2,
-			2, 7, 10, 5
+			2, 7, 10, 5, 2
 		};
 
 		#endregion
@@ -2835,12 +2958,12 @@ namespace Neo.IronLua
 #endif
 			} // ctor
 
-			public void Reset(TMEMBERTYPE member, bool isMemberCall, MemberMatchInfo<TMEMBERTYPE> target)
+			public void Reset(TMEMBERTYPE member, TMEMBERTYPE closed, bool isMemberCall, MemberMatchInfo<TMEMBERTYPE> target)
 			{
 				Debug.WriteLine($"Reset member: {member}");
 
 				var parameterInfo = GetMemberParameter(member, isMemberCall);
-				target.Reset(member, parameterInfo);
+				target.Reset(closed, parameterInfo);
 				resetAlgorithm(parameterInfo, target);
 				Debug.WriteLine($"      Result: {target.DebugInfo}");
 			} // proc Reset
@@ -2893,8 +3016,13 @@ namespace Neo.IronLua
 					// test the array
 					var rest = lastArgumentIsExpandable ? Int32.MaxValue - length : arguments.Length - length;
 					var elementType = parameterInfo[parameterInfo.Length - 1].ParameterType.GetElementType();
-					if (elementType == typeof(object)) // all will match, so no penalty increase to match
+					if (elementType == typeof(object) && arguments.Skip(length).Any(a => LuaStruct.IsStruct(getType(a))))
+						target.SetMatch(MemberMatchValue.StructBox, matches: rest);
+					else if (elementType == typeof(object))
 						target.SetMatch(MemberMatchValue.Exact, matches: rest);
+					else if (rest > 0 && (LuaStruct.IsStruct(elementType) || elementType.IsGenericParameter)
+						&& arguments.Skip(length).All(a => elementType == getType(a) || elementType.IsGenericParameter))
+						target.SetMatch(MemberMatchValue.GenericMatch, matches: rest);
 					else // array needs to expand
 						target.SetMatch(MemberMatchValue.DynamicAutoConvert, matches: rest);
 				}
@@ -2929,13 +3057,12 @@ namespace Neo.IronLua
 				// check the named
 				if (positionalArguments < parameterInfo.Length)
 				{
-					var i = positionalArguments;
-					foreach (var cur in callInfo.ArgumentNames)
+					for (var i = 0; i < callInfo.ArgumentNames.Count; i++)
 					{
-						var index = Array.FindIndex(parameterInfo, positionalArguments, c => c.Name == cur);
+						var index = Array.FindIndex(parameterInfo, positionalArguments, c => c.Name == callInfo.ArgumentNames[i]);
 						if (index != -1)
 						{
-							target.SetMatch(GetParameterMatch(parameterInfo[index], getType(arguments[i++]).GetTypeInfo()), markBeginning: true); // -> mark as position, because the argument has the correct position
+							target.SetMatch(GetParameterMatch(parameterInfo[index], getType(arguments[positionalArguments + i]).GetTypeInfo()), markBeginning: true);
 							if (target.IsFailed)
 								return;
 						}
@@ -2950,102 +3077,116 @@ namespace Neo.IronLua
 
 		public static MethodInfo FindMethod<TARG>(IEnumerable<MethodInfo> members, CallInfo callInfo, TARG instance, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall)
 			where TARG : class
-		{
-			var mi = FindMember(members, callInfo, arguments, getType, isMemberCall);
+			=> FindMember(members, callInfo, arguments, getType, isMemberCall, instance == null ? null : getType(instance));
 
-			// create a non generic version
-			if (mi != null && mi.ContainsGenericParameters)
-			{
-				if (isMemberCall && instance != null && mi.IsStatic)
-					arguments = (new TARG[] { instance }).Concat(arguments).ToArray();
-				mi = MakeNonGenericMethod(mi, arguments, getType);
-			}
-
-			return mi;
-		} // func FindMethod
-
-
-		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall)
+		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null)
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
 		{
-			var memberMatch = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
-			var memberMatchBind = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-
-			// get argument list
-			using (var memberEnum = members.GetEnumerator())
+			// BindParameter expands the final result list. Resolve against those
+			// same values, not the ILuaValues container. The DLR rule guards the
+			// list's length and element types in GetMethodSignatureRestriction.
+			if (callInfo.ArgumentNames.Count == 0 && arguments.Length > 0 &&
+				arguments[^1] is DynamicMetaObject { Value: ILuaValues values })
 			{
-				// reset the result with the first one
-				if (memberEnum.MoveNext())
-				{
-					memberMatch.Reset(memberEnum.Current, isMemberCall, memberMatchBind);
-					Debug.WriteLine($" ==> {(memberMatchBind.IsPerfect ? "IsPerfect" : "First")}");
-				}
-				else
-					return null;
-
-				// text the rest if there is better one
-				if (memberEnum.MoveNext() && !memberMatchBind.IsPerfect)
-				{
-					var memberMatchCurrent = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-
-					// test
-					memberMatch.Reset(memberEnum.Current, isMemberCall, memberMatchCurrent);
-					if (memberMatchCurrent.IsBetter(memberMatchBind))
-					{
-						memberMatchBind = memberMatchCurrent;
-						memberMatchCurrent = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-					}
-
-					while (memberEnum.MoveNext() && !memberMatchBind.IsPerfect)
-					{
-						// test
-						memberMatch.Reset(memberEnum.Current, isMemberCall, memberMatchCurrent);
-						if (memberMatchCurrent.IsBetter(memberMatchBind))
-						{
-							memberMatchBind = memberMatchCurrent;
-							memberMatchCurrent = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-						}
-					}
-				}
-
-				Debug.WriteLine($"{(memberMatchBind.IsFailed ? "FAILED" : "USED")}: {memberMatchBind.CurrentMember}");
-
-				return memberMatchBind.CurrentMember;
+				var types = arguments.Take(arguments.Length - 1).Select(getType)
+					.Concat(values.Values.Select(v => v?.GetType() ?? typeof(object))).ToArray();
+				return FindMember(members, new CallInfo(types.Length), types, t => t, isMemberCall, receiverType);
 			}
+
+			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
+			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
+			MemberMatchInfo<TMEMBERTYPE> best = null;
+			foreach (var member in members)
+			{
+				var closed = member;
+				if (member is MethodInfo { ContainsGenericParameters: true } method)
+				{
+					closed = CloseMethod(method, callInfo, arguments, getType, isMemberCall && method.IsStatic ? receiverType : null) as TMEMBERTYPE;
+					if (closed == null)
+						continue;
+				}
+
+				// Rank the declared signature so a generic match still loses
+				// to an exact non-generic overload.
+				match.Reset(member, closed, isMemberCall, candidate);
+				if (best == null || candidate.IsBetter(best))
+				{
+					if (candidate.IsPerfect)
+						return closed;
+					(candidate, best) = (best ?? new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length), candidate);
+				}
+			}
+			return best?.CurrentMember;
 		} // func FindMember
 
-		private static MethodInfo MakeNonGenericMethod<TARG>(MethodInfo mi, TARG[] arguments, Func<TARG, Type> getType)
-			where TARG : class
+		private static MethodInfo CloseMethod<TARG>(MethodInfo method, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, Type receiverType)
 		{
-			var parameterInfo = mi.GetParameters();
-			var genericArguments = mi.GetGenericArguments();
-			var genericParameter = new Type[genericArguments.Length];
+			if (!method.IsGenericMethodDefinition)
+				return null;
+			var parameters = method.GetParameters();
+			var generic = method.GetGenericArguments();
+			var inferred = new Type[generic.Length];
 
-			for (var i = 0; i < genericArguments.Length; i++)
+			void Infer(Type parameter, Type actual)
 			{
-				Type t = null;
-				var currentArgument = genericArguments[i];
-
-				// look for the typ
-				for (int j = 0; j < parameterInfo.Length; j++)
-				{
-					t = CombineType(t, FindGenericParameterType(parameterInfo[j].ParameterType, currentArgument, getType(arguments[j])));
-				}
-
-				genericParameter[i] = t;
+				if (!parameter.ContainsGenericParameters)
+					return;
+				for (var i = 0; i < generic.Length; i++)
+					inferred[i] = CombineType(inferred[i], FindGenericParameterType(parameter, generic[i], actual));
 			}
 
-			if (genericParameter.Any(t => t == null))
-				throw new ArgumentException(String.Format("Can not create method for generic {0}:{1} [{2}].", mi.DeclaringType.GetType().FullName, mi.Name, mi.ToString()));
+			var position = 0;
+			if (receiverType != null)
+			{
+				if (parameters.Length == 0)
+					return null;
+				Infer(parameters[position++].ParameterType, receiverType);
+			}
+			var positional = arguments.Length - callInfo.ArgumentNames.Count;
+			var pack = parameters.Length > 0 && parameters[^1].IsParamArray();
+			var singleArray = positional == parameters.Length - position;
+			for (var i = 0; i < positional && position < parameters.Length; i++)
+			{
+				var type = parameters[position].ParameterType;
+				var actual = getType(arguments[i]);
+				if (pack && position == parameters.Length - 1)
+				{
+					if (singleArray && actual.IsArray && type.GetArrayRank() == actual.GetArrayRank())
+						actual = actual.GetElementType();
+					type = type.GetElementType();
+				}
+				else
+					position++;
+				Infer(type, actual);
+			}
+			for (var i = 0; i < callInfo.ArgumentNames.Count; i++)
+			{
+				var index = Array.FindIndex(parameters, position, p => p.Name == callInfo.ArgumentNames[i]);
+				if (index >= 0)
+					Infer(parameters[index].ParameterType, getType(arguments[positional + i]));
+			}
 
-			return mi.MakeGenericMethod(genericParameter);
-		} // func MakeNonGenericMethod
+			if (inferred.Any(t => t == null))
+				return null;
+			try
+			{
+				// Only the fully substituted signature can validate constraints
+				// involving other type parameters or the inferred type itself.
+				return method.MakeGenericMethod(inferred);
+			}
+			catch (ArgumentException)
+			{
+				return null;
+			}
+		}
 
 		private static Type FindGenericParameterType(Type parameterType, Type genericArgumentType, Type actualArgumentType)
 		{
 			if (parameterType == genericArgumentType)
 				return actualArgumentType;
+			else if (parameterType.IsArray && actualArgumentType.IsArray && parameterType.GetArrayRank() == actualArgumentType.GetArrayRank())
+				return FindGenericParameterType(parameterType.GetElementType(), genericArgumentType, actualArgumentType.GetElementType());
 			else if (parameterType.IsConstructedGenericType)
 			{
 				var parameterGenericTypeDefinition = parameterType.GetGenericTypeDefinition();
@@ -3101,7 +3242,7 @@ namespace Neo.IronLua
 			// find the member
 			var memberInfo = FindMember(
 				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase),
-				callInfo, arguments, getType, target != null
+				callInfo, arguments, getType, target != null, target == null ? null : getType(target)
 			);
 
 			if (memberInfo == null) // no member found
@@ -3118,10 +3259,10 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is PropertyInfo pi)
 				{
-					if (!pi.CanRead)
+					if (pi.GetMethod?.IsPublic != true)
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
 
-					var instance = target == null ? null : Lua.EnsureType(getExpr(target), getType(target));
+					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target), pi.GetMethod, getter: true);
 
 					var parameterInfo = pi.GetIndexParameters();
 					if (parameterInfo != null && parameterInfo.Length > 0)
@@ -3145,13 +3286,13 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is FieldInfo fi)
 				{
-					var instance = target == null ? null : Lua.EnsureType(getExpr(target), getType(target));
+					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
 					result = Expression.Field(instance, fi);
 					return true;
 				}
 				else if (memberInfo is EventInfo ev)
 				{
-					var instance = target == null ? Expression.Default(typeof(object)) : Lua.EnsureType(getExpr(target), getType(target));
+					var instance = CaptureReceiver(target == null ? null : getExpr(target));
 					result = Expression.New(Lua.EventConstructorInfo,
 						instance,
 						Expression.Constant(ev)
@@ -3176,27 +3317,26 @@ namespace Neo.IronLua
 		{
 			Expression result;
 			Func<Expression[], Expression> emitCall;
+			if (IsInitOnlySetter(methodInfo))
+				return Lua.ThrowExpression(InitOnlyError(methodInfo));
+			if (methodInfo.ContainsGenericParameters) // saved single method
+				methodInfo = FindMember(new[] { methodInfo }, callInfo, arguments, getType, target != null, target == null ? null : getType(target))
+					?? throw new LuaEmitException(LuaEmitException.MemberNotFound, methodInfo.DeclaringType.Name, methodInfo.Name);
 			if (target != null) // member call
 			{
 				if (methodInfo.IsStatic) // extension method
 				{
 					arguments = (new TARG[] { target }).Concat(arguments).ToArray();
-					if (methodInfo.ContainsGenericParameters)
-						methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
 					emitCall = convertedArguments => Expression.Call(null, methodInfo, convertedArguments);
 				}
 				else
 				{
-					if (methodInfo.ContainsGenericParameters)
-						methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
-					var targetExpression = Lua.EnsureType(getExpr(target), getType(target));
+					var targetExpression = GetReceiver(getExpr(target), getType(target), methodInfo);
 					emitCall = convertedArguments => Expression.Call(targetExpression, methodInfo, convertedArguments);
 				}
 			}
 			else
 			{
-				if (methodInfo.ContainsGenericParameters)
-					methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
 				emitCall = convertedArguments => Expression.Call(null, methodInfo, convertedArguments);
 			}
 

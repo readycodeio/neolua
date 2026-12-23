@@ -66,7 +66,7 @@ namespace Neo.IronLua
 					new Expression[]
 					{
 						GetFirstResultExpression(),
-						Lua.EnsureType(arg.Expression, arg.LimitType, typeof(object))
+						Lua.EnsureType(arg.Expression, typeof(object))
 					}
 				);
 			} // func GetTargetDynamicCall

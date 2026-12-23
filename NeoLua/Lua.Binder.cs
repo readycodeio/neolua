@@ -196,7 +196,7 @@ namespace Neo.IronLua
 						expr = ThrowExpression(e.Message, ReturnType);
 					}
 
-				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes));
+				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes, matchResults: true));
 			} // func FallbackGetIndex
 
 			public Lua Lua => lua;
@@ -246,7 +246,7 @@ namespace Neo.IronLua
 						expr = ThrowExpression(e.Message, ReturnType);
 					}
 
-				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes).Merge(GetSimpleRestriction(value)));
+				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes, matchResults: true).Merge(GetSimpleRestriction(value)));
 			} // func FallbackSetIndex
 
 			public Lua Lua => lua;
@@ -294,6 +294,15 @@ namespace Neo.IronLua
 					}
 					else
 					{
+						var callable = EnsureType(target.Expression, target.LimitType);
+						if (LuaStruct.HasStructSignature(target.LimitType))
+						{
+							invokeTarget = LuaStruct.Body(invokeTarget);
+							var body = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Body), null, callable);
+							restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+								Expression.TypeEqual(body, invokeTarget.GetType())));
+							callable = Expression.Convert(body, invokeTarget.GetType());
+						}
 						var method = invokeTarget.GetMethodInfo();
 						var methodParameters = method.GetParameters();
 						// The same Func<object[], LuaResult> may be a CLR delegate or a
@@ -307,7 +316,7 @@ namespace Neo.IronLua
 								method is System.Reflection.Emit.DynamicMethod ? dynamicMethod : Expression.Not(dynamicMethod)));
 						}
 						var parameters = (ParameterInfo[])null;
-						var mi = target.LimitType.GetTypeInfo().FindDeclaredMethod("Invoke", ReflectionFlag.Public | ReflectionFlag.Instance | ReflectionFlag.NoException | ReflectionFlag.NoArguments);
+						var mi = callable.Type.GetTypeInfo().FindDeclaredMethod("Invoke", ReflectionFlag.Public | ReflectionFlag.Instance | ReflectionFlag.NoException | ReflectionFlag.NoArguments);
 						if (mi != null)
 						{
 							var typeParameters = mi.GetParameters();
@@ -329,11 +338,11 @@ namespace Neo.IronLua
 						{
 							expr = EnsureType(
 								LuaEmit.BindParameter(lua,
-									_args => Expression.Invoke(EnsureType(target.Expression, target.LimitType), _args),
+									_args => Expression.Invoke(callable, _args),
 									parameters,
 									CallInfo,
 									args,
-									mo => mo.Expression, mo => mo.LimitType, false),
+									mo => mo.Expression, mo => mo.LimitType, false, callable),
 								typeof(object), true
 							);
 						}
@@ -393,21 +402,21 @@ namespace Neo.IronLua
 						var luaType = LuaType.GetType(target.LimitType);
 						if (LuaEmit.TryInvokeMember(lua, luaType, target, CallInfo, args, Name, IgnoreCase, mo => mo.Expression, mo => mo.LimitType, false, out var expr))
 						{
-							return new DynamicMetaObject(EnsureType(expr, ReturnType), GetMethodSignatureRestriction(target, args));
+							return new DynamicMetaObject(EnsureType(expr, ReturnType), GetMethodSignatureRestriction(target, args, matchResults: true));
 						}
 						else
 						{
 							return errorSuggestion ??
 								new DynamicMetaObject
 									(ThrowExpression(String.Format(Properties.Resources.rsMemberNotResolved, luaType.FullName, Name), ReturnType),
-									GetMethodSignatureRestriction(target, args)
+									GetMethodSignatureRestriction(target, args, matchResults: true)
 								);
 						}
 					}
 					catch (LuaEmitException e)
 					{
 						return errorSuggestion ??
-							new DynamicMetaObject(ThrowExpression(e.Message, ReturnType), GetMethodSignatureRestriction(target, args));
+							new DynamicMetaObject(ThrowExpression(e.Message, ReturnType), GetMethodSignatureRestriction(target, args, matchResults: true));
 					}
 				}
 			} // func FallbackInvokeMember
@@ -818,7 +827,7 @@ namespace Neo.IronLua
 		internal static Lua GetRuntime(object v)
 			=> v is ILuaBinder a ? a.Lua : null;
 
-		internal static BindingRestrictions GetMethodSignatureRestriction(DynamicMetaObject target, DynamicMetaObject[] args)
+		internal static BindingRestrictions GetMethodSignatureRestriction(DynamicMetaObject target, DynamicMetaObject[] args, bool matchResults = false)
 		{
 			var restrictions = BindingRestrictions.Combine(args);
 			if (target != null)
@@ -831,8 +840,25 @@ namespace Neo.IronLua
 			for (var i = 0; i < args.Length; i++)
 				restrictions = restrictions.Merge(GetSimpleRestriction(args[i]));
 
+			if (matchResults && args.Length > 0 && args[^1].Value is ILuaValues values)
+			{
+				var types = values.Values.Select(v => v?.GetType()).ToArray();
+				restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+					Expression.Call(typeof(Lua), nameof(MatchesResultTypes), null, args[^1].Expression, Expression.Constant(types))));
+			}
 			return restrictions;
 		} // func GetMethodSignatureRestriction
+
+		private static bool MatchesResultTypes(object value, Type[] types)
+		{
+			if (value is not ILuaValues list || list.Count != types.Length)
+				return false;
+			var items = list.Values;
+			for (var i = 0; i < items.Length; i++)
+				if (items[i]?.GetType() != types[i])
+					return false;
+			return true;
+		}
 
 		internal static BindingRestrictions GetSimpleRestriction(DynamicMetaObject mo)
 		{
@@ -862,6 +888,11 @@ namespace Neo.IronLua
 			// boxing a computed integer. Direct host values retain their own types.
 			else if (returnType == typeof(object) && expr is LuaEmit.WidenedInteger)
 				return Expression.Call(typeof(Lua), nameof(BoxInteger), null, expr);
+			else if (!returnType.IsValueType && returnType.IsAssignableFrom(expr.Type) && LuaStruct.IsStruct(expr.Type))
+			{
+				var snapshot = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Box), new[] { expr.Type }, expr);
+				return returnType == typeof(object) ? snapshot : Expression.Convert(snapshot, returnType);
+			}
 			else if (expr.Type == typeof(void))
 				if (forResult)
 					return Expression.Block(expr, Expression.Property(null, Lua.ResultEmptyPropertyInfo));

@@ -357,7 +357,7 @@ namespace Neo.IronLua
 				}
 				else // type existing
 				{
-					restrictions = restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args));
+					restrictions = restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true));
 					try
 					{
 						// search for a member
@@ -467,7 +467,7 @@ namespace Neo.IronLua
 					);
 				}
 
-				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value).Merge(Lua.GetMethodSignatureRestriction(null, args));
+				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value).Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true));
 
 				// ctor not found for a class
 				if (constructorInfo == null && !isValueType)
@@ -859,7 +859,7 @@ namespace Neo.IronLua
 		#region -- EnumerateMembers ---------------------------------------------------
 
 		private static bool IsCallableMethod(MethodBase methodInfo, bool searchStatic)
-			=> methodInfo.IsPublic && (methodInfo.CallingConvention & CallingConventions.VarArgs) == 0 && methodInfo.IsStatic == searchStatic;
+			=> methodInfo != null && methodInfo.IsPublic && (methodInfo.CallingConvention & CallingConventions.VarArgs) == 0 && methodInfo.IsStatic == searchStatic;
 
 		private static bool IsCallableField(FieldInfo fieldInfo, bool searchStatic)
 			=> fieldInfo.IsPublic && fieldInfo.IsStatic == searchStatic;
@@ -875,7 +875,7 @@ namespace Neo.IronLua
 
 				if (c is MethodBase mi && !IsCallableMethod(mi, searchStatic))
 					continue;
-				else if (c is PropertyInfo pi && !IsCallableMethod(pi.GetMethod, searchStatic))
+				else if (c is PropertyInfo pi && !IsCallableMethod(pi.GetMethod, searchStatic) && !IsCallableMethod(pi.SetMethod, searchStatic))
 					continue;
 				else if (c is FieldInfo fi && !IsCallableField(fi, searchStatic))
 					continue;
@@ -1889,7 +1889,7 @@ namespace Neo.IronLua
 		/// <param name="typeDelegate"></param>
 		/// <returns></returns>
 		public Delegate CreateDelegate(Type typeDelegate)
-			=> method.CreateDelegate(typeDelegate, instance);
+			=> Parser.CreateDelegate(instance, method, typeDelegate);
 
 		/// <summary>Name of the member.</summary>
 		public string Name => method.Name;
@@ -1916,7 +1916,7 @@ namespace Neo.IronLua
 			{
 				expr = Lua.EnsureType(
 					LuaEmit.InvokeMethod(runtime, mi,
-						methodValue.Instance == null ? null : new DynamicMetaObject(GetInstance(methodExpression, methodValue, methodValue.Type), BindingRestrictions.Empty),
+						GetReceiver(methodExpression, methodValue),
 						callInfo,
 						args,
 						mo => mo.Expression,
@@ -1932,15 +1932,30 @@ namespace Neo.IronLua
 			}
 			return new DynamicMetaObject(
 				expr,
-				BindInvokeRestrictions(methodExpression, methodValue).Merge(Lua.GetMethodSignatureRestriction(null, args))
+				BindInvokeRestrictions(methodExpression, methodValue).Merge(Lua.GetMethodSignatureRestriction(null, args,
+					matchResults: mi.ContainsGenericParameters || methodValue is LuaOverloadedMethod))
 			);
 		} // func BindInvoke
 
-		private static Expression GetInstance(Expression methodExpression, ILuaMethod methodValue, Type returnType)
-			=> Lua.EnsureType(Expression.Property(Lua.EnsureType(methodExpression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo), returnType);
+		private static Expression GetInstance(Expression methodExpression)
+			=> Expression.Property(Lua.EnsureType(methodExpression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo);
+
+		private static DynamicMetaObject GetReceiver(Expression methodExpression, ILuaMethod methodValue)
+		{
+			if (methodValue.Instance == null)
+				return null;
+			// Keep the original box visible to the same guard as a direct call.
+			var instance = GetInstance(methodExpression);
+			return methodValue.Type.IsValueType
+				? new DynamicMetaObject(instance, BindingRestrictions.Empty, methodValue.Instance)
+				: new DynamicMetaObject(Lua.EnsureType(instance, methodValue.Type), BindingRestrictions.Empty);
+		}
 
 		internal static DynamicMetaObject CreateDelegate(Expression methodExpression, ILuaMethod methodValue, Type typeDelegate, MethodInfo miTarget, Type typeReturn)
 		{
+			if (LuaEmit.IsInitOnlySetter(miTarget))
+				return new DynamicMetaObject(Lua.ThrowExpression(LuaEmit.InitOnlyError(miTarget), typeReturn), BindInvokeRestrictions(methodExpression, methodValue));
+
 			if (typeDelegate.GetTypeInfo().BaseType != typeof(MulticastDelegate))
 			{
 				var pis = miTarget.GetParameters();
@@ -1958,7 +1973,8 @@ namespace Neo.IronLua
 						Expression.Constant(miTarget),
 						Lua.MethodInfoCreateDelegateMethodInfo,
 						Expression.Constant(typeDelegate),
-						GetInstance(methodExpression, methodValue, typeof(object)) ?? Expression.Default(typeof(object))
+						miTarget.IsStatic ? GetInstance(methodExpression) : Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null,
+							GetInstance(methodExpression), Expression.Constant(miTarget, typeof(MemberInfo)), Expression.Constant(false))
 					), typeReturn
 				),
 				BindInvokeRestrictions(methodExpression, methodValue)
@@ -1967,8 +1983,14 @@ namespace Neo.IronLua
 
 		internal static BindingRestrictions BindInvokeRestrictions(Expression methodExpression, ILuaMethod methodValue)
 		{
-			// create the restrictions
-			//   expr.GetType() == methodValue.GetType() && expr.Type == methodValue.type && expr.Name == methodValue.Name && !args!
+			// Two selected overloads may share a name and have different permissions.
+			var sameMember = methodValue is LuaMethod selected
+				? Expression.Equal(
+					Expression.Property(Expression.Convert(methodExpression, typeof(LuaMethod)), Lua.MethodMethodPropertyInfo),
+					Expression.Constant(selected.Method, typeof(MethodInfo)))
+				: Expression.Equal(
+					Expression.Property(Expression.Convert(methodExpression, typeof(ILuaMethod)), Lua.MethodNamePropertyInfo),
+					Expression.Constant(methodValue.Name));
 			return BindingRestrictions.GetExpressionRestriction(
 					Expression.AndAlso(
 						Expression.TypeEqual(methodExpression, methodValue.GetType()), // exact type, to make a difference between overload and none overload
@@ -1977,10 +1999,7 @@ namespace Neo.IronLua
 								Expression.Property(Expression.Convert(methodExpression, typeof(ILuaMethod)), Lua.MethodTypePropertyInfo),
 								Expression.Constant(methodValue.Type)
 							),
-							Expression.Equal(
-								Expression.Property(Expression.Convert(methodExpression, typeof(ILuaMethod)), Lua.MethodNamePropertyInfo),
-								Expression.Constant(methodValue.Name)
-							)
+							sameMember
 						)
 					)
 				);
@@ -2066,7 +2085,7 @@ namespace Neo.IronLua
 					binder.CallInfo,
 					args,
 					mo => mo.LimitType,
-					val.Instance != null
+					val.Instance != null, val.Instance?.GetType()
 				);
 
 				if (mi == null)
@@ -2074,7 +2093,7 @@ namespace Neo.IronLua
 					var fallback = binder.FallbackInvoke(this, args,
 						new DynamicMetaObject(
 							Lua.ThrowExpression(String.Format(Properties.Resources.rsMemberNotResolved, val.Type, val.Name)),
-							LuaMethod.BindInvokeRestrictions(Expression, val).Merge(Lua.GetMethodSignatureRestriction(null, args))
+							LuaMethod.BindInvokeRestrictions(Expression, val).Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true))
 						)
 					);
 

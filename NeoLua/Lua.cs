@@ -332,7 +332,7 @@ namespace Neo.IronLua
 					printExpressionTree.WriteLine(new string('=', 79));
 				}
 
-				return expr.Compile();
+				return LuaEmit.RegisterLuaFunction(expr.Compile());
 			}
 		} // func CreateLambda
 

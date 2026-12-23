@@ -101,15 +101,16 @@ namespace LuaDLR.Test
 		[DataRow(int.MaxValue)]
 		public void CollidingDeadKeysKeepDistinctPositionsAndDisappearFromCollections(int hash)
 		{
-			object first = new Key(1, hash);
-			var middle = new Key(2, hash);
-			object last = new Key(3, hash);
+			// Value keys deliberately collide. Preboxed host objects use identity hashes.
+			var first = LuaStruct.Box(new Key(1, hash));
+			var middle = LuaStruct.Box(new Key(2, hash));
+			var last = LuaStruct.Box(new Key(3, hash));
 			var t = new LuaTable { [first] = 1, [middle] = 2, [last] = 3, ["end"] = 4 };
 			var dict = (IDictionary<object, object>)t;
 			t[first] = t[last] = null;
-			Assert.AreEqual(middle, t.NextKey(new Key(1, hash)));
+			Assert.AreEqual(middle, t.NextKey(LuaStruct.Box(new Key(1, hash))));
 			Assert.AreEqual("end", t.NextKey(last));
-			Assert.IsNull(t.NextKey(new Key(4, hash)));
+			Assert.IsNull(t.NextKey(LuaStruct.Box(new Key(4, hash))));
 			Assert.IsNull(t[first]);
 			CollectionAssert.AreEqual(new object[] { middle, "end" }, dict.Keys.ToArray());
 			CollectionAssert.AreEqual(new object[] { 2, 4 }, dict.Values.ToArray());
@@ -195,8 +196,9 @@ namespace LuaDLR.Test
 			var key = new LuaTable();
 			var value = new object();
 			var text = new string('x', 100000);
-			table[key] = table[text] = table[(text, key)] = value;
-			table[key] = table[text] = table[(text, key)] = null;
+			object pair = (text, key);
+			table[key] = table[text] = table[pair] = value;
+			table[key] = table[text] = table[pair] = null;
 			return new[] { new WeakReference(key), new WeakReference(value), new WeakReference(text) };
 		}
 

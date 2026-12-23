@@ -357,7 +357,8 @@ namespace Neo.IronLua
 			MethodInfo mi;
 			ConstantExpression constInstance = instance as ConstantExpression;
 			LuaType t;
-			if (constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null) // we have a type, bind the ctor
+			if (constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null
+				&& !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type))) // known argument types
 			{
 				var type = t.Type;
 				var typeInfo = type.GetTypeInfo();
@@ -376,7 +377,7 @@ namespace Neo.IronLua
 					arguments.Expressions,
 					getExpressionFunction, getExpressionTypeFunction, true), tStart);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type))
+			else if (LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType || LuaStruct.HasStructSignature(instance.Type))
 			{
 				// fallback is a dynamic call
 				return EnsureInvokeResult(scope, tStart,
@@ -392,16 +393,19 @@ namespace Neo.IronLua
 			else if (typeof(Delegate).GetTypeInfo().IsAssignableFrom(instance.Type.GetTypeInfo()) &&  // test if the type is assignable from delegate
 				(mi = instance.Type.GetRuntimeMethods().Where(c => !c.IsStatic && c.IsPublic && c.Name == "Invoke").FirstOrDefault()) is not null) // Search the Invoke method for the arguments
 			{
+				// The guard and the call must see the same delegate, even for
+				// expressions such as a property with a side-effecting getter.
+				var target = Expression.Variable(instance.Type, "#delegate");
+				var call = SafeExpression(() => LuaEmit.BindParameter<Expression>(
+					scope.Runtime,
+					args => Expression.Invoke(target, args),
+					mi.GetParameters(),
+					arguments.CallInfo,
+					arguments.Expressions,
+					getExpressionFunction, getExpressionTypeFunction, true, target), tStart);
 				return EnsureInvokeResult(scope, tStart,
-					SafeExpression(() => LuaEmit.BindParameter<Expression>(
-						scope.Runtime,
-						args => Expression.Invoke(instance, args),
-						mi.GetParameters(),
-						arguments.CallInfo,
-						arguments.Expressions,
-						getExpressionFunction, getExpressionTypeFunction, true), tStart),
-					result, instance, null
-				);
+					Expression.Block(new[] { target }, Expression.Assign(target, instance), call),
+					result, instance, null);
 			}
 			else
 				throw ParseError(tStart, LuaEmitException.GetMessageText(LuaEmitException.InvokeNoDelegate, instance.Type.Name));
@@ -409,7 +413,8 @@ namespace Neo.IronLua
 
 		private static Expression InvokeMemberExpression(Scope scope, Token tStart, Expression instance, string memberName, InvokeResult result, ArgumentsList arguments)
 		{
-			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType)  && luaType.Type != null ) // static invoke on LuaType
+			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType)  && luaType.Type != null
+				&& !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type))) // static invoke on LuaType
 			{
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() =>
@@ -491,12 +496,17 @@ namespace Neo.IronLua
 			);
 		} // func GetDelegateType
 
-		internal static Delegate CreateDelegate(object firstArgument, MethodInfo mi)
+		internal static Delegate CreateDelegate(object firstArgument, MethodInfo mi, Type delegateType = null)
 		{
+			if (LuaEmit.IsInitOnlySetter(mi))
+				throw new LuaRuntimeException(LuaEmit.InitOnlyError(mi), null);
+
 			if ((mi.CallingConvention & CallingConventions.VarArgs) != 0)
 				throw new ArgumentException("Call of VarArgs not implemented.");
 
-			return mi.CreateDelegate(GetDelegateType(mi), firstArgument);
+			if (!mi.IsStatic)
+				LuaEmit.CheckReceiver(firstArgument, mi, false);
+			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi), firstArgument);
 		} // func CreateDelegateFromMethodInfo
 
 		private static Type GetExpressionType(Expression e)

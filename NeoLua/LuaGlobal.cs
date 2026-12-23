@@ -103,7 +103,9 @@ namespace Neo.IronLua
 				for (var i = 0; i < args.Length; i++)
 				{
 					callArgs[i] = args[i].Value;
-					callTypes[i] = new KeyValuePair<string, Type>(args[i].Key, args[i].Value == null ? typeof(object) : args[i].Value.GetType());
+					// DoChunk receives objects. Inferring T here would unbox and copy host storage.
+					var type = callArgs[i]?.GetType() ?? typeof(object);
+					callTypes[i] = new KeyValuePair<string, Type>(args[i].Key, LuaStruct.IsStruct(type) ? typeof(object) : type);
 				}
 			}
 			else
@@ -528,7 +530,13 @@ namespace Neo.IronLua
 			if (value is LuaTable table)
 				value = table.ShallowClone();
 			else if (value is not (null or string or bool) && !LuaEmit.IsLuaNumber(value.GetType()))
-				throw new LuaRuntimeException($"cannot clone a {LuaTypeTest(value)} value", 1, true);
+			{
+				if (!value.GetType().IsValueType)
+					throw new LuaRuntimeException($"cannot clone a {LuaTypeTest(value)} value", 1, true);
+
+				// Copy private fields and references without invoking the provider or a constructor.
+				value = RuntimeHelpers.GetObjectValue(value);
+			}
 
 			return new LuaResult(LuaResult.CopyMode.None, new[] { value });
 		}
@@ -685,6 +693,9 @@ namespace Neo.IronLua
 					return d == (double)b;
 				if (a is float f)
 					return f == (float)b;
+				if (LuaStruct.IsStruct(ta))
+					return ReferenceEquals(a, b) || (LuaStruct.IsSnapshot(a) && LuaStruct.IsSnapshot(b)
+						&& Equals(RuntimeHelpers.GetObjectValue(a), RuntimeHelpers.GetObjectValue(b)));
 				return ta.IsValueType ? Equals(a, b) : ReferenceEquals(a, b);
 			}
 

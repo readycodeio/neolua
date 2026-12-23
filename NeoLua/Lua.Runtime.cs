@@ -278,7 +278,7 @@ namespace Neo.IronLua
 
 			// Object
 			var tiObject = typeof(object).GetTypeInfo();
-			ObjectEqualsMethodInfo = tiObject.FindDeclaredMethod(nameof(Object.Equals), ReflectionFlag.Public | ReflectionFlag.Static | ReflectionFlag.NoArguments);
+			ObjectEqualsMethodInfo = typeof(LuaStruct).GetTypeInfo().FindDeclaredMethod(nameof(LuaStruct.ValueEquals), ReflectionFlag.Static, typeof(object), typeof(object));
 			ObjectReferenceEqualsMethodInfo = tiObject.FindDeclaredMethod(nameof(Object.ReferenceEquals), ReflectionFlag.Public | ReflectionFlag.Static | ReflectionFlag.NoArguments);
 
 			// Enum
@@ -1165,6 +1165,7 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static string RtConvertToString(object value)
 		{
+			value = LuaStruct.CopySnapshot(value);
 			if (value == null)
 				return null;
 			else if (value is bool b)

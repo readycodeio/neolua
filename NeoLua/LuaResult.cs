@@ -78,8 +78,8 @@ namespace Neo.IronLua
 				return GetTargetDynamicCall(binder, typeReturn,
 					new Expression[]
 					{
-					GetFirstResultExpression(),
-					Lua.EnsureType(arg.Expression, arg.LimitType, typeof(object))
+						GetFirstResultExpression(),
+						Lua.EnsureType(arg.Expression, typeof(object))
 					}
 				);
 			} // func GetTargetDynamicCall
