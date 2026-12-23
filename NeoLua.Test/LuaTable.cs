@@ -267,8 +267,7 @@ namespace LuaDLR.Test
 			dynamic tm = new LuaTable();
 			tm.__add = new Func<dynamic, int, int>((a, b) => a.n + b);
 
-			dynamic t = new LuaTable();
-			t.__metatable = tm;
+			dynamic t = new LuaTable { MetaTable = tm };
 			t.n = 4;
 			TestResult(new LuaResult(t + 2), 6);
 		}
@@ -284,7 +283,7 @@ namespace LuaDLR.Test
 			  "tm.__div = function (t, a) return t.n / a; end;",
 			  "tm.__idiv = function (t, a) return t.n // a; end;",
 			  "tm.__pow = function (t, a) return t.n ^ a; end;",
-			  "t = { __metatable = tm, n = 4 };",
+			  "t = setmetatable({ n = 4 }, tm);",
 			  "return t + 2, t - 2, t * 2, t / 2, t // 3, t ^ 2;"), 6, 2, 8, 2.0, 1, 16.0);
 		}
 
@@ -298,7 +297,7 @@ namespace LuaDLR.Test
 			  "tm.__bxor = function (t, a) return t.n ~ a; end;",
 			  "tm.__shr = function (t, a) return t.n >> a; end;",
 			  "tm.__shl = function (t, a) return t.n << a; end;",
-			  "t = { __metatable = tm, n = 4 };",
+			  "t = setmetatable({ n = 4 }, tm);",
 			  "return t & 2, t | 2, t ~ 2, t >> 2, t << 2;"), 4 & 2, 4 | 2, 4 ^ 2, 4 >> 2, 4 << 2);
 		}
 
@@ -309,7 +308,7 @@ namespace LuaDLR.Test
 			  "tm = {}",
 			  "tm.__unm = function (t) return -t.n; end;",
 			  "tm.__bnot = function (t) return ~t.n; end;",
-			  "t = { __metatable = tm, n = 4 };",
+			  "t = setmetatable({ n = 4 }, tm);",
 			  "return -t, ~t;"), -4, ~4);
 		}
 
@@ -319,7 +318,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  "tm = {}",
 			  "tm.__concat = function (a, b) if type(a) == 'table' then return a.s .. b; else return a .. b.s end; end;",
-			  "t = { __metatable = tm, s = 'a' };",
+			  "t = setmetatable({ s = 'a' }, tm);",
 			  "return t .. 'b', 'a' .. t .. 'b';"), "ab", "aab");
 		}
 
@@ -329,7 +328,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  "tm = {}",
 			  "tm.__len = function (t) return 4; end;",
-			  "t = { __metatable = tm };",
+			  "t = setmetatable({}, tm);",
 			  "return #t, #tm, #'aa';"), 4, 0, 2);
 		}
 
@@ -341,8 +340,8 @@ namespace LuaDLR.Test
 			  "tm.__eq = function (t, a) return t.n == a.n; end;",
 			  "tm.__lt = function (t, a) return t.n < a; end;",
 			  "tm.__le = function (t, a) return t.n <= a; end;",
-			  "t = { __metatable = tm, n = 4 };",
-			  "u = { __metatable = tm, n = 4 };",
+			  "t = setmetatable({ n = 4 }, tm);",
+			  "u = setmetatable({ n = 4 }, tm);",
 			  "return t == u, t ~= u, t == 4, t ~= 4, t < 5, t > 3, t <= 4, t >= 4 ;"),
 			  true, false, false, true, true, true, true, true);
 		}
@@ -353,7 +352,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  "tm = {}",
 			  "tm.__index = function (t, key) return key; end;",
-			  "t = { __metatable = tm, n = 4 };",
+			  "t = setmetatable({ n = 4 }, tm);",
 			  "return t.n, t.test, t[1] ;"), 4, "test", 1);
 		}
 
@@ -363,7 +362,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  "tm = {}",
 			  "tm.__index = { test = 1, [1] = 2 };",
-			  "t = { __metatable = tm, n = 4 };",
+			  "t = setmetatable({ n = 4 }, tm);",
 			  "return t.n, t.test, t[1] ;"), 4, 1, 2);
 		}
 
@@ -373,7 +372,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  "tm = {}",
 			  "tm.__newindex = function (t, key, value) rawset(t, '_' .. key .. '_', value); end;",
-			  "t = { n = 4, __metatable = tm };",
+			  "t = setmetatable({ n = 4 }, tm);",
 			  "t.test = 1;",
 			  "t[1] = 2;",
 			  "rawset(t, 3, 3);",
@@ -386,7 +385,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  "tm = {}",
 			  "tm.__call = function (t, ...) return #{...}; end;",
-			  "t = { __metatable = tm };",
+			  "t = setmetatable({}, tm);",
 			  "return t(1,2,3);"), 3);
 		}
 

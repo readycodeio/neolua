@@ -285,7 +285,7 @@ namespace LuaDLR.Test
                 dynamic r = g.dochunk(String.Join(Environment.NewLine,
                   "tm = {};",
                   "tm.__add = function (t, a) return t.n + a; end;",
-                  "t = { __metatable = tm, n = 4 };",
+                  "t = setmetatable({ n = 4 }, tm);",
                   "return t + 2"));
 
                 LuaTable t = g.t;
