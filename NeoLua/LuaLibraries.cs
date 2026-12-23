@@ -1369,41 +1369,8 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		public const string ExecutingDirectoryPathVariable = "%executingdirectory%";
 
-		#region -- class LuaLoadedTable -----------------------------------------------
-
-		private class LuaLoadedTable : LuaTable
-		{
-			private LuaGlobal global;
-
-			public LuaLoadedTable(LuaGlobal global)
-			{
-				this.global = global;
-			} // ctor
-
-			protected override object OnIndex(object key)
-			{
-				if (global.loaded != null && global.loaded.TryGetValue(key, out var value))
-					return value;
-				return base.OnIndex(key);
-			} // func OnIndex
-
-			protected override bool OnNewIndex(object key, object value)
-			{
-				if (global.loaded != null)
-				{
-					if (value == null)
-						global.loaded.Remove(key);
-					else
-						global.loaded[key] = value;
-				}
-				return true;
-			} // func OnNewIndex
-		} // class LuaLoadedTable
-
-		#endregion
-
 		private readonly object packageLock = new object();
-		private Dictionary<string, WeakReference> loadedModuls = null;
+		private Dictionary<string, WeakReference<LuaChunk>> compiledModules;
 
 		private string[] paths;
 		private LuaCompileOptions compileOptions = null;
@@ -1412,46 +1379,29 @@ namespace Neo.IronLua
 		/// <param name="global"></param>
 		public LuaLibraryPackage(LuaGlobal global)
 		{
-			this.loaded = new LuaLoadedTable(global);
+			this.loaded = global.LoadedModules;
 			this.path = Environment.GetEnvironmentVariable("LUA_PATH") is { } luaPath
 				? $"{CurrentDirectoryPathVariable};{luaPath}"
 				: CurrentDirectoryPathVariable;
 		} // ctor
 
-		internal LuaChunk LuaRequire(LuaGlobal global, string moduleName)
+		internal LuaChunk FindModuleChunk(LuaGlobal global, string moduleName, out string fileName, out string missingFiles)
 		{
-			if (String.IsNullOrEmpty(moduleName))
+			if (!LuaRequireFindFile(moduleName, out fileName, out var stamp, out missingFiles))
 				return null;
 
-			if (LuaRequireFindFile(moduleName, out var fileName, out var stamp))
+			lock (packageLock)
 			{
-				lock (packageLock)
-				{
-					LuaChunk chunk;
-					var cacheId = fileName + ";" + stamp.ToString("o");
+				var cacheId = fileName + ";" + stamp.ToString("o");
+				compiledModules ??= new();
+				if (compiledModules.TryGetValue(cacheId, out var reference) && reference.TryGetTarget(out var cached))
+					return cached;
 
-					// is the modul loaded
-					if (loadedModuls == null 
-						|| !loadedModuls.TryGetValue(cacheId, out var rc) 
-						|| !rc.IsAlive)
-					{
-						// compile the modul
-						chunk = global.Lua.CompileChunk(fileName, compileOptions);
-
-						// Update Cache
-						if (loadedModuls == null)
-							loadedModuls = new Dictionary<string, WeakReference>();
-						loadedModuls[cacheId] = new WeakReference(chunk);
-					}
-					else
-						chunk = (LuaChunk)rc.Target;
-
-					return chunk;
-				}
+				var chunk = global.Lua.CompileChunk(fileName, compileOptions, new KeyValuePair<string, Type>("...", typeof(object[])));
+				compiledModules[cacheId] = new WeakReference<LuaChunk>(chunk);
+				return chunk;
 			}
-			else
-				return null;
-		} // func LuaRequire
+		} // func FindModuleChunk
 
 		private DateTime? LuaRequireCheckFile(ref string fileName)
 		{
@@ -1476,21 +1426,25 @@ namespace Neo.IronLua
 			}
 		} // func LuaRequireCheckFile
 
-		private bool LuaRequireFindFile(string modulName, out string fileName, out DateTime stamp)
+		private bool LuaRequireFindFile(string moduleName, out string fileName, out DateTime stamp, out string missingFiles)
 		{
+			missingFiles = null;
 			stamp = DateTime.MinValue;
 			fileName = null;
 
-			// replace dots blind to directory seperator, like lua it does.
-			if (modulName.IndexOf(System.IO.Path.DirectorySeparatorChar) >= 0)
-				modulName = modulName.Replace('.', System.IO.Path.DirectorySeparatorChar);
+			if (String.IsNullOrEmpty(moduleName))
+				return false;
+
+			StringBuilder misses = null;
+			if (moduleName.IndexOf(System.IO.Path.DirectorySeparatorChar) >= 0)
+				moduleName = moduleName.Replace('.', System.IO.Path.DirectorySeparatorChar);
 			
 			foreach (var c in paths)
 			{
 				if (String.IsNullOrEmpty(c))
 					continue;
 
-				string testFileName = c.Contains("?") ? c.Replace("?", modulName) : System.IO.Path.Combine(c, modulName);
+				string testFileName = c.Contains("?") ? c.Replace("?", moduleName) : System.IO.Path.Combine(c, moduleName);
 
 				// add .lua
 				if (!testFileName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
@@ -1498,22 +1452,24 @@ namespace Neo.IronLua
 
 
 				var testStamp = LuaRequireCheckFile(ref testFileName);
-				if (testStamp.HasValue)
+				if (!testStamp.HasValue)
+					(misses ??= new StringBuilder()).Append("\n\tno file '").Append(testFileName).Append("'");
+				else if (fileName == null || stamp < testStamp.Value)
 				{
-					if (fileName == null || stamp < testStamp.Value)
-					{
-						fileName = testFileName;
-						stamp = testStamp.Value;
-					}
+					fileName = testFileName;
+					stamp = testStamp.Value;
 				}
-				
 			}
 
+			if (fileName == null)
+				missingFiles = misses?.ToString();
 			return fileName != null;
 		} // func LuaRequireFindFile
 
 		/// <summary></summary>
 		public LuaTable loaded { get; private set; }
+		/// <summary>Module loaders searched before Lua files.</summary>
+		public LuaTable preload { get; } = new LuaTable();
 		/// <summary></summary>
 		public string path
 		{
@@ -1521,7 +1477,7 @@ namespace Neo.IronLua
 			set
 			{
 				paths = String.IsNullOrEmpty(value)
-					? null
+					? Array.Empty<string>()
 					: value.Split(';');
 			}
 		} // prop Path
