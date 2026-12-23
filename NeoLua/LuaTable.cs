@@ -93,6 +93,9 @@ namespace Neo.IronLua
 		private const int indexNotFound = -1;
 		private const int removedIndex = -3;
 
+		// Lua 5.3 and 5.4 use MAXTAGLOOP in lvm.c to bound __index and __newindex chains.
+		private const int maxTableChainDepth = 2000;
+
 		private const string jsonPositiveInfinityValue = "\"+Infinity\"";
 		private const string jsonNegativeInfinityValue = "\"-Infinity\"";
 
@@ -3071,7 +3074,7 @@ namespace Neo.IronLua
 
 			var table = this;
 			// Limit redirects per lookup. Function handlers can start independent lookups.
-			for (var depth = 0; depth < 2000; depth++)
+			for (var depth = 0; depth < maxTableChainDepth; depth++)
 			{
 				var handler = table.metaTable?.GetMemberValue("__index", rawGet: true);
 				// Keep the existing missing-key behavior for indexable strings.
@@ -3111,10 +3114,9 @@ namespace Neo.IronLua
 			if (metaTable is null)
 				return false;
 
-			// Follow table redirects iteratively, with Lua 5.4's limit per assignment.
-			// A function may itself start another independent assignment.
+			// Limit redirects per assignment. Function handlers can start independent assignments.
 			var table = this;
-			for (var depth = 0; depth < 2000; depth++)
+			for (var depth = 0; depth < maxTableChainDepth; depth++)
 			{
 				var handler = table.metaTable?.GetMemberValue("__newindex", rawGet: true);
 				if (handler == null)
