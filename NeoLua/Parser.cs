@@ -2149,8 +2149,9 @@ namespace Neo.IronLua
 			{
 				// {, name} in explist do block end
 
-				// fetch all loop variables
-				var loopScope = new LoopScope(scope);
+				// The iterator state outlives each individual loop body.
+				var iteratorScope = new Scope(scope);
+				var loopScope = new LoopScope(iteratorScope);
 				var loopVars = new List<ParameterExpression>
 				{
 					loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value))
@@ -2171,7 +2172,7 @@ namespace Neo.IronLua
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
 
-				scope.AddExpression(GenerateForLoop(loopScope, tLoopVar, loopVars, explist));
+				scope.AddExpression(GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
 			}
 		} // func ParseForLoop
 
@@ -2285,47 +2286,41 @@ namespace Neo.IronLua
 			);
 		} // func GenerateForLoop
 
-		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, List<ParameterExpression> loopVars, Expression[] explist)
+		private static Expression GenerateForLoop(Scope iteratorScope, LoopScope loopScope, Token tStart, List<ParameterExpression> loopVars, Expression[] explist)
 		{
-			const string csFunc = "#f";
-			const string csState = "#s";
-			const string csVar = "#var";
+			var funcType = explist.Length > 0 && typeof(Delegate).GetTypeInfo().IsAssignableFrom(explist[0].Type.GetTypeInfo())
+				? explist[0].Type : typeof(object);
+			var varTmp = iteratorScope.RegisterVariable(typeof(LuaResult), "#tmp");
+			var varFunc = iteratorScope.RegisterVariable(funcType, "#f");
+			var varState = iteratorScope.RegisterVariable(typeof(object), "#s");
+			var varVar = iteratorScope.RegisterVariable(typeof(object), "#var");
+			var varClose = iteratorScope.RegisterVariable(typeof(object), "(for state)");
 
-			var varTmp = Expression.Variable(typeof(LuaResult), "#tmp");
-			var varFunc = Expression.Variable(explist.Length > 0 && typeof(Delegate).GetTypeInfo().IsAssignableFrom(explist[0].Type.GetTypeInfo()) ? explist[0].Type : typeof(object), csFunc);
-			var varState = Expression.Variable(typeof(object), csState);
-			var varVar = Expression.Variable(typeof(object), csVar);
+			Expression Result(int index) => GetResultExpression(loopScope.Runtime, tStart, varTmp, index);
 
 			// local var1, ..., varn = tmp;
 			for (var i = 0; i < loopVars.Count; i++)
-				loopScope.InsertExpression(i, AssignLocal(loopScope, tStart, loopVars[i], GetResultExpression(loopScope.Runtime, tStart, varTmp, i)));
+				loopScope.InsertExpression(i, AssignLocal(loopScope, tStart, loopVars[i], Result(i)));
 
-			return Expression.Block(new ParameterExpression[] { varTmp, varFunc, varState, varVar },
-				// fill the local loop variables initial
-				// local #f, #s, #var = explist
-				Expression.Assign(varTmp, GetLuaResultExpression(loopScope, tStart, explist)),
-				Expression.Assign(varFunc, ConvertExpression(loopScope.Runtime, tStart, GetResultExpression(loopScope.Runtime, tStart, varTmp, 0), varFunc.Type)),
-				Expression.Assign(varState, GetResultExpression(loopScope.Runtime, tStart, varTmp, 1)),
-				Expression.Assign(varVar, GetResultExpression(loopScope.Runtime, tStart, varTmp, 2)),
+			// Keep the closing value separate from the results of subsequent iterator calls.
+			iteratorScope.AddExpression(Expression.Assign(varTmp, GetLuaResultExpression(loopScope, tStart, explist)));
+			iteratorScope.AddExpression(Expression.Assign(varFunc, ConvertExpression(loopScope.Runtime, tStart, Result(0), varFunc.Type)));
+			iteratorScope.AddExpression(Expression.Assign(varState, Result(1)));
+			iteratorScope.AddExpression(Expression.Assign(varVar, Result(2)));
+			iteratorScope.AddExpression(Expression.Assign(varClose, Result(3)));
+			iteratorScope.RegisterClose(varClose);
 
-				Expression.Label(loopScope.ContinueLabel),
-
-				// local tmp = f(s, var)
-				Expression.Assign(varTmp, InvokeExpression(loopScope, tStart, varFunc, InvokeResult.LuaResult,
-					new ArgumentsList(varState, varVar), true)
-				),
-
-				// var = tmp[0]
-				Expression.Assign(varVar, GetResultExpression(loopScope.Runtime, tStart, varTmp, 0)),
-
-				// if var == nil then goto break;
-				Expression.IfThenElse(Expression.Equal(varVar, Expression.Constant(null, typeof(object))),
-					Expression.Goto(loopScope.BreakLabel),
-					loopScope.ExpressionBlock), // LoopBody
-
-				Expression.Goto(loopScope.ContinueLabel),
-				Expression.Label(loopScope.BreakLabel)
-			);
+			iteratorScope.AddExpression(Expression.Label(loopScope.ContinueLabel));
+			iteratorScope.AddExpression(Expression.Assign(varTmp, InvokeExpression(loopScope, tStart, varFunc, InvokeResult.LuaResult,
+				new ArgumentsList(varState, varVar), true)));
+			iteratorScope.AddExpression(Expression.Assign(varVar, Result(0)));
+			iteratorScope.AddExpression(Expression.IfThenElse(Expression.Equal(varVar, Expression.Constant(null, typeof(object))),
+				Expression.Goto(loopScope.BreakLabel),
+				loopScope.ExpressionBlock));
+			iteratorScope.AddExpression(Expression.Goto(loopScope.ContinueLabel));
+			iteratorScope.AddExpression(Expression.Label(loopScope.BreakLabel));
+			iteratorScope.FinishLabels();
+			return iteratorScope.ExpressionBlock;
 		} // func GenerateForLoop
 
 		private static void ParseBreak(Scope scope, ILuaLexer code)
