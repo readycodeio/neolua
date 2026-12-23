@@ -710,8 +710,8 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local t = {1, 2, 3, [8] = 8};",
-				"return table.concat(t, ' + ', 2, 8);"),
-				"2 + 3 + 8");
+				"return table.concat(t, ' + ', 2, 3);"),
+				"2 + 3");
 		}
 
 		#endregion

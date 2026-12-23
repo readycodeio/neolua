@@ -2061,12 +2061,23 @@ namespace Neo.IronLua
 
 		#region -- Emit GetMember -----------------------------------------------------
 
+		private static IEnumerable<MemberInfo> GetMemberCandidates(LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase)
+		{
+			// Bind the Lua entry point before CLR overload resolution can coerce
+			// a separator or narrow an index. Keep the typed API for CLR callers.
+			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaTable) &&
+				String.Equals(name, nameof(LuaTable.concat), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
+
+			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase);
+		}
+
 		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
 			var enumerateType = GetMethodEnumeratorType(target, targetType);
 
-			using (var memberEnum = luaTargetType.EnumerateMembers<MemberInfo>(enumerateType, memberName, ignoreCase).GetEnumerator())
+			using (var memberEnum = GetMemberCandidates(luaTargetType, enumerateType, memberName, ignoreCase).GetEnumerator())
 			{
 				if (!memberEnum.MoveNext()) // no member found
 				{
@@ -3045,7 +3056,7 @@ namespace Neo.IronLua
 		{
 			// find the member
 			var memberInfo = FindMember(
-				targetType.EnumerateMembers<MemberInfo>(GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase),
+				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase),
 				callInfo, arguments, getType, target != null
 			);
 
