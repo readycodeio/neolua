@@ -38,6 +38,9 @@ namespace Neo.IronLua
 			=> type.IsValueType && !type.IsPrimitive && !type.IsEnum && !type.IsByRefLike
 				&& type != typeof(void) && type != typeof(decimal);
 
+		internal static bool CanHoldBox(Type type)
+			=> type == typeof(object) || type == typeof(ValueType) || type.IsInterface;
+
 		internal static bool IsSnapshot(object value)
 			=> value != null && snapshots.TryGetValue(value, out _);
 
@@ -47,6 +50,30 @@ namespace Neo.IronLua
 
 		internal static bool ValueEquals(object left, object right)
 			=> ReferenceEquals(left, right) || Equals(CopySnapshot(left), CopySnapshot(right));
+
+		// IEnumerator.Current erases element types. Keep object collections intact.
+		internal static Type ElementType(System.Collections.IEnumerable source)
+		{
+			var type = source.GetType();
+			Type element = type.GetElementType();
+			if (element == null)
+			{
+				foreach (var contract in type.GetInterfaces())
+				{
+					if (!contract.IsGenericType || contract.GetGenericTypeDefinition() != typeof(System.Collections.Generic.IEnumerable<>))
+						continue;
+					if (element != null)
+						return null; // No single declared element type.
+					element = contract.GenericTypeArguments[0];
+				}
+			}
+			return element != null && IsStruct(element) ? element : null;
+		}
+
+		// A custom enumerator can return the same box more than once. Never
+		// mark its storage as a snapshot or make its aliases readonly.
+		internal static object Element(object current, Type type)
+			=> MarkBox(RuntimeHelpers.GetObjectValue(current), type);
 
 		internal static object Box<T>(T value)
 			=> MarkBox(value, typeof(T));

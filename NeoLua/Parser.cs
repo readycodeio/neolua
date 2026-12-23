@@ -2167,6 +2167,7 @@ namespace Neo.IronLua
 		private static void ParseForEachLoop(Scope scope, ILuaLexer code)
 		{
 			var varEnumerable = Expression.Variable(typeof(System.Collections.IEnumerable), "$enumerable");
+			var elementType = Expression.Variable(typeof(Type), "$elementType");
 			var varEnumerator = Expression.Variable(typeof(System.Collections.IEnumerator), "$enumerator");
 			var varDisposable = Expression.Variable(typeof(IDisposable), "$disposeable");
 
@@ -2187,14 +2188,19 @@ namespace Neo.IronLua
 			ParseBlock(loopScope, code);
 			FetchToken(LuaToken.KwEnd, code);
 
-			loopScope.InsertExpression(0, AssignLocal(loopScope, tLoopVar, loopVar, Expression.Property(varEnumerator, Lua.EnumeratorCurrentPropertyInfo)));
+			var current = Expression.Property(varEnumerator, Lua.EnumeratorCurrentPropertyInfo);
+			var element = Expression.Condition(Expression.Equal(elementType, Expression.Constant(null, typeof(Type))),
+				current, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Element), null, current, elementType));
+			loopScope.InsertExpression(0, AssignLocal(loopScope, tLoopVar, loopVar, element));
 			scope.AddExpression(
-				Expression.Block(new ParameterExpression[] { varEnumerable, varEnumerator, loopVar },
+				Expression.Block(new ParameterExpression[] { varEnumerable, varEnumerator, loopVar, elementType },
 				// local enumerable = exprEnum as IEnumerator
 				Expression.Assign(varEnumerable, Expression.TypeAs(exprEnum, typeof(System.Collections.IEnumerable))),
 
 				// if enumerable == nil then error
 				Expression.IfThen(Expression.Equal(varEnumerable, Expression.Constant(null, typeof(object))), Lua.ThrowExpression(Properties.Resources.rsExpressionNotEnumerable)),
+
+				Expression.Assign(elementType, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.ElementType), null, varEnumerable)),
 
 				// local enum = exprEnum.GetEnumerator()
 				Expression.Assign(varEnumerator, Expression.Call(varEnumerable, Lua.EnumerableGetEnumeratorMethodInfo)),
@@ -2374,9 +2380,9 @@ namespace Neo.IronLua
 					{
 						// there was no member access, so try to find a local to assign to
 						var local = scope.LookupExpression(memberName);
-						if (local is ParameterExpression)
+						if (local is ParameterExpression parameter)
 						{
-							scope.AddExpression(Expression.Assign(local, ParseLamdaDefinition(scope, code, memberName, false, null)));
+							scope.AddExpression(AssignLocal(scope, tCurrent, parameter, ParseLamdaDefinition(scope, code, memberName, false, null)));
 							return;
 						}
 

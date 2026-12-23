@@ -1159,7 +1159,7 @@ namespace Neo.IronLua
 			private void SetPropertyValue(LuaTable table, object value)
 			{
 				var converted = Lua.RtConvertValue(value, pi.PropertyType);
-				if (pi.PropertyType == typeof(object))
+				if (LuaStruct.CanHoldBox(pi.PropertyType))
 					LuaEmit.CheckObject(converted, null);
 				pi.SetValue(table, converted, null);
 			}

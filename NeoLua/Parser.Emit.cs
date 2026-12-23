@@ -357,7 +357,8 @@ namespace Neo.IronLua
 			MethodInfo mi;
 			ConstantExpression constInstance = instance as ConstantExpression;
 			LuaType t;
-			if (constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null) // we have a type, bind the ctor
+			if (constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null
+				&& !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type))) // known argument types
 			{
 				var type = t.Type;
 				var typeInfo = type.GetTypeInfo();
@@ -376,7 +377,7 @@ namespace Neo.IronLua
 					arguments.Expressions,
 					getExpressionFunction, getExpressionTypeFunction, true), tStart);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type) || LuaStruct.HasStructSignature(instance.Type))
+			else if (LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType || LuaStruct.HasStructSignature(instance.Type))
 			{
 				// fallback is a dynamic call
 				return EnsureInvokeResult(scope, tStart,
@@ -412,7 +413,8 @@ namespace Neo.IronLua
 
 		private static Expression InvokeMemberExpression(Scope scope, Token tStart, Expression instance, string memberName, InvokeResult result, ArgumentsList arguments)
 		{
-			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType)  && luaType.Type != null ) // static invoke on LuaType
+			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType)  && luaType.Type != null
+				&& !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type))) // static invoke on LuaType
 			{
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() =>

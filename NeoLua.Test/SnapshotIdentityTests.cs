@@ -23,10 +23,16 @@ namespace LuaDLR.Test
 			void Increment();
 		}
 
-		public struct MutatingValue : IMutable, IEquatable<Point>
+		public struct MutatingValue : IMutable, IEquatable<Point>, IComparable
 		{
 			public int X;
 			public void Increment() => X++;
+			public int CompareTo(object obj)
+			{
+				Increment();
+				((IMutable)obj).Increment();
+				return 0;
+			}
 			public bool Equals(Point other)
 			{
 				Increment();
@@ -87,6 +93,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		[DataRow("assert(rawequal(a, b))")]
 		[DataRow("assert(a == b)")]
+		[DataRow("assert(a <= b)")]
 		[DataRow("assert(a ~= h.Position)")]
 		[DataRow("assert(h ~= a)")]
 		[DataRow("assert(a ~= refValue)")]
@@ -191,6 +198,20 @@ namespace LuaDLR.Test
 				""", "alias.lua");
 			Assert.IsTrue(ReferenceEquals(result[0], result[1]));
 			Assert.IsTrue(ReferenceEquals(host.Box, result[2]));
+		}
+
+		[TestMethod]
+		public void FunctionDeclarationChecksAnExistingAnnotatedLocal()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk("""
+				local typed : LuaDLR.Test.SnapshotIdentityTests.Point = h.Position
+				local ok = pcall(function() function typed() end end)
+				return ok, typed.X
+				""", "function.lua");
+			CollectionAssert.AreEqual(new object[] { false, 1 }, result.Values);
 		}
 
 		[TestMethod]
@@ -317,6 +338,127 @@ namespace LuaDLR.Test
 				return rawequal(a,x), rawequal(b,x), rawequal(c,x), ok
 				""", "mixed.lua");
 			CollectionAssert.AreEqual(new object[] { true, false, true, false }, result.Values);
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void ForeachProtectsByValueElements(bool list)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["items"] = list ? new List<Point>(host.Array) : host.Array;
+			env["h"] = host;
+			var result = env.DoChunk("""
+				foreach p : LuaDLR.Test.SnapshotIdentityTests.Point in items do
+					local ok = pcall(function() p.X = 7 end)
+					return ok, p.X, rawequal(p, h.Position)
+				end
+				""", "elements.lua");
+			CollectionAssert.AreEqual(new object[] { false, 1, true }, result.Values);
+		}
+
+		// The nongeneric IEnumerator contract permits returning an existing host box.
+		public sealed class CachedItems : IEnumerable<Point>
+		{
+			public object Box { get; } = new Point { X = 1 };
+			public IEnumerator<Point> GetEnumerator() { yield return (Point)Box; }
+			System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+			{
+				yield return Box;
+				yield return Box;
+			}
+		}
+
+		[TestMethod]
+		public void ForeachNeverMarksAHostOwnedEnumeratorBox()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var items = new CachedItems();
+			env["items"] = items;
+			var result = env.DoChunk("""
+				local count = 0
+				foreach p in items do
+					count = count + 1
+					assert(not rawequal(p, items.Box))
+				end
+				items.Box.X = 9
+				return count
+				""", "cached.lua");
+			Assert.AreEqual(2, result[0]);
+			Assert.AreEqual(9, ((Point)items.Box).X);
+		}
+
+		public sealed class Sink
+		{
+			public int Calls;
+			public void Touch(StructMemberTests.ICounter item) { Calls++; item.Reset(); }
+			public void TouchValue(ValueType item) { Calls++; ((StructMemberTests.ICounter)item).Reset(); }
+			public void Many(params StructMemberTests.ICounter[] items) => Touch(items[0]);
+			public string Select(StructMemberTests.ICounter item) => "interface";
+			public string Select(StructMemberTests.Counter item) => "value";
+		}
+
+		[TestMethod]
+		[DataRow("Touch")]
+		[DataRow("TouchValue")]
+		[DataRow("Many")]
+		public void ClrBoxAccessRequiresAnExplicitClone(string method)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var sink = new Sink();
+			env["sink"] = sink;
+			env["h"] = new CounterHost();
+			var result = env.DoChunk($$"""
+				local a = h.Counter
+				local function send(x) sink:{{method}}(x) end
+				local ok, message = pcall(send, a)
+				local b = clone(a)
+				send(b)
+				return ok, type(message), a.Value, b.Value
+				""", "interface.lua");
+			Assert.AreEqual(1, sink.Calls);
+			CollectionAssert.AreEqual(new object[] { false, "string", 6, 7 }, result.Values);
+		}
+
+		[TestMethod]
+		public void ExactValueOverloadPrecedesInterface()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["sink"] = new Sink();
+			env["h"] = new CounterHost();
+			Assert.AreEqual("value", env.DoChunk("return sink:Select(h.Counter)", "select.lua")[0]);
+		}
+
+		public sealed class Overloads
+		{
+			public string Selection { get; }
+			public Overloads(object o) => Selection = "object";
+			public Overloads(Point p) => Selection = "point";
+			public static string Accept(object o) => "object";
+			public static string Accept(Point p) => "point";
+			public static string Infer<T>(T value) => typeof(T).Name;
+		}
+
+		[TestMethod]
+		[DataRow("H:Accept(p)", "point")]
+		[DataRow("H:Infer(p)", "Point")]
+		[DataRow("H(p).Selection", "point")]
+		public void ConstantTypeCallsUseActualStructArgument(string call, string expected)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk($$"""
+				const H typeof LuaDLR.Test.SnapshotIdentityTests.Overloads
+				local p = h.Position
+				return {{call}}
+				""", "overloads.lua");
+			Assert.AreEqual(expected, result[0]);
 		}
 
 		[TestMethod]

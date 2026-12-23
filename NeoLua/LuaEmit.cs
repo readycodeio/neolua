@@ -321,9 +321,9 @@ namespace Neo.IronLua
 			var parameterType = parameterInfo.ParameterType.GetTypeInfo();
 			if (parameterType == argumentType)
 				return MemberMatchValue.Exact;
-			// A struct-to-object conversion must not tie with an exact by-value
+			// An implicit box conversion must not tie with an exact by-value
 			// match or outrank T inferred from the struct.
-			else if (parameterType.AsType() == typeof(object) && LuaStruct.IsStruct(argumentType.AsType()))
+			else if (LuaStruct.CanHoldBox(parameterType.AsType()) && parameterType.IsAssignableFrom(argumentType) && LuaStruct.IsStruct(argumentType.AsType()))
 				return MemberMatchValue.StructBox;
 			else if (parameterType.ContainsGenericParameters)
 				return MemberMatchValue.GenericMatch; // constraints were validated when closing this candidate
@@ -1043,6 +1043,11 @@ namespace Neo.IronLua
 			return true;
 		} // func TestParameter
 
+		// A conversion to an interface can preserve either operand's original box.
+		private static Expression ProtectOperand(Expression value)
+			=> value.Type.IsValueType ? value : Expression.Convert(
+				Expression.Call(typeof(LuaStruct), nameof(LuaStruct.CopySnapshot), null, value), value.Type);
+
 		private static Expression BinaryOperationCompareToExpression(Lua lua, Type compareInterface, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2)
 		{
 			var compareMethodInfo = (
@@ -1053,9 +1058,9 @@ namespace Neo.IronLua
 
 			return Expression.MakeBinary(op,
 				Expression.Call(
-					ConvertWithRuntime(null, expr1, type1, compareInterface),
+					ProtectOperand(ConvertWithRuntime(null, expr1, type1, compareInterface)),
 					compareMethodInfo,
-					ConvertWithRuntime(lua, expr2, type2, compareMethodInfo.GetParameters()[0].ParameterType)
+					ProtectOperand(ConvertWithRuntime(lua, expr2, type2, compareMethodInfo.GetParameters()[0].ParameterType))
 				),
 				Expression.Constant(0, typeof(int))
 			);
@@ -1071,11 +1076,6 @@ namespace Neo.IronLua
 				where mi.IsPublic && !mi.IsStatic && mi.Name == "Equals" && TestParameter(mi.GetParameters(), typeParam)
 				select mi
 			).FirstOrDefault();
-
-			// A conversion to an interface can preserve either operand's original box.
-			static Expression ProtectOperand(Expression value)
-				=> value.Type.IsValueType ? value : Expression.Convert(
-					Expression.Call(typeof(LuaStruct), nameof(LuaStruct.CopySnapshot), null, value), value.Type);
 
 			Expression expr = Expression.Call(
 				ProtectOperand(ConvertWithRuntime(null, expr1, type1, equalableInterface)),
@@ -2449,11 +2449,14 @@ namespace Neo.IronLua
 		// ordinary Lua conversions. Inspect the completed array after expansion.
 		internal static Expression GuardArgument(Expression value, MemberInfo member, Expression target = null, bool packed = false)
 		{
-			if (value == null || value.Type != (packed ? typeof(object[]) : typeof(object)) ||
-				(target == null && member?.DeclaringType?.Assembly == typeof(Lua).Assembly))
+			if (value == null || (target == null && member?.DeclaringType?.Assembly == typeof(Lua).Assembly))
 				return value;
-			return Expression.Call(typeof(LuaEmit), packed ? nameof(CheckObjects) : nameof(CheckObject), null,
+			var type = value.Type;
+			if (!LuaStruct.CanHoldBox(packed ? type.GetElementType() : type))
+				return value;
+			var checkedValue = Expression.Call(typeof(LuaEmit), packed ? nameof(CheckObjects) : nameof(CheckObject), null,
 				value, target ?? Expression.Constant(null, typeof(Delegate)));
+			return Lua.EnsureType(checkedValue, type);
 		}
 
 		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null)
