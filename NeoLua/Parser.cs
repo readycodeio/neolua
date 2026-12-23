@@ -2559,7 +2559,8 @@ namespace Neo.IronLua
 			switch (code.Current.Typ)
 			{
 				case LuaToken.InvalidString:
-					return ParseError(code.Current, Properties.Resources.rsParseInvalidString);
+					return ParseError(code.Current, code.Current is InvalidEscapeToken escape
+						? escape.Message : Properties.Resources.rsParseInvalidString);
 				case LuaToken.InvalidStringOpening:
 					return ParseError(code.Current, Properties.Resources.rsParseInvalidStringOpening);
 				case LuaToken.InvalidComment:
