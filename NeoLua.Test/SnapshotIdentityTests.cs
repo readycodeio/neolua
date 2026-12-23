@@ -101,6 +101,26 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void StaticallyTypedResultCannotGainWriteAccessThroughAnInterface()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new CounterHost();
+			var result = env.DoChunk("""
+				local h : LuaDLR.Test.SnapshotIdentityTests.CounterHost = host
+				local c : LuaDLR.Test.StructMemberTests.ICounter = h.Counter
+				local ok = pcall(function() c:Reset() end)
+				return ok, c:Read()
+				""", "interface.lua");
+			CollectionAssert.AreEqual(new object[] { false, 6 }, result.Values);
+		}
+
+		public sealed class CounterHost
+		{
+			public StructMemberTests.Counter Counter => new StructMemberTests.Counter { Value = 6 };
+		}
+
+		[TestMethod]
 		public void NamedChunkArgumentRetainsHostBox()
 		{
 			using var lua = new Lua();
