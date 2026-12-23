@@ -90,5 +90,28 @@ namespace LuaDLR.Test
 				""", "binary.lua");
 			CollectionAssert.AreEqual(new object[] { true, true, 7, 7 }, result.Values);
 		}
+
+		[TestMethod]
+		[DataRow("local _ = results + box")]
+		[DataRow("local _ = args + box")]
+		[DataRow("results.value = box")]
+		[DataRow("args.value = box")]
+		public void ForwardingToTheFirstTableKeepsTheOriginalBox(string operation)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var table = new LuaTable();
+			object box = new Point { X = 1 };
+			env["t"] = table;
+			env["results"] = new LuaResult(table);
+			env["args"] = new LuaVarArg(table);
+			env["box"] = box;
+			var result = env.DoChunk($$"""
+				setmetatable(t, { __add = function(t, v) t.value = v end })
+				{{operation}}
+				return t.value
+				""", "forward.lua");
+			Assert.AreSame(box, result[0]);
+		}
 	}
 }
