@@ -21,6 +21,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -52,6 +53,7 @@ namespace Neo.IronLua
 		private const string csRunning = "running";
 		private const string csSuspended = "suspended";
 		private const string csDead = "dead";
+		private const string CannotResume = "cannot resume non-suspended coroutine";
 
 		private static List<LuaThread> luaThreads = new List<LuaThread>();
 
@@ -70,18 +72,17 @@ namespace Neo.IronLua
 				[nameof(resume)] = (Func<LuaThread, object[], LuaResult>)resume,
 				[nameof(yield)] = (Func<object[], LuaResult>)yield,
 				[nameof(status)] = (Func<object, LuaResult>)status,
-				[nameof(wrap)] = (Func<Delegate, Func<object[], LuaResult>>)wrap,
+				[nameof(wrap)] = (Func<object[], Func<object[], LuaResult>>)LuaWrap,
 				[nameof(running)] = (Func<LuaResult>)(() => Running(main))
 			};
 		}
-		private readonly object lockThread = new object();
+		private readonly object lockResume = new object();
 		private LuaResult currentArguments = null;
 		private LuaResult currentYield = null;
 		private volatile bool completed;
-		private LuaResult terminalResult;
+		private (LuaResult Result, Exception Error) terminal;
 		private ManualResetEventSlim evYield = null;
 		private ManualResetEventSlim evResume = null;
-		private object lockResume = null;
 		private Task taskExecute = null;
 		private CancellationTokenSource taskCancelExecute = null;
 
@@ -133,86 +134,86 @@ namespace Neo.IronLua
 		/// <param name="args">Arguments, that will pass to the function-part</param>
 		/// <returns>Returns the <c>LuaThread</c> as an IAsyncResult.</returns>
 		public IAsyncResult BeginResume(object[] args)
+			=> TryBeginResume(args) ?? throw new InvalidOperationException(CannotResume);
+
+		private IAsyncResult TryBeginResume(object[] args)
 		{
-			if (isMain)
-				throw new InvalidOperationException("cannot resume non-suspended coroutine");
+			// A coroutine or its child can call back into this same thread
+			// while the caller waits in FinishResume. Reject reentry without waiting.
+			if (isMain || Monitor.IsEntered(lockResume) || !Monitor.TryEnter(lockResume))
+				return null;
 
-			// Lock the resume to only one pair Begin/End
-			lock (lockThread)
+			try
 			{
-				if (lockResume != null)
-					throw new InvalidOperationException();
+				if (completed)
+					return this;
 
-				lockResume = new object();
-				Monitor.Enter(lockResume);
-			}
+				currentArguments = args;
+				if (taskExecute == null)
+				{
+					evYield = new ManualResetEventSlim(false);
+					taskCancelExecute = new CancellationTokenSource();
+					// Publish the task before yield() can look it up by Task.CurrentId.
+					taskExecute = new Task(ExecuteDelegate, taskCancelExecute.Token);
+					taskExecute.Start();
+				}
+				else if (evResume != null)
+				{
+					evYield.Reset();
+					evResume.Set();
+				}
 
-			if (completed)
 				return this;
-
-			// set parameters
-			currentArguments = args;
-
-			// start the coroutine, if not startet
-			if (taskExecute == null)
-			{
-				evYield = new ManualResetEventSlim(false);
-
-				taskCancelExecute = new CancellationTokenSource();
-				// Publish the task before yield() can look it up by Task.CurrentId.
-				taskExecute = new Task(ExecuteDelegate, taskCancelExecute.Token);
-				taskExecute.Start();
 			}
-			else if (evResume != null)
+			catch
 			{
-				evYield.Reset();
-				evResume.Set(); // resume the coroutine
+				Monitor.Exit(lockResume);
+				throw;
 			}
-
-			return this;
-		} // proc resumeAsync
+		}
 
 		/// <summary></summary>
 		/// <param name="ar"></param>
 		/// <returns></returns>
 		public LuaResult EndResume(IAsyncResult ar)
 		{
-			lock (lockThread)
+			var (result, error) = FinishResume(ar);
+			return error == null
+				? new LuaResult(true, result)
+				: new LuaResult(false, error is LuaRuntimeException lua ? lua.ErrorObject : error);
+		}
+
+		private (LuaResult Result, Exception Error) FinishResume(IAsyncResult ar)
+		{
+			if (this != ar)
+				throw new LuaRuntimeException(Properties.Resources.rsCoroutineInvalidAR, 2, false);
+			if (!Monitor.IsEntered(lockResume))
+				throw new LuaRuntimeException(Properties.Resources.rsCoroutineNoBeginResume, 2, false);
+
+			try
 			{
-				try
-				{
-					if (this != ar)
-						throw new LuaRuntimeException(Properties.Resources.rsCoroutineInvalidAR, 2, false);
+				evYield?.Wait();
+				if (!completed)
+					return (currentYield, null);
 
-					if (lockResume == null)
-						throw new LuaRuntimeException(Properties.Resources.rsCoroutineNoBeginResume, 2, false);
-
-					if (evYield != null)
-						evYield.Wait();
-
-					if (completed)
-					{
-						// Only the resume that ran the body receives its return values or error.
-						var result = terminalResult;
-						terminalResult = null;
-						return result ?? new LuaResult(false, "cannot resume dead coroutine");
-					}
-					else
-						return new LuaResult(true, currentYield);
-				}
-				finally
-				{
-					Monitor.Exit(lockResume);
-					lockResume = null;
-				}
+				// Only the resume that ran the body receives its return values or error.
+				if (terminal == default)
+					return (null, new LuaRuntimeException("cannot resume dead coroutine", 1, true));
+				var result = terminal;
+				terminal = default;
+				return result;
 			}
-		} // proc EndResume
+			finally
+			{
+				Monitor.Exit(lockResume);
+			}
+		} // proc FinishResume
 
 		/// <summary>Executes a part of the thread.</summary>
 		/// <param name="args">Arguments, that will pass to the function-part</param>
 		/// <returns>Result of the function.</returns>
 		public LuaResult resume(object[] args)
-			=> isMain ? new LuaResult(false, "cannot resume non-suspended coroutine") : EndResume(BeginResume(args));
+			=> TryBeginResume(args) is IAsyncResult ar ? EndResume(ar) : new LuaResult(false, CannotResume);
 		
 		/// <summary>Executes a part of the thread.</summary>
 		/// <param name="co">Thread, that should resume.</param>
@@ -277,13 +278,13 @@ namespace Neo.IronLua
 			try
 			{
 				// A return completes the body. Only an explicit yield should suspend it.
-				terminalResult = new LuaResult(true, Lua.RtInvoke(target, currentArguments.Values));
+				terminal = ((LuaResult)Lua.RtInvoke(target, currentArguments.Values), null);
 			}
 			catch (Exception ex)
 			{
 				// RtInvoke uses DynamicInvoke, which wraps exceptions thrown by the delegate.
 				var cause = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
-				terminalResult = new LuaResult(false, cause is LuaRuntimeException lua ? lua.ErrorObject : cause);
+				terminal = (null, cause);
 			}
 			finally
 			{
@@ -392,14 +393,30 @@ namespace Neo.IronLua
 				throw new LuaRuntimeException(Properties.Resources.rsCoroutineInvalidCO, 2, false);
 		} // func running
 
-		/// <summary>Creates a function, that wraps resume.</summary>
-		/// <param name="dlg"></param>
-		/// <returns></returns>
-		public static Func<object[], LuaResult> wrap(Delegate dlg)
+		private static Func<object[], LuaResult> LuaWrap([LuaArgumentList] object[] args)
 		{
-			var t = new LuaThread(dlg);
-			return new Func<object[], LuaResult>(args => t.resume(args));
-		} // func wrap
+			if (args.Length == 0 || args[0] is not (Delegate or ILuaMethod))
+			{
+				var actual = args.Length == 0 ? "no value" : LuaGlobal.LuaTypeTest(args[0]);
+				throw new LuaRuntimeException($"bad argument #1 to 'wrap' (function expected, got {actual})", 1, true);
+			}
+			return new LuaThread(args[0]).ResumeWrapped;
+		}
+
+		/// <summary>Creates a delegate returning the same status and values as resume.</summary>
+		public static Func<object[], LuaResult> wrap(Delegate dlg)
+			=> new LuaThread(dlg).resume;
+
+		private LuaResult ResumeWrapped([LuaArgumentList] object[] args)
+		{
+			// Rethrow after releasing the resume lock so pcall can distinguish
+			// a host exception from a Lua error carrying that exception as a value.
+			var ar = TryBeginResume(args) ?? throw new LuaRuntimeException(CannotResume, 1, true);
+			var (result, error) = FinishResume(ar);
+			if (error != null)
+				ExceptionDispatchInfo.Throw(error);
+			return result;
+		}
 
 		#endregion
 	} // class LuaThread
