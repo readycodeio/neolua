@@ -1571,13 +1571,19 @@ namespace Neo.IronLua
 		{
 			InitClass();
 
-			// copy the values
+			// Count all live entries, but only the contiguous prefix contributes to Length.
 			arrayList = new object[NextArraySize(arrayList.Length, values.Length)];
-			Array.Copy(values, 0, arrayList, 0, values.Length);
+			for (var i = 0; i < values.Length; i++)
+			{
+				var value = values[i];
+				if (value == null)
+					continue;
 
-			// count the elements
-			while (arrayList[arrayLength] != null)
-				arrayLength++;
+				arrayList[i] = value;
+				count++;
+				if (arrayLength == i)
+					arrayLength++;
+			}
 		} // ctor
 
 		/// <summary></summary>
@@ -3712,7 +3718,7 @@ namespace Neo.IronLua
 		/// with the total number of parameters. Note that the resulting table may not be a sequence.</summary>
 		/// <param name="values"></param>
 		/// <returns></returns>
-		public static LuaTable pack(object[] values)
+		public static LuaTable pack([LuaArgumentList] params object[] values)
 		{
 			var t = new LuaTable(values);
 			t.SetMemberValueIntern("n", values.Length, false, true, false, false); // set the element count, because it can be different

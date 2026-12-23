@@ -2827,7 +2827,7 @@ namespace Neo.IronLua
 					{
 						var argLastType = getType(arguments[arguments.Length - 1]);
 						var paramLastInfo = parameterInfo[parameterInfo.Length - 1];
-						if (argLastType.IsArray && paramLastInfo.ParameterType.IsArray)
+						if (argLastType.IsArray && paramLastInfo.ParameterType.IsArray && !IsLuaArgumentList(paramLastInfo))
 						{
 							var memberMatchValue = GetParameterMatch(paramLastInfo, argLastType.GetTypeInfo(), parameterIsParamsArray: true);
 							target.SetMatch(memberMatchValue, matches: target.currentParameterLength - arguments.Length + 1); // mark all as matched
