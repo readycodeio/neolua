@@ -1,4 +1,4 @@
-﻿do (sw = clr.System.IO.StreamReader([[C:\Projects\NeoLua\trunk\NeoCmd\Samples\FileRead.lua]]))
-  error("test");
-  print(sw:ReadToEnd());
-end;
+﻿do
+  local reader <close> = clr.System.IO.StreamReader("README.md")
+  print(reader:ReadToEnd())
+end

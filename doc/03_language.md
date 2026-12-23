@@ -157,23 +157,27 @@ foreach c in cast(string, text()) do
 end;
 ```
 
-## `do` loop
+## Blocks, cleanup and exception handlers
 
-```
-doloop ::= ‘do’ ‘(’ vardecl { ‘,’ vardecl } ‘=’ expr { ‘,’ expr }) block ‘end’
-           ‘(’ { ‘function’ [ ‘(’ vardecl [ ‘:’ type ] ‘)’ ] block ‘end’ ‘,’ } ‘)’
-```
+Use a Lua 5.4 close local inside an ordinary block to release a resource early.
+Run this example from the repository root.
 
-NeoLua extents the `do` to a try statement. Every variable, that is declared between the braces will automatically disposed in a finally block at the end of the loop.
-
-```Lua
-do (sw = clr.System.IO.StreamReader([[C:\Projects\NeoLua\trunk\NeoCmd\Samples\FileRead.lua]]))
-  -- error("test"); 
-  print(sw:ReadToEnd());
-end;
+```lua
+do
+  local reader <close> = clr.System.IO.StreamReader("README.md")
+  print(reader:ReadToEnd())
+end
 ```
 
-The file handle will be released, also when an exception is thrown.
+This replaces the old `do (reader = ...)` syntax. The local cannot be
+reassigned. Exiting its scope by fallthrough, jump, return or error closes
+it in reverse declaration order. Lua tables use the `__close` metamethod,
+Lua files close their handles and CLR userdata can implement `IDisposable`.
+A mutating `Dispose()` needs a writable receiver. Lua ignores nil and false.
+
+NeoLua also supports catch and finally handlers after a block. The close
+locals in the body have already run when these handlers start. Separate
+an unrelated parenthesized call after the block with a semicolon.
 
 Example for a catch statement.
 ```lua
