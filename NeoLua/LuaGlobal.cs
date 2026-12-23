@@ -369,24 +369,51 @@ namespace Neo.IronLua
 
 		#region -- LuaRequire ---------------------------------------------------------
 
-		internal readonly Dictionary<object, object> loaded = new Dictionary<object, object>();
+		private LuaTable loadedModules;
+		internal LuaTable LoadedModules => loadedModules ??= new LuaTable();
 
 		[LuaMember("require")]
-		private LuaResult LuaRequire(object modname)
+		private LuaResult LuaRequire([LuaArgumentList] params object[] args)
 		{
-			if (modname == null)
-				throw new ArgumentNullException();
+			var name = args.Length == 0 ? null : ConcatString(args[0]);
+			if (name == null)
+			{
+				var actual = args.Length == 0 ? "no value" : LuaTypeTest(args[0]);
+				throw new LuaRuntimeException($"bad argument #1 to 'require' (string expected, got {actual})", 1, true);
+			}
 
-			// check if the modul is loaded in this global
-			if (loaded.TryGetValue(modname, out var currentlyLoaded))
-				return new LuaResult(currentlyLoaded);
+			var library = (LuaLibraryPackage)LuaPackage;
+			var module = library.loaded[name];
+			if (module is not (null or false))
+				return new LuaResult(new[] { module });
 
-			// check if the modul is loaded in a different global
-			var chunk = ((LuaLibraryPackage)LuaPackage).LuaRequire(this, modname as string);
-			if (chunk != null)
-				return new LuaResult(loaded[modname] = DoChunk(chunk)[0]);
+			var loader = library.preload[name];
+			string data;
+			object result;
+			if (loader is Delegate or ILuaMethod)
+			{
+				data = ":preload:";
+				result = InvokeDirect(loader, new object[] { name, data })[0];
+			}
 			else
-				return LuaResult.Empty;
+			{
+				var chunk = library.FindModuleChunk(this, name, out data, out var missingFiles);
+				if (chunk == null)
+				{
+					var message = loader == null ? $"no field package.preload['{name}']" : ConcatString(loader);
+					var detail = message == null ? "" : $"\n\t{message}";
+					throw new LuaRuntimeException($"module '{name}' not found:{detail}{missingFiles}", 1, true);
+				}
+
+				// The compiled chunk takes one array parameter for Lua's varargs.
+				result = DoChunk(chunk, new object[] { new object[] { name, data } })[0];
+			}
+
+			// A loader can publish its own value in package.loaded and return nil.
+			if (result != null)
+				library.loaded[name] = result;
+			module = library.loaded[name] ??= true;
+			return new LuaResult(module, data);
 		} // func LuaRequire
 
 		#endregion
