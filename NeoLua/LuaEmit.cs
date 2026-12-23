@@ -325,54 +325,8 @@ namespace Neo.IronLua
 			// match or outrank T inferred from the struct.
 			else if (parameterType.AsType() == typeof(object) && LuaStruct.IsStruct(argumentType.AsType()))
 				return MemberMatchValue.StructBox;
-			else if (parameterType.IsGenericParameter) // special checks for generic parameter
-			{
-				#region -- check generic --
-				var typeConstraints = parameterType.GetGenericParameterConstraints();
-				if (LuaStruct.IsStruct(argumentType.AsType()))
-				{
-					// Value types satisfy new() even without a declared constructor.
-					// Reject incompatible constraints before the object fallback loses.
-					if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0 ||
-						typeConstraints.Any(t => !t.ContainsGenericParameters && !t.IsAssignableFrom(argumentType)))
-						return MemberMatchValue.None;
-					return MemberMatchValue.GenericMatch;
-				}
-
-				// check "class"
-				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0 && argumentType.IsValueType)
-					return MemberMatchValue.GenericMatch;
-
-				// check struct
-				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0 && !argumentType.IsValueType)
-					return MemberMatchValue.GenericMatch;
-
-				// check new()
-				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.DefaultConstructorConstraint) != 0)
-				{
-					// check default ctor
-					if (argumentType.FindDeclaredConstructor(ReflectionFlag.Public | ReflectionFlag.Instance, Type.EmptyTypes) == null)
-						return MemberMatchValue.Exact;
-				}
-
-				// no contraints, all is allowed
-				if (typeConstraints.Length == 0)
-					return MemberMatchValue.GenericMatch;
-
-				// search for the constraint
-				var noneExactMatch = false;
-				var t = argumentType.AsType();
-				for (int i = 0; i < typeConstraints.Length; i++)
-				{
-					if (typeConstraints[i] == t)
-						return MemberMatchValue.Exact;
-					else if (typeConstraints[i].GetTypeInfo().IsAssignableFrom(argumentType))
-						noneExactMatch = true;
-				}
-
-				return noneExactMatch ? MemberMatchValue.ImplicitConversion : MemberMatchValue.ExplicitConversion;
-				#endregion
-			}
+			else if (parameterType.ContainsGenericParameters)
+				return MemberMatchValue.GenericMatch; // constraints were validated when closing this candidate
 			else if (TypesMatch(parameterType.AsType(), argumentType.AsType(), out var match, toTypeIsParamsArray: parameterIsParamsArray)) // is at least assignable
 			{
 				return match;
@@ -894,9 +848,14 @@ namespace Neo.IronLua
 			);
 		} // func GetResultExpression
 
+		// BindParameter stores both result lists and one-based Lua varargs
+		// behind ILuaValues. Preserve the actual list's indexing convention.
+		private static object GetArgument(ILuaValues values, int index)
+			=> values[values is LuaVarArg ? index + 1 : index];
+
 		public static Expression GetResultExpression(Lua lua, Expression target, int index, Type returnType, Expression defaultReturn)
 		{
-			var getExpression = GetResultExpression(target, index);
+			Expression getExpression = Expression.Call(typeof(LuaEmit), nameof(GetArgument), null, target, Expression.Constant(index));
 
 			// ?? operator
 			if (defaultReturn != null)
@@ -2996,12 +2955,12 @@ namespace Neo.IronLua
 #endif
 			} // ctor
 
-			public void Reset(TMEMBERTYPE member, bool isMemberCall, MemberMatchInfo<TMEMBERTYPE> target)
+			public void Reset(TMEMBERTYPE member, TMEMBERTYPE closed, bool isMemberCall, MemberMatchInfo<TMEMBERTYPE> target)
 			{
 				Debug.WriteLine($"Reset member: {member}");
 
 				var parameterInfo = GetMemberParameter(member, isMemberCall);
-				target.Reset(member, parameterInfo);
+				target.Reset(closed, parameterInfo);
 				resetAlgorithm(parameterInfo, target);
 				Debug.WriteLine($"      Result: {target.DebugInfo}");
 			} // proc Reset
@@ -3054,8 +3013,13 @@ namespace Neo.IronLua
 					// test the array
 					var rest = lastArgumentIsExpandable ? Int32.MaxValue - length : arguments.Length - length;
 					var elementType = parameterInfo[parameterInfo.Length - 1].ParameterType.GetElementType();
-					if (elementType == typeof(object)) // all will match, so no penalty increase to match
+					if (elementType == typeof(object) && arguments.Skip(length).Any(a => LuaStruct.IsStruct(getType(a))))
+						target.SetMatch(MemberMatchValue.StructBox, matches: rest);
+					else if (elementType == typeof(object))
 						target.SetMatch(MemberMatchValue.Exact, matches: rest);
+					else if (rest > 0 && (LuaStruct.IsStruct(elementType) || elementType.IsGenericParameter)
+						&& arguments.Skip(length).All(a => elementType == getType(a) || elementType.IsGenericParameter))
+						target.SetMatch(MemberMatchValue.GenericMatch, matches: rest);
 					else // array needs to expand
 						target.SetMatch(MemberMatchValue.DynamicAutoConvert, matches: rest);
 				}
@@ -3090,13 +3054,12 @@ namespace Neo.IronLua
 				// check the named
 				if (positionalArguments < parameterInfo.Length)
 				{
-					var i = positionalArguments;
-					foreach (var cur in callInfo.ArgumentNames)
+					for (var i = 0; i < callInfo.ArgumentNames.Count; i++)
 					{
-						var index = Array.FindIndex(parameterInfo, positionalArguments, c => c.Name == cur);
+						var index = Array.FindIndex(parameterInfo, positionalArguments, c => c.Name == callInfo.ArgumentNames[i]);
 						if (index != -1)
 						{
-							target.SetMatch(GetParameterMatch(parameterInfo[index], getType(arguments[i++]).GetTypeInfo()), markBeginning: true); // -> mark as position, because the argument has the correct position
+							target.SetMatch(GetParameterMatch(parameterInfo[index], getType(arguments[positionalArguments + i]).GetTypeInfo()), markBeginning: true);
 							if (target.IsFailed)
 								return;
 						}
@@ -3111,102 +3074,116 @@ namespace Neo.IronLua
 
 		public static MethodInfo FindMethod<TARG>(IEnumerable<MethodInfo> members, CallInfo callInfo, TARG instance, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall)
 			where TARG : class
-		{
-			var mi = FindMember(members, callInfo, arguments, getType, isMemberCall);
+			=> FindMember(members, callInfo, arguments, getType, isMemberCall, instance == null ? null : getType(instance));
 
-			// create a non generic version
-			if (mi != null && mi.ContainsGenericParameters)
-			{
-				if (isMemberCall && instance != null && mi.IsStatic)
-					arguments = (new TARG[] { instance }).Concat(arguments).ToArray();
-				mi = MakeNonGenericMethod(mi, arguments, getType);
-			}
-
-			return mi;
-		} // func FindMethod
-
-
-		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall)
+		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null)
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
 		{
-			var memberMatch = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
-			var memberMatchBind = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-
-			// get argument list
-			using (var memberEnum = members.GetEnumerator())
+			// BindParameter expands the final result list. Resolve against those
+			// same values, not the ILuaValues container. The DLR rule guards the
+			// list's length and element types in GetMethodSignatureRestriction.
+			if (callInfo.ArgumentNames.Count == 0 && arguments.Length > 0 &&
+				arguments[^1] is DynamicMetaObject { Value: ILuaValues values })
 			{
-				// reset the result with the first one
-				if (memberEnum.MoveNext())
-				{
-					memberMatch.Reset(memberEnum.Current, isMemberCall, memberMatchBind);
-					Debug.WriteLine($" ==> {(memberMatchBind.IsPerfect ? "IsPerfect" : "First")}");
-				}
-				else
-					return null;
-
-				// text the rest if there is better one
-				if (memberEnum.MoveNext() && !memberMatchBind.IsPerfect)
-				{
-					var memberMatchCurrent = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-
-					// test
-					memberMatch.Reset(memberEnum.Current, isMemberCall, memberMatchCurrent);
-					if (memberMatchCurrent.IsBetter(memberMatchBind))
-					{
-						memberMatchBind = memberMatchCurrent;
-						memberMatchCurrent = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-					}
-
-					while (memberEnum.MoveNext() && !memberMatchBind.IsPerfect)
-					{
-						// test
-						memberMatch.Reset(memberEnum.Current, isMemberCall, memberMatchCurrent);
-						if (memberMatchCurrent.IsBetter(memberMatchBind))
-						{
-							memberMatchBind = memberMatchCurrent;
-							memberMatchCurrent = new MemberMatchInfo<TMEMBERTYPE>(memberMatch.IsLastArgumentIsExpandable, arguments.Length);
-						}
-					}
-				}
-
-				Debug.WriteLine($"{(memberMatchBind.IsFailed ? "FAILED" : "USED")}: {memberMatchBind.CurrentMember}");
-
-				return memberMatchBind.CurrentMember;
+				var types = arguments.Take(arguments.Length - 1).Select(getType)
+					.Concat(values.Values.Select(v => v?.GetType() ?? typeof(object))).ToArray();
+				return FindMember(members, new CallInfo(types.Length), types, t => t, isMemberCall, receiverType);
 			}
+
+			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
+			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
+			MemberMatchInfo<TMEMBERTYPE> best = null;
+			foreach (var member in members)
+			{
+				var closed = member;
+				if (member is MethodInfo { ContainsGenericParameters: true } method)
+				{
+					closed = CloseMethod(method, callInfo, arguments, getType, isMemberCall && method.IsStatic ? receiverType : null) as TMEMBERTYPE;
+					if (closed == null)
+						continue;
+				}
+
+				// Rank the declared signature so a generic match still loses
+				// to an exact non-generic overload.
+				match.Reset(member, closed, isMemberCall, candidate);
+				if (best == null || candidate.IsBetter(best))
+				{
+					if (candidate.IsPerfect)
+						return closed;
+					(candidate, best) = (best ?? new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length), candidate);
+				}
+			}
+			return best?.CurrentMember;
 		} // func FindMember
 
-		private static MethodInfo MakeNonGenericMethod<TARG>(MethodInfo mi, TARG[] arguments, Func<TARG, Type> getType)
-			where TARG : class
+		private static MethodInfo CloseMethod<TARG>(MethodInfo method, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, Type receiverType)
 		{
-			var parameterInfo = mi.GetParameters();
-			var genericArguments = mi.GetGenericArguments();
-			var genericParameter = new Type[genericArguments.Length];
+			if (!method.IsGenericMethodDefinition)
+				return null;
+			var parameters = method.GetParameters();
+			var generic = method.GetGenericArguments();
+			var inferred = new Type[generic.Length];
 
-			for (var i = 0; i < genericArguments.Length; i++)
+			void Infer(Type parameter, Type actual)
 			{
-				Type t = null;
-				var currentArgument = genericArguments[i];
-
-				// look for the typ
-				for (int j = 0; j < parameterInfo.Length; j++)
-				{
-					t = CombineType(t, FindGenericParameterType(parameterInfo[j].ParameterType, currentArgument, getType(arguments[j])));
-				}
-
-				genericParameter[i] = t;
+				if (!parameter.ContainsGenericParameters)
+					return;
+				for (var i = 0; i < generic.Length; i++)
+					inferred[i] = CombineType(inferred[i], FindGenericParameterType(parameter, generic[i], actual));
 			}
 
-			if (genericParameter.Any(t => t == null))
-				throw new ArgumentException(String.Format("Can not create method for generic {0}:{1} [{2}].", mi.DeclaringType.GetType().FullName, mi.Name, mi.ToString()));
+			var position = 0;
+			if (receiverType != null)
+			{
+				if (parameters.Length == 0)
+					return null;
+				Infer(parameters[position++].ParameterType, receiverType);
+			}
+			var positional = arguments.Length - callInfo.ArgumentNames.Count;
+			var pack = parameters.Length > 0 && parameters[^1].IsParamArray();
+			var singleArray = positional == parameters.Length - position;
+			for (var i = 0; i < positional && position < parameters.Length; i++)
+			{
+				var type = parameters[position].ParameterType;
+				var actual = getType(arguments[i]);
+				if (pack && position == parameters.Length - 1)
+				{
+					if (singleArray && actual.IsArray && type.GetArrayRank() == actual.GetArrayRank())
+						actual = actual.GetElementType();
+					type = type.GetElementType();
+				}
+				else
+					position++;
+				Infer(type, actual);
+			}
+			for (var i = 0; i < callInfo.ArgumentNames.Count; i++)
+			{
+				var index = Array.FindIndex(parameters, position, p => p.Name == callInfo.ArgumentNames[i]);
+				if (index >= 0)
+					Infer(parameters[index].ParameterType, getType(arguments[positional + i]));
+			}
 
-			return mi.MakeGenericMethod(genericParameter);
-		} // func MakeNonGenericMethod
+			if (inferred.Any(t => t == null))
+				return null;
+			try
+			{
+				// Only the fully substituted signature can validate constraints
+				// involving other type parameters or the inferred type itself.
+				return method.MakeGenericMethod(inferred);
+			}
+			catch (ArgumentException)
+			{
+				return null;
+			}
+		}
 
 		private static Type FindGenericParameterType(Type parameterType, Type genericArgumentType, Type actualArgumentType)
 		{
 			if (parameterType == genericArgumentType)
 				return actualArgumentType;
+			else if (parameterType.IsArray && actualArgumentType.IsArray && parameterType.GetArrayRank() == actualArgumentType.GetArrayRank())
+				return FindGenericParameterType(parameterType.GetElementType(), genericArgumentType, actualArgumentType.GetElementType());
 			else if (parameterType.IsConstructedGenericType)
 			{
 				var parameterGenericTypeDefinition = parameterType.GetGenericTypeDefinition();
@@ -3262,7 +3239,7 @@ namespace Neo.IronLua
 			// find the member
 			var memberInfo = FindMember(
 				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase),
-				callInfo, arguments, getType, target != null
+				callInfo, arguments, getType, target != null, target == null ? null : getType(target)
 			);
 
 			if (memberInfo == null) // no member found
@@ -3339,27 +3316,24 @@ namespace Neo.IronLua
 			Func<Expression[], Expression> emitCall;
 			if (IsInitOnlySetter(methodInfo))
 				return Lua.ThrowExpression(InitOnlyError(methodInfo));
+			if (methodInfo.ContainsGenericParameters) // saved single method
+				methodInfo = FindMember(new[] { methodInfo }, callInfo, arguments, getType, target != null, target == null ? null : getType(target))
+					?? throw new LuaEmitException(LuaEmitException.MemberNotFound, methodInfo.DeclaringType.Name, methodInfo.Name);
 			if (target != null) // member call
 			{
 				if (methodInfo.IsStatic) // extension method
 				{
 					arguments = (new TARG[] { target }).Concat(arguments).ToArray();
-					if (methodInfo.ContainsGenericParameters)
-						methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
 					emitCall = convertedArguments => Expression.Call(null, methodInfo, convertedArguments);
 				}
 				else
 				{
-					if (methodInfo.ContainsGenericParameters)
-						methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
 					var targetExpression = GetReceiver(getExpr(target), getType(target), methodInfo);
 					emitCall = convertedArguments => Expression.Call(targetExpression, methodInfo, convertedArguments);
 				}
 			}
 			else
 			{
-				if (methodInfo.ContainsGenericParameters)
-					methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
 				emitCall = convertedArguments => Expression.Call(null, methodInfo, convertedArguments);
 			}
 

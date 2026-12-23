@@ -196,7 +196,7 @@ namespace Neo.IronLua
 						expr = ThrowExpression(e.Message, ReturnType);
 					}
 
-				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes));
+				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes, matchResults: true));
 			} // func FallbackGetIndex
 
 			public Lua Lua => lua;
@@ -246,7 +246,7 @@ namespace Neo.IronLua
 						expr = ThrowExpression(e.Message, ReturnType);
 					}
 
-				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes).Merge(GetSimpleRestriction(value)));
+				return new DynamicMetaObject(expr, GetMethodSignatureRestriction(target, indexes, matchResults: true).Merge(GetSimpleRestriction(value)));
 			} // func FallbackSetIndex
 
 			public Lua Lua => lua;
@@ -402,21 +402,21 @@ namespace Neo.IronLua
 						var luaType = LuaType.GetType(target.LimitType);
 						if (LuaEmit.TryInvokeMember(lua, luaType, target, CallInfo, args, Name, IgnoreCase, mo => mo.Expression, mo => mo.LimitType, false, out var expr))
 						{
-							return new DynamicMetaObject(EnsureType(expr, ReturnType), GetMethodSignatureRestriction(target, args));
+							return new DynamicMetaObject(EnsureType(expr, ReturnType), GetMethodSignatureRestriction(target, args, matchResults: true));
 						}
 						else
 						{
 							return errorSuggestion ??
 								new DynamicMetaObject
 									(ThrowExpression(String.Format(Properties.Resources.rsMemberNotResolved, luaType.FullName, Name), ReturnType),
-									GetMethodSignatureRestriction(target, args)
+									GetMethodSignatureRestriction(target, args, matchResults: true)
 								);
 						}
 					}
 					catch (LuaEmitException e)
 					{
 						return errorSuggestion ??
-							new DynamicMetaObject(ThrowExpression(e.Message, ReturnType), GetMethodSignatureRestriction(target, args));
+							new DynamicMetaObject(ThrowExpression(e.Message, ReturnType), GetMethodSignatureRestriction(target, args, matchResults: true));
 					}
 				}
 			} // func FallbackInvokeMember
@@ -827,7 +827,7 @@ namespace Neo.IronLua
 		internal static Lua GetRuntime(object v)
 			=> v is ILuaBinder a ? a.Lua : null;
 
-		internal static BindingRestrictions GetMethodSignatureRestriction(DynamicMetaObject target, DynamicMetaObject[] args)
+		internal static BindingRestrictions GetMethodSignatureRestriction(DynamicMetaObject target, DynamicMetaObject[] args, bool matchResults = false)
 		{
 			var restrictions = BindingRestrictions.Combine(args);
 			if (target != null)
@@ -840,8 +840,25 @@ namespace Neo.IronLua
 			for (var i = 0; i < args.Length; i++)
 				restrictions = restrictions.Merge(GetSimpleRestriction(args[i]));
 
+			if (matchResults && args.Length > 0 && args[^1].Value is ILuaValues values)
+			{
+				var types = values.Values.Select(v => v?.GetType()).ToArray();
+				restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+					Expression.Call(typeof(Lua), nameof(MatchesResultTypes), null, args[^1].Expression, Expression.Constant(types))));
+			}
 			return restrictions;
 		} // func GetMethodSignatureRestriction
+
+		private static bool MatchesResultTypes(object value, Type[] types)
+		{
+			if (value is not ILuaValues list || list.Count != types.Length)
+				return false;
+			var items = list.Values;
+			for (var i = 0; i < items.Length; i++)
+				if (items[i]?.GetType() != types[i])
+					return false;
+			return true;
+		}
 
 		internal static BindingRestrictions GetSimpleRestriction(DynamicMetaObject mo)
 		{

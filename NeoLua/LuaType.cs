@@ -357,7 +357,7 @@ namespace Neo.IronLua
 				}
 				else // type existing
 				{
-					restrictions = restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args));
+					restrictions = restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true));
 					try
 					{
 						// search for a member
@@ -467,7 +467,7 @@ namespace Neo.IronLua
 					);
 				}
 
-				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value).Merge(Lua.GetMethodSignatureRestriction(null, args));
+				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value).Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true));
 
 				// ctor not found for a class
 				if (constructorInfo == null && !isValueType)
@@ -1932,7 +1932,8 @@ namespace Neo.IronLua
 			}
 			return new DynamicMetaObject(
 				expr,
-				BindInvokeRestrictions(methodExpression, methodValue).Merge(Lua.GetMethodSignatureRestriction(null, args))
+				BindInvokeRestrictions(methodExpression, methodValue).Merge(Lua.GetMethodSignatureRestriction(null, args,
+					matchResults: mi.ContainsGenericParameters || methodValue is LuaOverloadedMethod))
 			);
 		} // func BindInvoke
 
@@ -2084,7 +2085,7 @@ namespace Neo.IronLua
 					binder.CallInfo,
 					args,
 					mo => mo.LimitType,
-					val.Instance != null
+					val.Instance != null, val.Instance?.GetType()
 				);
 
 				if (mi == null)
@@ -2092,7 +2093,7 @@ namespace Neo.IronLua
 					var fallback = binder.FallbackInvoke(this, args,
 						new DynamicMetaObject(
 							Lua.ThrowExpression(String.Format(Properties.Resources.rsMemberNotResolved, val.Type, val.Name)),
-							LuaMethod.BindInvokeRestrictions(Expression, val).Merge(Lua.GetMethodSignatureRestriction(null, args))
+							LuaMethod.BindInvokeRestrictions(Expression, val).Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true))
 						)
 					);
 
