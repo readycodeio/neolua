@@ -12,12 +12,17 @@ namespace Neo.IronLua
 		private static (Exception Error, object Value) handled;
 		[ThreadStatic]
 		private static bool isProtected;
+		[ThreadStatic]
+		private static bool blockYield;
+		private readonly bool previousBlockYield;
 		private readonly bool previousProtected;
 		private readonly Exception previous;
 		private readonly (Exception Error, object Value) previousHandled;
 
-		internal LuaErrorScope(Exception error)
+		internal LuaErrorScope(Exception error, bool allowYield = true)
 		{
+			previousBlockYield = blockYield;
+			blockYield |= !allowYield;
 			previousProtected = isProtected;
 			isProtected = true;
 			previous = current;
@@ -30,7 +35,9 @@ namespace Neo.IronLua
 
 		internal static Exception Current => current;
 
-		internal static LuaErrorScope EnterProtectedCall() => new(current);
+		internal static bool BlocksYield => blockYield || current != null;
+
+		internal static LuaErrorScope EnterProtectedCall(bool allowYield = true) => new(current, allowYield);
 
 		// During unwinding the handler has already returned, so clr.exception
 		// must be restored while its result remains available to each __close.
@@ -47,6 +54,7 @@ namespace Neo.IronLua
 
 		public void Dispose()
 		{
+			blockYield = previousBlockYield;
 			isProtected = previousProtected;
 			current = previous;
 			handled = previousHandled;

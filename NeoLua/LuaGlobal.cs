@@ -339,6 +339,8 @@ namespace Neo.IronLua
 
 		private string ReadLoadPiece(object reader)
 		{
+			// load catches reader errors locally. Its reader cannot suspend the compiler.
+			using var scope = LuaErrorScope.EnterProtectedCall(allowYield: false);
 			var value = InvokeDirect(reader, Array.Empty<object>())[0];
 			if (value == null)
 				return "";
