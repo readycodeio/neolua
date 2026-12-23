@@ -153,6 +153,8 @@ namespace LuaDLR.Test
 		public sealed class Host
 		{
 			public int[] Values { get; } = { 1, 2 };
+			public string ArrayIdentity(object value) => "object";
+			public string ArrayIdentity(int[] value) => ReferenceEquals(value, Values) ? "same" : "copy";
 			public string Pack(params int[] xs) => ReferenceEquals(xs, Values) ? "same" : string.Join(",", xs);
 			public string Pack(object value) => "object";
 			public string Pack(int value) => "int";
@@ -166,6 +168,18 @@ namespace LuaDLR.Test
 
 			public int Count(params object[] xs) => xs.Length;
 			public string Select(long x) => "instance";
+		}
+
+		[TestMethod]
+		public void OrdinaryArrayParameterPreservesIdentityFromExpandedLuaResult()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host();
+			TestResult(env.DoChunk("""
+				local function array() return host.Values end
+				return host:ArrayIdentity(host.Values), host:ArrayIdentity((array())), host:ArrayIdentity(array())
+				""", "array.lua"), "same", "same", "same");
 		}
 
 		[TestMethod]

@@ -2625,7 +2625,7 @@ namespace Neo.IronLua
 					}
 					argumentExpression = Expression.Convert(
 						Expression.Call(Lua.GetValuesMethodInfo, results, Expression.Constant(lastArgumentStretchCount),
-							Expression.Constant(arrayType), Expression.Constant(lastParameter.IsParamArray() && !IsLuaArgumentList(lastParameter))),
+							Expression.Constant(arrayType), Expression.Constant(!IsLuaArgumentList(lastParameter))),
 						lastParameter.ParameterType);
 				}
 				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues && getType(arguments[argumentsIndex]).IsArray
