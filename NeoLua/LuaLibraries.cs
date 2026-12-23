@@ -599,7 +599,10 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static LuaResult gsub(this string s, string pattern, object repl, int? n = null)
 		{
-			var regex = new Regex(TranslateRegularExpression(pattern).Item1);
+			if (translateRegEx)
+				return LuaPatternReplace.Replace(s, pattern, repl, n);
+
+			var regex = new Regex(pattern);
 
 			if (n <= 0)
 				n = Int32.MaxValue;
