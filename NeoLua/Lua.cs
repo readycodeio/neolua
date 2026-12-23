@@ -188,6 +188,11 @@ namespace Neo.IronLua
 		public LuaGlobal CreateEnvironment()
 			=> new LuaGlobal(this);
 
+		/// <summary>Creates an environment whose Lua code has the given assembly's CLR member access.</summary>
+		/// <param name="moduleAssembly">The host's module identity, or null for public access only.</param>
+		public LuaGlobal CreateEnvironment(Assembly moduleAssembly)
+			=> new LuaGlobal(this, moduleAssembly);
+
 		/// <summary>Create an empty environment</summary>
 		/// <typeparam name="T"></typeparam>
 		/// <returns></returns>

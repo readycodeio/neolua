@@ -45,7 +45,7 @@ namespace LuaDLR.Test
 			Assert.AreEqual(7, readOnly[0]);
 		}
 
-		private readonly ref struct View(object handle) : IBoxable
+		public readonly ref struct View(object handle) : IBoxable
 		{
 			public object Box() => handle;
 			public object BoxMutable() => throw new NotSupportedException("The view is read-only.");

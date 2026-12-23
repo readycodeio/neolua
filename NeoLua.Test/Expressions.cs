@@ -24,7 +24,7 @@ namespace LuaDLR.Test
 	{
 		#region -- class DynTest ----------------------------------------------------------
 
-		private class DynTest : DynamicObject
+		public class DynTest : DynamicObject
 		{
 			public override bool TryGetMember(GetMemberBinder binder, out object result)
 			{
