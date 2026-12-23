@@ -341,7 +341,9 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local a = 'a1';",
-				"do (b = 'aaaa')",
+				"local b = 'aaaa'",
+				"do",
+				"  local c <close> = setmetatable({}, { __close = function() b = b .. '!' end })",
 				"  error('test ' .. b);",
 				"end(",
 				"  function (e)",
@@ -352,7 +354,7 @@ namespace LuaDLR.Test
 				"  end",
 				")",
 				"  return a;"
-				), "a3aaaa"
+				), "a3aaaa!"
 			);
 		}
 
