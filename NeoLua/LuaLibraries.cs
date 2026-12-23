@@ -1168,7 +1168,6 @@ namespace Neo.IronLua
 
 		private LuaFile defaultOutput = null;
 		private LuaFile defaultInput = null;
-		private LuaFile tempFile = null;
 
 		/// <summary></summary>
 		/// <param name="filename"></param>
@@ -1266,11 +1265,7 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		/// <returns></returns>
 		public LuaFile tmpfile()
-		{
-			if (tempFile == null)
-				tempFile = tmpfilenew();
-			return tempFile;
-		} // func read
+			=> tmpfilenew();
 
 		/// <summary></summary>
 		/// <returns></returns>
@@ -1281,7 +1276,7 @@ namespace Neo.IronLua
 		/// <param name="obj"></param>
 		/// <returns></returns>
 		public string type(object obj)
-			=> obj is LuaFile f && !f.IsClosed ? "file" : "file closed";
+			=> obj is LuaFile ? LuaGlobal.LuaTypeTest(obj) : null;
 
 		/// <summary></summary>
 		/// <param name="program"></param>

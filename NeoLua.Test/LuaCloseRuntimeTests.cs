@@ -85,6 +85,35 @@ namespace LuaDLR.Test
 			Assert.IsTrue(file.IsClosed);
 		}
 
+		[TestMethod]
+		public void ClosingTemporaryFilesReleasesOnlyTheSelectedFile()
+		{
+			var io = new LuaFilePackage();
+			var first = io.tmpfile();
+			var second = io.tmpfile();
+			Assert.AreEqual("file", io.type(first));
+			LuaClose.Validate(first, "file");
+			LuaClose.Close(first, null);
+			Assert.AreEqual("closed file", io.type(first));
+			Assert.AreEqual("file", io.type(second));
+			second.close();
+			LuaClose.Close(second, null);
+			Assert.AreEqual("closed file", io.type(second));
+			var next = io.tmpfile();
+			Assert.AreEqual("file", io.type(next));
+			next.close();
+		}
+
+		[TestMethod]
+		public void FileTypeDistinguishesClosedFilesFromOtherValues()
+		{
+			var io = new LuaFilePackage();
+			var file = new File();
+			file.close();
+			Assert.AreEqual("closed file", io.type(file));
+			Assert.IsNull(io.type(false));
+		}
+
 		private sealed class Resource : IDisposable
 		{
 			public int Calls;
