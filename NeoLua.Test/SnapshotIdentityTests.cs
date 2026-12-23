@@ -287,6 +287,39 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void AnonymousFunctionRetainsLargeArity()
+		{
+			using var lua = new Lua();
+			var result = lua.CreateEnvironment().DoChunk("""
+				local f = function(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q) return q end
+				return f(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17)
+				""", "arity.lua");
+			Assert.AreEqual(17, result[0]);
+		}
+
+		[TestMethod]
+		public void TypedFunctionAndHostDelegateAtTheSameCallSiteRespectTheirBoundaries()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			env["hostId"] = new Func<Point, Point>(x => x);
+			var result = env.DoChunk("""
+				local function id(p : LuaDLR.Test.SnapshotIdentityTests.Point) : LuaDLR.Test.SnapshotIdentityTests.Point
+					return p
+				end
+				local function run(f, p) return f(p) end
+				local x = clone(h.Position)
+				local a = run(id, x)
+				local b = run(hostId, x)
+				local c = run(id, x)
+				local ok = pcall(function() b.X = 42 end)
+				return rawequal(a,x), rawequal(b,x), rawequal(c,x), ok
+				""", "mixed.lua");
+			CollectionAssert.AreEqual(new object[] { true, false, true, false }, result.Values);
+		}
+
+		[TestMethod]
 		public void NamedChunkArgumentRetainsHostBox()
 		{
 			using var lua = new Lua();

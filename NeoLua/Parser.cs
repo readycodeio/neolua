@@ -2459,9 +2459,11 @@ namespace Neo.IronLua
 			// Preserve the declared CLR delegate signature for host callbacks.
 			var signature = parameters.Select(p => scope.GetStructType(p) ?? p.Type).ToArray();
 			var resultType = scope.StructReturnType ?? scope.ReturnType;
-			var functionType = resultType == typeof(void)
-				? Expression.GetActionType(signature)
-				: Expression.GetFuncType(signature.Append(resultType).ToArray());
+			var functionType = signature.Length > 16
+				? Expression.GetDelegateType(signature.Append(resultType).ToArray())
+				: resultType == typeof(void)
+					? Expression.GetActionType(signature)
+					: Expression.GetFuncType(signature.Append(resultType).ToArray());
 			functionTypeCollected?.Invoke(functionType);
 
 			// Lese den Code-Block
