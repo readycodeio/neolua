@@ -333,7 +333,7 @@ namespace Neo.IronLua
 									parameters,
 									CallInfo,
 									args,
-									mo => mo.Expression, mo => mo.LimitType, false),
+									mo => mo.Expression, mo => mo.LimitType, false, EnsureType(target.Expression, target.LimitType)),
 								typeof(object), true
 							);
 						}

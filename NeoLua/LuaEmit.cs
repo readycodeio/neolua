@@ -321,10 +321,23 @@ namespace Neo.IronLua
 			var parameterType = parameterInfo.ParameterType.GetTypeInfo();
 			if (parameterType == argumentType)
 				return MemberMatchValue.Exact;
+			// A struct-to-object conversion must not tie with an exact by-value
+			// match or outrank T inferred from the struct.
+			else if (parameterType.AsType() == typeof(object) && LuaStruct.IsStruct(argumentType.AsType()))
+				return MemberMatchValue.StructBox;
 			else if (parameterType.IsGenericParameter) // special checks for generic parameter
 			{
 				#region -- check generic --
 				var typeConstraints = parameterType.GetGenericParameterConstraints();
+				if (LuaStruct.IsStruct(argumentType.AsType()))
+				{
+					// Value types satisfy new() even without a declared constructor.
+					// Reject incompatible constraints before the object fallback loses.
+					if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0 ||
+						typeConstraints.Any(t => !t.ContainsGenericParameters && !t.IsAssignableFrom(argumentType)))
+						return MemberMatchValue.None;
+					return MemberMatchValue.GenericMatch;
+				}
 
 				// check "class"
 				if ((parameterType.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0 && argumentType.IsValueType)
@@ -2319,7 +2332,7 @@ namespace Neo.IronLua
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
 					}
-					result = Expression.Assign(Expression.Property(GetReceiver(target, targetType, propertyInfo.SetMethod), propertyInfo), set(propertyInfo.PropertyType));
+					result = Expression.Assign(Expression.Property(GetReceiver(target, targetType, propertyInfo.SetMethod), propertyInfo), GuardArgument(set(propertyInfo.PropertyType), propertyInfo));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is FieldInfo fieldInfo)
@@ -2329,7 +2342,7 @@ namespace Neo.IronLua
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
 					}
-					result = Expression.Assign(Expression.Field(GetReceiver(target, targetType, fieldInfo), fieldInfo), set(fieldInfo.FieldType));
+					result = Expression.Assign(Expression.Field(GetReceiver(target, targetType, fieldInfo), fieldInfo), GuardArgument(set(fieldInfo.FieldType), fieldInfo));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is EventInfo eventInfo)
@@ -2378,7 +2391,8 @@ namespace Neo.IronLua
 
 			// Emit the index set
 			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse, forWrite: true);
-			return Expression.Assign(exprIndexAccess, ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type));
+			var value = ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type);
+			return Expression.Assign(exprIndexAccess, GuardArgument(value, (exprIndexAccess as IndexExpression)?.Indexer));
 		} // func SetIndex
 
 		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, bool forWrite = false)
@@ -2428,7 +2442,57 @@ namespace Neo.IronLua
 
 		#region -- BindParameter ------------------------------------------------------
 
-		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse)
+		// A compiled CLR expression and a Lua function can have the same delegate
+		// type and both use DynamicMethod. Remember only Lua-generated methods.
+		private static readonly ConditionalWeakTable<MethodInfo, object> luaFunctions = new();
+
+		internal static T RegisterLuaFunction<T>(T function) where T : Delegate
+		{
+			luaFunctions.GetOrCreateValue(function.Method);
+			return function;
+		}
+
+		private static bool IsLuaTransport(Delegate target)
+		{
+			if (target == null)
+				return false;
+
+			foreach (var entry in Delegate.EnumerateInvocationList(target))
+			{
+				var method = entry.Method;
+				if (method.DeclaringType?.Assembly != typeof(Lua).Assembly && !luaFunctions.TryGetValue(method, out _))
+					return false;
+			}
+			return true;
+		}
+
+		private static object CheckObject(object value, Delegate target)
+		{
+			if (LuaStruct.IsSnapshot(value) && !IsLuaTransport(target))
+				throw new LuaRuntimeException($"Cannot pass a readonly {value.GetType().Name} as a CLR object. Use clone(value) to supply a writable copy.", 1, true);
+			return value;
+		}
+
+		private static object[] CheckObjects(object[] values, Delegate target)
+		{
+			if (values != null)
+				foreach (var value in values)
+					CheckObject(value, target);
+			return values;
+		}
+
+		// Apply the object rule at the selected CLR boundary, never during
+		// ordinary Lua conversions. Inspect the completed array after expansion.
+		private static Expression GuardArgument(Expression value, MemberInfo member, Expression target = null, bool packed = false)
+		{
+			if (value == null || value.Type != (packed ? typeof(object[]) : typeof(object)) ||
+				(target == null && member?.DeclaringType?.Assembly == typeof(Lua).Assembly))
+				return value;
+			return Expression.Call(typeof(LuaEmit), packed ? nameof(CheckObjects) : nameof(CheckObject), null,
+				value, target ?? Expression.Constant(null, typeof(Delegate)));
+		}
+
+		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null)
 		{
 			var argumentExpressions = new Expression[parameterInfo.Length]; // argument-array for the call
 			var variablesToReturn = new List<ParameterExpression>(); // variables the are needed for the call
@@ -2493,6 +2557,7 @@ namespace Neo.IronLua
 				else // No arguments left, if we have a default value, set it or use the default of the type
 					argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
 
+				argumentExpression = GuardArgument(argumentExpression, parameter.Member, delegateTarget);
 				// Create a variable for the byref parameters
 				if (parameter.ParameterType.IsByRef)
 					TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
@@ -2525,6 +2590,7 @@ namespace Neo.IronLua
 						argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
 					}
 
+					argumentExpression = GuardArgument(argumentExpression, parameter.Member, delegateTarget);
 					// Create a variable for the byref parameters
 					if (parameter.ParameterType.IsByRef)
 						TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
@@ -2610,7 +2676,7 @@ namespace Neo.IronLua
 				else // nothing left, create empty array
 					argumentExpression = Expression.NewArrayInit(arrayType);
 
-				argumentExpressions[parameterIndex] = argumentExpression;
+				argumentExpressions[parameterIndex] = GuardArgument(argumentExpression, lastParameter.Member, delegateTarget, packed: true);
 				parameterIndex++;
 				#endregion
 			}
@@ -2731,12 +2797,13 @@ namespace Neo.IronLua
 			/// <summary>There is a string autoconvert (penalty 10).</summary>
 			StringAutoConvert,
 			/// <summary>Dynamic conversation possible (penalty 5).</summary>
-			DynamicAutoConvert
+			DynamicAutoConvert,
+			StructBox
 		} // enum MemberMatchValue
 
 		internal static int[] memberMatchPenalty = new int[] { -1,
 			0, 0, 1, 2,
-			2, 7, 10, 5
+			2, 7, 10, 5, 2
 		};
 
 		#endregion

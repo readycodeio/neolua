@@ -392,16 +392,19 @@ namespace Neo.IronLua
 			else if (typeof(Delegate).GetTypeInfo().IsAssignableFrom(instance.Type.GetTypeInfo()) &&  // test if the type is assignable from delegate
 				(mi = instance.Type.GetRuntimeMethods().Where(c => !c.IsStatic && c.IsPublic && c.Name == "Invoke").FirstOrDefault()) is not null) // Search the Invoke method for the arguments
 			{
+				// The guard and the call must see the same delegate, even for
+				// expressions such as a property with a side-effecting getter.
+				var target = Expression.Variable(instance.Type, "#delegate");
+				var call = SafeExpression(() => LuaEmit.BindParameter<Expression>(
+					scope.Runtime,
+					args => Expression.Invoke(target, args),
+					mi.GetParameters(),
+					arguments.CallInfo,
+					arguments.Expressions,
+					getExpressionFunction, getExpressionTypeFunction, true, target), tStart);
 				return EnsureInvokeResult(scope, tStart,
-					SafeExpression(() => LuaEmit.BindParameter<Expression>(
-						scope.Runtime,
-						args => Expression.Invoke(instance, args),
-						mi.GetParameters(),
-						arguments.CallInfo,
-						arguments.Expressions,
-						getExpressionFunction, getExpressionTypeFunction, true), tStart),
-					result, instance, null
-				);
+					Expression.Block(new[] { target }, Expression.Assign(target, instance), call),
+					result, instance, null);
 			}
 			else
 				throw ParseError(tStart, LuaEmitException.GetMessageText(LuaEmitException.InvokeNoDelegate, instance.Type.Name));

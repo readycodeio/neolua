@@ -2436,10 +2436,11 @@ namespace Neo.IronLua
 			ParseBlock(scope, code);
 
 			FetchToken(LuaToken.KwEnd, code);
-			return Expression.Lambda(
+			var lambda = Expression.Lambda(
 				scope.ExpressionBlock,
 				(parent.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods ? Lua.RegisterUniqueName(name) : name,
 				parameters);
+			return Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda);
 		} // proc ParseLamdaDefinition
 
 		private static void ParseLamdaDefinitionArgList(LambdaScope scope, List<ParameterExpression> parameters)
