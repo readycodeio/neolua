@@ -2388,6 +2388,10 @@ namespace Neo.IronLua
 				var properties =
 					(
 						from pi in instanceType.GetRuntimeProperties()
+						// Explicit interface implementations (such as IDictionary.Item)
+						// must not outrank a public indexer. Check the requested accessor
+						// after binding so a private setter cannot redirect a write.
+						where pi.GetMethod?.IsPublic == true || pi.SetMethod?.IsPublic == true
 						where (pi.GetMethod ?? pi.SetMethod).IsStatic == (instance == null) && pi.GetIndexParameters().Length > 0
 						select pi
 					).ToArray();
