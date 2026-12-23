@@ -70,6 +70,7 @@ namespace Neo.IronLua
 		public const int MemberNotUnique = -7;
 		public const int IndexNotFound = -8;
 		public const int ManagedReference = -9;
+		public const int AmbiguousCall = -10;
 
 		private readonly int errorCode;
 
@@ -101,6 +102,8 @@ namespace Neo.IronLua
 					return String.Format(Properties.Resources.rsMemberNotUnique, arg0, arg1);
 				case IndexNotFound:
 					return String.Format(Properties.Resources.rsIndexNotFound, arg0);
+				case AmbiguousCall:
+					return $"Call to '{arg0}.{arg1}' is ambiguous.";
 				case ManagedReference:
 					return $"Cannot read '{arg0}' through a managed reference.";
 				default:
@@ -2586,6 +2589,8 @@ namespace Neo.IronLua
 						argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType);
 						argumentsWorkedWith[argumentsIndex] = true;
 					}
+					else if (parameter.IsParamArray())
+						argumentExpression = Expression.NewArrayInit(parameterType.GetElementType());
 					else // set default
 					{
 						argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
@@ -2608,20 +2613,27 @@ namespace Neo.IronLua
 				var lastParameter = parameterInfo[parameterCount];
 				var arrayType = lastParameter.ParameterType.GetElementType();
 
-				if (lastArgumentStretchCount > 0) // finish LuaValues
+				if (lastArgumentIsValues && argumentsIndex >= argumentsCount)
 				{
+					// Collect the remaining results after any fixed arguments, using
+					// the same normal/expanded array distinction as direct calls.
+					Expression results = varLuaValues;
+					if (lastArgumentStretchCount == 0)
+					{
+						var argument = arguments[argumentsIndex++];
+						results = ConvertWithRuntime(null, getExpr(argument), getType(argument), typeof(ILuaValues));
+					}
 					argumentExpression = Expression.Convert(
-						Expression.Call(
-							Lua.GetValuesMethodInfo,
-							varLuaValues,
-							Expression.Constant(lastArgumentStretchCount), Expression.Constant(arrayType)),
-						lastParameter.ParameterType
-					);
+						Expression.Call(Lua.GetValuesMethodInfo, results, Expression.Constant(lastArgumentStretchCount),
+							Expression.Constant(arrayType), Expression.Constant(!IsLuaArgumentList(lastParameter))),
+						lastParameter.ParameterType);
 				}
 				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues && getType(arguments[argumentsIndex]).IsArray
-					&& !IsLuaArgumentList(lastParameter))
+					&& !IsLuaArgumentList(lastParameter)
+					&& (!lastParameter.IsParamArray() || lastParameter.ParameterType.IsAssignableFrom(getType(arguments[argumentsIndex]))
+						|| !ClrOverload.CanConvert(getType(arguments[argumentsIndex]), arrayType)))
 				{
-					if (getType(arguments[argumentsIndex]) == lastParameter.ParameterType) // same type
+					if (lastParameter.ParameterType.IsAssignableFrom(getType(arguments[argumentsIndex])))
 						argumentExpression = Expression.Convert(getExpr(arguments[argumentsIndex]), lastParameter.ParameterType);
 					else
 					{
@@ -2633,6 +2645,7 @@ namespace Neo.IronLua
 							lastParameter.ParameterType
 						);
 					}
+					argumentsIndex++;
 				}
 				else if (argumentsIndex < argumentsCount) // normal arguments left
 				{
@@ -2659,20 +2672,6 @@ namespace Neo.IronLua
 					}
 					else // create a array of the collected arguments
 						argumentExpression = Expression.NewArrayInit(arrayType, collectedArguments);
-				}
-				else if (lastArgumentIsValues) // there is a result to take care of
-				{
-					var tmpExpr = getExpr(arguments[arguments.Length - 1]);
-					var tmpType = getType(arguments[arguments.Length - 1]);
-					argumentExpression = Expression.Convert(
-						Expression.Call(
-							Lua.GetValuesMethodInfo,
-							ConvertWithRuntime(null, tmpExpr, tmpType, typeof(ILuaValues)),
-							Expression.Constant(0),
-							Expression.Constant(arrayType)),
-						lastParameter.ParameterType
-					);
-					argumentsIndex++; // move over to last, because it is used
 				}
 				else // nothing left, create empty array
 					argumentExpression = Expression.NewArrayInit(arrayType);
@@ -3123,18 +3122,23 @@ namespace Neo.IronLua
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
 		{
+			Type ArgumentType(TARG argument)
+				=> argument is null or DynamicMetaObject { HasValue: true, Value: null } ? null : getType(argument);
+
 			// BindParameter expands the final result list. Resolve against those
 			// same values, not the ILuaValues container. The DLR rule guards the
 			// list's length and element types in GetMethodSignatureRestriction.
 			if (callInfo.ArgumentNames.Count == 0 && arguments.Length > 0 &&
 				arguments[^1] is DynamicMetaObject { Value: ILuaValues values })
 			{
-				var types = arguments.Take(arguments.Length - 1).Select(getType)
-					.Concat(values.Values.Select(v => v?.GetType() ?? typeof(object))).ToArray();
-				return FindMember(members, new CallInfo(types.Length), types, t => t, isMemberCall, receiverType);
+				var types = arguments.Take(arguments.Length - 1).Select(ArgumentType)
+					.Concat(values.Values.Select(v => v?.GetType())).ToArray();
+				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType);
 			}
 
 			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
+			var typesForCall = match.IsLastArgumentIsExpandable ? null : arguments.Select(ArgumentType).ToArray();
+			var applicable = new List<ClrOverload>();
 			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
 			MemberMatchInfo<TMEMBERTYPE> best = null;
 			foreach (var member in members)
@@ -3147,17 +3151,26 @@ namespace Neo.IronLua
 						continue;
 				}
 
-				// Rank the declared signature so a generic match still loses
-				// to an exact non-generic overload.
+				var parameters = GetMemberParameter(closed, false);
+				// Lua entry points own their complete argument list, even when
+				// their library also exposes typed overloads to CLR callers.
+				if (parameters.Length == 1 && IsLuaArgumentList(parameters[0]))
+					return closed;
+				if (typesForCall != null && closed is MethodBase or PropertyInfo &&
+					ClrOverload.TryCreate(member, closed, parameters, callInfo, typesForCall, receiverType) is ClrOverload overload)
+					applicable.Add(overload);
+
+				// Keep the Lua ranking for conversions, missing/extra arguments and
+				// result lists only when no CLR signature is applicable.
+				if (applicable.Count > 0 || best?.IsPerfect == true)
+					continue;
 				match.Reset(member, closed, isMemberCall, candidate);
 				if (best == null || candidate.IsBetter(best))
 				{
-					if (candidate.IsPerfect)
-						return closed;
 					(candidate, best) = (best ?? new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length), candidate);
 				}
 			}
-			return best?.CurrentMember;
+			return applicable.Count == 0 ? best?.CurrentMember : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
 		} // func FindMember
 
 		private static MethodInfo CloseMethod<TARG>(MethodInfo method, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, Type receiverType)
