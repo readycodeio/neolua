@@ -147,7 +147,7 @@ namespace Neo.IronLua
 					case '>': LittleEndian = false; break;
 					case '=': LittleEndian = BitConverter.IsLittleEndian; break;
 					case '!': maxAlignment = Width(nativeAlignment); break;
-					default: throw Error($"invalid format option '{option}'");
+					default: throw Error($"invalid format option '{LuaString.OptionByte(format, cursor - 1)}'");
 				}
 				return (' ', 0);
 			}
@@ -204,12 +204,13 @@ namespace Neo.IronLua
 		{
 			// Validate the full layout before allocating, including variable-length
 			// fields and any malformed suffix following a large fixed-width field.
-			var length = PackFields(format, args, Span<char>.Empty);
-			return string.Create(length, (format, args), static (output, state) =>
-				PackFields(state.format, state.args, output));
+			var length = PackFields(format, args, Span<byte>.Empty);
+			Span<byte> output = length <= 256 ? stackalloc byte[length] : new byte[length];
+			PackFields(format, args, output);
+			return LuaString.Decode(output);
 		}
 
-		private static int PackFields(string format, ArraySegment<object> args, Span<char> output)
+		private static int PackFields(string format, ArraySegment<object> args, Span<byte> output)
 		{
 			const int maxStringLength = 0x3FFFFFDF; // CoreCLR string length limit
 			var reader = new Reader(nameof(pack), format);
@@ -222,7 +223,7 @@ namespace Neo.IronLua
 				if (!output.IsEmpty)
 					output.Slice(position, padding).Clear();
 				position += padding;
-				var field = output.IsEmpty ? Span<char>.Empty : output.Slice(position, size);
+				var field = output.IsEmpty ? Span<byte>.Empty : output.Slice(position, size);
 				position += size;
 				if (kind is 'x' or 'X')
 				{
@@ -253,33 +254,33 @@ namespace Neo.IronLua
 						WriteBits(field, bits, reader.LittleEndian, false);
 						break;
 					case 'c':
-						var fixedText = Text(nameof(pack), index, value);
+						var fixedText = LuaString.Bytes(Text(nameof(pack), index, value));
 						if (fixedText.Length > size)
 							throw ArgumentError(nameof(pack), index, "string longer than given size");
 						if (!output.IsEmpty)
 						{
-							fixedText.AsSpan().CopyTo(field);
+							fixedText.CopyTo(field);
 							field[fixedText.Length..].Clear();
 						}
 						break;
 					case 's': case 'z':
-						var text = Text(nameof(pack), index, value);
+						var text = LuaString.Bytes(Text(nameof(pack), index, value));
 						if (kind == 's')
 						{
 							if (size < sizeof(int) && text.Length >= 1 << (size * 8))
 								throw ArgumentError(nameof(pack), index, "string length does not fit in given size");
 							WriteBits(field, text.Length, reader.LittleEndian, false);
 						}
-						else if (text.Contains('\0'))
+						else if (text.Contains((byte)0))
 							throw ArgumentError(nameof(pack), index, "string contains zeros");
 						var extra = text.Length + (kind == 'z' ? 1 : 0);
 						if (extra > maxStringLength - position)
 							throw ArgumentError(nameof(pack), 1, "format result too large");
 						if (!output.IsEmpty)
 						{
-							text.AsSpan().CopyTo(output[position..]);
+							text.CopyTo(output[position..]);
 							if (kind == 'z')
-								output[position + text.Length] = '\0';
+								output[position + text.Length] = 0;
 						}
 						position += extra;
 						break;
@@ -288,22 +289,22 @@ namespace Neo.IronLua
 			return position;
 		}
 
-		private static void WriteBits(Span<char> field, long value, bool little, bool signed)
+		private static void WriteBits(Span<byte> field, long value, bool little, bool signed)
 		{
 			for (var i = 0; i < field.Length; i++)
 			{
-				field[little ? i : field.Length - 1 - i] = (char)(value & 255);
+				field[little ? i : field.Length - 1 - i] = (byte)value;
 				value = signed ? value >> 8 : (long)((ulong)value >> 8);
 			}
 		}
 
-		private static long ReadBits(ReadOnlySpan<char> field, bool little, bool signed)
+		private static long ReadBits(ReadOnlySpan<byte> field, bool little, bool signed)
 		{
 			var size = field.Length;
 			var count = Math.Min(size, sizeof(long));
 			long bits = 0;
 			for (var i = count - 1; i >= 0; i--)
-				bits = (bits << 8) | (byte)field[little ? i : size - 1 - i];
+				bits = (bits << 8) | field[little ? i : size - 1 - i];
 			if (signed && size < sizeof(long))
 			{
 				var shift = (sizeof(long) - size) * 8;
@@ -311,7 +312,7 @@ namespace Neo.IronLua
 			}
 			var extension = signed && bits < 0 ? 255 : 0;
 			for (var i = count; i < size; i++)
-				if ((byte)field[little ? i : size - 1 - i] != extension)
+				if (field[little ? i : size - 1 - i] != extension)
 					throw Error($"{size}-byte integer does not fit into Lua Integer");
 			return bits;
 		}
@@ -321,7 +322,7 @@ namespace Neo.IronLua
 			var reader = new Reader(nameof(unpack), format);
 			if (args.IsEmpty)
 				throw ArgumentError(nameof(unpack), 2, "string expected, got no value");
-			var data = Text(nameof(unpack), 2, args[0]);
+			var data = LuaString.Bytes(Text(nameof(unpack), 2, args[0]));
 			var start = args.Length < 2 || args[1] == null ? 1 : Integer(nameof(unpack), 3, args[1]);
 			if (start > data.Length + 1)
 				throw ArgumentError(nameof(unpack), 3, "initial position out of string");
@@ -335,7 +336,7 @@ namespace Neo.IronLua
 				if (values.Count >= maxResults - 1)
 					throw Error("stack overflow (too many results)");
 				position += padding;
-				var field = data.AsSpan(position, size);
+				var field = data.Slice(position, size);
 				position += size;
 				switch (kind)
 				{
@@ -349,21 +350,21 @@ namespace Neo.IronLua
 						values.Add(BitConverter.Int64BitsToDouble(ReadBits(field, reader.LittleEndian, false)));
 						break;
 					case 'c':
-						values.Add(field.ToString());
+						values.Add(LuaString.Decode(field));
 						break;
 					case 's':
 						var length = (ulong)ReadBits(field, reader.LittleEndian, false);
 						if (length > (ulong)(data.Length - position))
 							throw ArgumentError(nameof(unpack), 2, "data string too short");
-						values.Add(data.Substring(position, (int)length));
+						values.Add(LuaString.Decode(data.Slice(position, (int)length)));
 						position += (int)length;
 						break;
 					case 'z':
-						var end = data.IndexOf('\0', position);
-						if (end < 0)
+						var count = data[position..].IndexOf((byte)0);
+						if (count < 0)
 							throw ArgumentError(nameof(unpack), 2, "unfinished string for format 'z'");
-						values.Add(data.Substring(position, end - position));
-						position = end + 1;
+						values.Add(LuaString.Decode(data.Slice(position, count)));
+						position += count + 1;
 						break;
 				}
 			}

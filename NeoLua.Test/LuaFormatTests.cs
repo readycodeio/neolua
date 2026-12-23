@@ -36,7 +36,7 @@ namespace LuaDLR.Test
 		public void BytesAndStringsPreserveZerosAndApplyPadding()
 			=> TestCode("""
 				return string.format("\0%3c%-2c%s%-5.3s%.s", 256, -1, "a\0b", false, "skip")
-				""", "\0  \0\u00ff a\0bfal  ");
+				""", "\0  \0\udcff a\0bfal  ");
 
 		[TestMethod]
 		public void ModifiedStringRejectsZerosEvenAfterPrecision()

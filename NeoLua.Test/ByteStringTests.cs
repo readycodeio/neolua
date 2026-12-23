@@ -52,12 +52,12 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		public void CharExpandsByteResults()
-			=> TestCode("""return string.char("65",string.byte("\0\255",1,2))""", "A\0\u00ff");
+			=> TestCode("""return string.char("65",string.byte("\0\255",1,2))""", "A\0\udcff");
 
 		[TestMethod]
 		public void ClrCharKeepsItsTypedSignatureAndChecksTheRange()
 		{
-			Assert.AreEqual("\0\u00ff", LuaLibraryString.@char(new[] { 0, 255 }));
+			Assert.AreEqual("\0\udcff", LuaLibraryString.@char(new[] { 0, 255 }));
 			Assert.ThrowsExactly<LuaRuntimeException>(() => LuaLibraryString.@char(256));
 		}
 	}

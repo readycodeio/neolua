@@ -198,7 +198,7 @@ namespace LuaDLR.Test
 			LuaTokenTest(@"'a\x", T(LuaToken.InvalidString, "a"));
 			LuaTokenTest(@"'a\xar", T(LuaToken.InvalidString, "a"));
 			LuaTokenTest(@"'a\xa'", T(LuaToken.InvalidString, "a"));
-			LuaTokenTest(@"'a\xaar'", T(LuaToken.String, "a\xaar"));
+			LuaTokenTest(@"'a\xaar'", T(LuaToken.String, "a\udcaar"));
 
 			LuaTokenTest("3", T(LuaToken.Number, "3"));
 			LuaTokenTest("3.0", T(LuaToken.Number, "3.0"));

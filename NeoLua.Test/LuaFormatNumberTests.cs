@@ -77,7 +77,7 @@ namespace LuaDLR.Test
 		public void QuoteEscapesControlsAndDisambiguatesFollowingDigits()
 			=> TestCode("""
 				return string.format("%q", '"\237lo"\n\\\0\1\0023\5\0009\r\t\127\255')
-				""", "\"\\\"\u00edlo\\\"\\\n\\\\\\0\\1\\0023\\5\\0009\\13\\9\\127\u00ff\"");
+				""", "\"\\\"\udcedlo\\\"\\\n\\\\\\0\\1\\0023\\5\\0009\\13\\9\\127\udcff\"");
 
 		[TestMethod]
 		public void QuotedBinaryStringsRoundTrip()
