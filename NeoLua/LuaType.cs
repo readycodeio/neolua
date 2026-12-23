@@ -1916,7 +1916,7 @@ namespace Neo.IronLua
 			{
 				expr = Lua.EnsureType(
 					LuaEmit.InvokeMethod(runtime, mi,
-						methodValue.Instance == null ? null : new DynamicMetaObject(GetInstance(methodExpression, methodValue, methodValue.Type), BindingRestrictions.Empty),
+						GetReceiver(methodExpression, methodValue),
 						callInfo,
 						args,
 						mo => mo.Expression,
@@ -1936,8 +1936,19 @@ namespace Neo.IronLua
 			);
 		} // func BindInvoke
 
-		private static Expression GetInstance(Expression methodExpression, ILuaMethod methodValue, Type returnType)
-			=> LuaEmit.GetReceiver(Expression.Property(Lua.EnsureType(methodExpression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo), returnType);
+		private static Expression GetInstance(Expression methodExpression)
+			=> Expression.Property(Lua.EnsureType(methodExpression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo);
+
+		private static DynamicMetaObject GetReceiver(Expression methodExpression, ILuaMethod methodValue)
+		{
+			if (methodValue.Instance == null)
+				return null;
+			// Keep the original box visible to the same guard as a direct call.
+			var instance = GetInstance(methodExpression);
+			return methodValue.Type.IsValueType
+				? new DynamicMetaObject(instance, BindingRestrictions.Empty, methodValue.Instance)
+				: new DynamicMetaObject(Lua.EnsureType(instance, methodValue.Type), BindingRestrictions.Empty);
+		}
 
 		internal static DynamicMetaObject CreateDelegate(Expression methodExpression, ILuaMethod methodValue, Type typeDelegate, MethodInfo miTarget, Type typeReturn)
 		{
@@ -1961,7 +1972,8 @@ namespace Neo.IronLua
 						Expression.Constant(miTarget),
 						Lua.MethodInfoCreateDelegateMethodInfo,
 						Expression.Constant(typeDelegate),
-						GetInstance(methodExpression, methodValue, typeof(object)) ?? Expression.Default(typeof(object))
+						miTarget.IsStatic ? GetInstance(methodExpression) : Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null,
+							GetInstance(methodExpression), Expression.Constant(miTarget, typeof(MemberInfo)), Expression.Constant(false))
 					), typeReturn
 				),
 				BindInvokeRestrictions(methodExpression, methodValue)

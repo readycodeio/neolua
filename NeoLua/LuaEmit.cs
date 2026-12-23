@@ -2118,12 +2118,64 @@ namespace Neo.IronLua
 			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase);
 		}
 
-		// A conversion copies a boxed struct. Unbox lets the emitted member access
-		// take the address inside the original box when it needs a receiver.
-		internal static Expression GetReceiver(Expression target, Type targetType)
-			=> target.Type == typeof(object) && targetType.IsValueType
-				? Expression.Unbox(target, targetType)
-				: Lua.EnsureType(target, targetType);
+		private static bool IsReadOnly(Type type, MemberInfo member)
+		{
+			if (member is not MethodInfo method)
+				return false;
+			if (method.DeclaringType.IsInterface && type.IsValueType)
+			{
+				var map = type.GetInterfaceMap(method.DeclaringType);
+				var index = Array.IndexOf(map.InterfaceMethods, method.IsGenericMethod ? method.GetGenericMethodDefinition() : method);
+				if (index >= 0)
+					method = map.TargetMethods[index];
+			}
+			return method.IsDefined(typeof(IsReadOnlyAttribute), false)
+				|| method.DeclaringType.IsDefined(typeof(IsReadOnlyAttribute), false);
+		}
+
+		private static string ImmutableError(Type type, MemberInfo member)
+			=> $"Cannot use '{member.Name}' on an immutable {type.Name}. Use clone(value) to edit a copy.";
+
+		// Cached call sites see mutable and immutable boxes of the same type.
+		// Check the actual receiver each time, before taking its address.
+		internal static object CheckReceiver(object target, MemberInfo member, bool getter)
+		{
+			if (!LuaStruct.IsSnapshot(target) || IsReadOnly(target.GetType(), member))
+				return target;
+			if (getter)
+				return RuntimeHelpers.GetObjectValue(target);
+			throw new LuaRuntimeException(ImmutableError(target.GetType(), member), null);
+		}
+
+		private static Expression GetReceiver(Expression target, Type type, MemberInfo member = null, bool getter = false)
+		{
+			if (target == null)
+				return null;
+			if (member != null && (LuaStruct.IsStruct(type) || type.IsInterface || type == typeof(ValueType))
+				&& !IsReadOnly(type, member))
+			{
+				if (target.Type.IsValueType)
+				{
+					// A typed value is a snapshot. Evaluate the receiver exactly once,
+					// even on failure, and never give a getter its original address.
+					if (!getter)
+						return Expression.Block(target, Lua.ThrowExpression(ImmutableError(type, member), type));
+					var copy = Expression.Variable(type);
+					return Expression.Block(new[] { copy }, Expression.Assign(copy, target), copy);
+				}
+
+				target = Expression.Call(typeof(LuaEmit), nameof(CheckReceiver), null,
+					target, Expression.Constant(member, typeof(MemberInfo)), Expression.Constant(getter));
+			}
+
+			// A conversion would copy a writable box. Unbox keeps its address.
+			return target.Type == typeof(object) && type.IsValueType
+				? Expression.Unbox(target, type)
+				: Lua.EnsureType(target, type);
+		}
+
+		private static Expression CaptureReceiver(Expression target)
+			=> target == null ? Expression.Default(typeof(object)) : Lua.EnsureType(target, typeof(object));
 
 		// Setter methods can also be called directly or captured as delegates.
 		// Check the selected overload even when no property syntax was used.
@@ -2164,7 +2216,7 @@ namespace Neo.IronLua
 					if (memberEnum.MoveNext()) // more than one overload
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,
-							target ?? Expression.Default(typeof(object)),
+							CaptureReceiver(target),
 							Expression.Constant(luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase).ToArray()),
 							Expression.Constant(false),
 							Expression.Constant(methodInfo.DeclaringType != targetType ? targetType : null, typeof(Type))
@@ -2174,7 +2226,7 @@ namespace Neo.IronLua
 					else // only one method member -> return the member
 					{
 						result = Expression.New(Lua.MethodConstructorInfo,
-							target ?? Expression.Default(typeof(object)),
+							CaptureReceiver(target),
 							Expression.Constant(methodInfo, typeof(MethodInfo)),
 							Expression.Constant(false),
 							Expression.Constant(methodInfo.DeclaringType != targetType ? targetType : null, typeof(Type))
@@ -2186,12 +2238,9 @@ namespace Neo.IronLua
 				{
 					var memberInfo = memberEnum.Current;
 
-					if (target != null && target.Type != targetType) // limitType can be different to the act
-						target = GetReceiver(target, targetType);
-
 					if (memberInfo is FieldInfo)
 					{
-						result = Expression.MakeMemberAccess(target, memberInfo);
+						result = Expression.MakeMemberAccess(GetReceiver(target, targetType), memberInfo);
 						return LuaTryGetMemberReturn.ValidExpression;
 					}
 					else if (memberInfo is PropertyInfo propertyInfo)
@@ -2202,13 +2251,13 @@ namespace Neo.IronLua
 							return LuaTryGetMemberReturn.NotReadable;
 						}
 
-						result = Expression.MakeMemberAccess(target, memberInfo);
+						result = Expression.MakeMemberAccess(GetReceiver(target, targetType, propertyInfo.GetMethod, getter: true), memberInfo);
 						return LuaTryGetMemberReturn.ValidExpression;
 					}
 					else if (memberInfo is EventInfo eventInfo)
 					{
 						result = Expression.New(Lua.EventConstructorInfo,
-							target ?? Expression.Default(typeof(object)),
+							CaptureReceiver(target),
 							Expression.Constant(eventInfo)
 						);
 						return LuaTryGetMemberReturn.ValidExpression;
@@ -2266,7 +2315,7 @@ namespace Neo.IronLua
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
 					}
-					result = Expression.Assign(Expression.Property(target != null ? GetReceiver(target, targetType) : null, propertyInfo), set(propertyInfo.PropertyType));
+					result = Expression.Assign(Expression.Property(GetReceiver(target, targetType, propertyInfo.SetMethod), propertyInfo), set(propertyInfo.PropertyType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is FieldInfo fieldInfo)
@@ -2276,14 +2325,14 @@ namespace Neo.IronLua
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
 					}
-					result = Expression.Assign(Expression.Field(target != null ? GetReceiver(target, targetType) : null, fieldInfo), set(fieldInfo.FieldType));
+					result = Expression.Assign(Expression.Field(GetReceiver(target, targetType, fieldInfo), fieldInfo), set(fieldInfo.FieldType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is EventInfo eventInfo)
 				{
 					result = target == null
 						? Expression.Call(eventInfo.AddMethod, set(eventInfo.EventHandlerType))
-						: Expression.Call(target, eventInfo.AddMethod, set(eventInfo.EventHandlerType));
+						: Expression.Call(GetReceiver(target, targetType, eventInfo.AddMethod), eventInfo.AddMethod, set(eventInfo.EventHandlerType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else
@@ -2359,7 +2408,7 @@ namespace Neo.IronLua
 				else
 				{
 					return BindParameter(runtime,
-						  args => Expression.MakeIndex(GetReceiver(instance, instanceType), piIndex, args),
+						  args => Expression.MakeIndex(GetReceiver(instance, instanceType, forWrite ? piIndex.SetMethod : piIndex.GetMethod, getter: !forWrite), piIndex, args),
 						  piIndex.GetIndexParameters(),
 						  callInfo,
 						  arguments,
@@ -3157,7 +3206,7 @@ namespace Neo.IronLua
 					if (pi.GetMethod?.IsPublic != true)
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
 
-					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
+					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target), pi.GetMethod, getter: true);
 
 					var parameterInfo = pi.GetIndexParameters();
 					if (parameterInfo != null && parameterInfo.Length > 0)
@@ -3187,7 +3236,7 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is EventInfo ev)
 				{
-					var instance = target == null ? Expression.Default(typeof(object)) : Lua.EnsureType(getExpr(target), getType(target));
+					var instance = CaptureReceiver(target == null ? null : getExpr(target));
 					result = Expression.New(Lua.EventConstructorInfo,
 						instance,
 						Expression.Constant(ev)
@@ -3227,7 +3276,7 @@ namespace Neo.IronLua
 				{
 					if (methodInfo.ContainsGenericParameters)
 						methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
-					var targetExpression = GetReceiver(getExpr(target), getType(target));
+					var targetExpression = GetReceiver(getExpr(target), getType(target), methodInfo);
 					emitCall = convertedArguments => Expression.Call(targetExpression, methodInfo, convertedArguments);
 				}
 			}

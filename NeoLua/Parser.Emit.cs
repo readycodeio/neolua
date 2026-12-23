@@ -499,6 +499,8 @@ namespace Neo.IronLua
 			if ((mi.CallingConvention & CallingConventions.VarArgs) != 0)
 				throw new ArgumentException("Call of VarArgs not implemented.");
 
+			if (!mi.IsStatic)
+				LuaEmit.CheckReceiver(firstArgument, mi, false);
 			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi), firstArgument);
 		} // func CreateDelegateFromMethodInfo
 
