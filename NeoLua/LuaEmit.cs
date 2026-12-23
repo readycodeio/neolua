@@ -1820,8 +1820,7 @@ namespace Neo.IronLua
 					{
 						if (type1 == typeof(string) && type2 == typeof(string))
 						{
-							// Culture-sensitive ordering can ignore embedded zero bytes.
-							var compare = Expression.Call(typeof(string), nameof(String.CompareOrdinal), null,
+							var compare = Expression.Call(typeof(LuaString), nameof(LuaString.Compare), null,
 								Lua.EnsureType(expr1, typeof(string)), Lua.EnsureType(expr2, typeof(string)));
 							return Expression.MakeBinary(op, compare, Expression.Constant(0));
 						}

@@ -151,10 +151,15 @@ namespace Neo.IronLua
 			}
 			else
 			{
-				return SafeExpression(() => Expression.Call(Lua.StringConcatMethodInfo, Expression.NewArrayInit(typeof(string),
-					from e in args select LuaEmit.IsLuaNumber(e.Type)
+				Expression AsString(Expression e)
+					=> LuaEmit.IsLuaNumber(e.Type)
 						? Expression.Call(typeof(LuaTable), nameof(LuaTable.ConcatString), null, Expression.Convert(e, typeof(object)))
-						: ConvertExpression(runtime, tStart, e, typeof(string)))), tStart);
+						: ConvertExpression(runtime, tStart, e, typeof(string));
+
+				return SafeExpression(() => args.Length == 2
+					? Expression.Call(typeof(LuaString), nameof(LuaString.Concat), null, AsString(args[0]), AsString(args[1]))
+					: Expression.Call(typeof(LuaString), nameof(LuaString.Concat), null,
+						Expression.NewArrayInit(typeof(string), args.Select(AsString))), tStart);
 			}
 		} // func ConcatOperationExpression
 

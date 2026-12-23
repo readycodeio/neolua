@@ -3712,7 +3712,7 @@ namespace Neo.IronLua
 					?? throw new LuaRuntimeException($"invalid value ({LuaGlobal.LuaTypeTest(value)}) at index {i} in table for 'concat'", 1, true);
 				result.Append(part);
 				if (i == last)
-					return result.ToString();
+					return LuaString.Canonicalize(result.ToString());
 				result.Append(sep);
 			}
 		}
@@ -3893,7 +3893,9 @@ namespace Neo.IronLua
 			public int Compare(object x, object y)
 			{
 				if (compare == null)
-					return Comparer<object>.Default.Compare(x, y);
+					return x is string left && y is string right
+						? LuaString.Compare(left, right)
+						: Comparer<object>.Default.Compare(x, y);
 				else
 				{
 					// Call the comparer

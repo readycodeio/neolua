@@ -138,7 +138,6 @@ namespace Neo.IronLua
 		internal readonly static MethodInfo EnumParseMethodInfo;
 		// String
 		internal readonly static FieldInfo StringEmptyFieldInfo;
-		internal readonly static MethodInfo StringConcatMethodInfo;
 		internal readonly static PropertyInfo StringItemPropertyInfo;
 		// CultureInvariant
 		internal readonly static PropertyInfo CultureInvariantPropertyInfo;
@@ -289,7 +288,6 @@ namespace Neo.IronLua
 			// String
 			var tiString = typeof(string).GetTypeInfo();
 			StringEmptyFieldInfo = tiString.FindDeclaredField(nameof(String.Empty), ReflectionFlag.Public | ReflectionFlag.Static);
-			StringConcatMethodInfo = tiString.FindDeclaredMethod(nameof(String.Concat), ReflectionFlag.None, typeof(string[]));
 			StringItemPropertyInfo = tiString.FindDeclaredProperty("Chars", ReflectionFlag.Public | ReflectionFlag.Instance, typeof(int));
 
 			// CulureInfo
@@ -1258,7 +1256,7 @@ namespace Neo.IronLua
 				case LuaTable ta:
 					return ta.InternLen();
 				case string s:
-					return s.Length;
+					return LuaString.Length(s);
 				case System.IO.Stream str:
 					return unchecked((int)str.Length);
 				case System.Collections.ICollection c:
@@ -1392,8 +1390,8 @@ namespace Neo.IronLua
 			static string ConcatString(string[] strings, int count)
 			{
 				return count == strings.Length
-					? String.Concat(strings)
-					: String.Concat(strings.Take(count));
+					? LuaString.Concat(strings)
+					: LuaString.Concat(strings[..count]);
 			} // func ConcatString
 
 			static object ConcatPart(object[] args, int offset)
@@ -1430,7 +1428,7 @@ namespace Neo.IronLua
 				else if (HasConcatMetaMethod(args[1], out var tableRhs))
 					return tableRhs.InternConcat(args[0], tableRhs);
 				else
-					return String.Concat(ConcatText(args[0]), ConcatText(args[1]));
+					return LuaString.Concat(ConcatText(args[0]), ConcatText(args[1]));
 			}
 			else // all other versions
 				return ConcatPart(args, 0);

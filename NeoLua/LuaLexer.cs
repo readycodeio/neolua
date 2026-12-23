@@ -614,7 +614,9 @@ namespace Neo.IronLua
 		public Token CreateToken(LuaToken kind)
 		{
 			var endPosition = CurrentPosition;
-			var tok = LuaLexer.CreateToken(kind, CurValue, startPosition, endPosition);
+			// Adjacent numeric escapes may form a single UTF-8 character.
+			var value = kind == LuaToken.String ? LuaString.Canonicalize(CurValue) : CurValue;
+			var tok = LuaLexer.CreateToken(kind, value, startPosition, endPosition);
 			startPosition = endPosition;
 			currentStringBuilder.Clear();
 			return tok;
@@ -814,7 +816,7 @@ namespace Neo.IronLua
 		public static Token NextToken(LuaCharLexer chars)
 		{
 			var stringMode = '\0';
-			var byteChar = (byte)0;
+			var byteChar = 0;
 			var state = 0;
 
 			void NextChar(int newState)
@@ -1070,77 +1072,44 @@ namespace Neo.IronLua
 
 						else if (c >= '0' && c <= '9')
 						{
-							byteChar = unchecked((byte)(c - '0'));
+							byteChar = c - '0';
 							NextChar(42);
 						}
 						else
 							return NextCharAndCreateToken(LuaToken.InvalidString);
 						break;
 					case 42:
-						if (c >= '0' && c <= '9')
-						{
-							byteChar = unchecked((byte)(byteChar * 10 + (c - '0')));
-							NextChar(43);
-						}
-						else
-						{
-							chars.AppendValue((char)byteChar);
-							goto case 40;
-						}
-						break;
 					case 43:
-						if (c >= '0' && c <= '9')
+						if (!Char.IsAsciiDigit(c))
 						{
-							byteChar = unchecked((byte)(byteChar * 10 + (c - '0')));
-							chars.AppendValue((char)byteChar);
-							NextChar(40);
+							chars.AppendValue((char)byteChar); // At most two decimal digits.
+							goto case 40;
 						}
+						byteChar = byteChar * 10 + (c - '0');
+						if (state == 42)
+							NextChar(43);
+						else if (byteChar > Byte.MaxValue)
+							return NextCharAndCreateToken(LuaToken.InvalidString);
 						else
 						{
-							chars.AppendValue((char)byteChar);
-							goto case 40;
+							chars.AppendValue(LuaString.EscapeByte((byte)byteChar));
+							NextChar(40);
 						}
 						break;
 					case 45:
-						if (c >= '0' && c <= '9')
-						{
-							byteChar = unchecked((byte)(c - '0'));
-							NextChar(46);
-						}
-						else if (c >= 'a' && c <= 'f')
-						{
-							byteChar = unchecked((byte)(c - 'a' + 10));
-							NextChar(46);
-						}
-						else if (c >= 'A' && c <= 'F')
-						{
-							byteChar = unchecked((byte)(c - 'A' + 10));
-							NextChar(46);
-						}
-						else
-							return NextCharAndCreateToken(LuaToken.InvalidString);
-						break;
 					case 46:
-						if (c >= '0' && c <= '9')
+						if (!Char.IsAsciiHexDigit(c))
+							return NextCharAndCreateToken(LuaToken.InvalidString);
+						if (state == 45)
 						{
-							byteChar = unchecked((byte)((byteChar << 4) + (c - '0')));
-							chars.AppendValue((char)byteChar);
-							NextChar(40);
-						}
-						else if (c >= 'a' && c <= 'f')
-						{
-							byteChar = unchecked((byte)((byteChar << 4) + (c - 'a' + 10)));
-							chars.AppendValue((char)byteChar);
-							NextChar(40);
-						}
-						else if (c >= 'A' && c <= 'F')
-						{
-							byteChar = unchecked((byte)((byteChar << 4) + (c - 'A' + 10)));
-							chars.AppendValue((char)byteChar);
-							NextChar(40);
+							byteChar = Uri.FromHex(c) << 4;
+							NextChar(46);
 						}
 						else
-							return NextCharAndCreateToken(LuaToken.InvalidString);
+						{
+							chars.AppendValue(LuaString.EscapeByte((byte)(byteChar + Uri.FromHex(c))));
+							NextChar(40);
+						}
 						break;
 					case 48:
 						if (Char.IsWhiteSpace(c))
