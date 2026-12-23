@@ -384,7 +384,17 @@ namespace Neo.IronLua
 			var allowed = LoadMode(mode, "loadfile", 2);
 			try
 			{
-				using var reader = new StreamReader(filename);
+				StreamReader file;
+				try
+				{
+					file = new StreamReader(filename);
+				}
+				catch (ArgumentException e)
+				{
+					return new LuaResult(null, e.Message);
+				}
+
+				using var reader = file;
 				// StreamReader skips the BOM. Lua also ignores a leading # line.
 				var header = reader.Peek() == '#';
 				if (header)

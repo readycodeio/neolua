@@ -108,6 +108,15 @@ namespace LuaDLR.Test
 				return f, type(err), string.find(err, 'mode is', 1, true) == nil
 				"), null, "string", true);
 
+		[TestMethod]
+		[DataRow("''")]
+		[DataRow(@"path .. '\0tail'")]
+		public void InvalidPathReturnsAnOpenErrorBeforeModeCheck(string filename)
+			=> TestResult(LoadFile("return 3", $@"
+				local ok, f, err = pcall(loadfile, {filename}, 'b')
+				return ok, f, type(err), err and string.find(err, 'mode is', 1, true) == nil
+				"), true, null, "string", true);
+
 		private static LuaResult LoadFile(string source, string code)
 		{
 			using var lua = new Lua();
