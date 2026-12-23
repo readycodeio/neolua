@@ -1112,7 +1112,7 @@ namespace Neo.IronLua
 						}
 						break;
 					case 48:
-						if (Char.IsWhiteSpace(c))
+						if (c == ' ' || (c >= '\t' && c <= '\r'))
 							NextChar(48);
 						else
 							goto case 40;
@@ -1358,17 +1358,9 @@ namespace Neo.IronLua
 			}
 			chars.Next();
 
-			// Skip WhiteSpace until the first new line
-			while (!chars.IsEof && Char.IsWhiteSpace(chars.Cur))
-			{
-				if (chars.Cur == '\n')
-				{
-					chars.Next();
-					break;
-				}
-				else
-					chars.Next();
-			}
+			// A long literal discards only an immediate initial newline.
+			if (chars.Cur == '\n')
+				chars.Next();
 
 			// Suche das Ende
 			ReadChars:

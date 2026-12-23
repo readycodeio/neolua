@@ -56,6 +56,8 @@ namespace Neo.IronLua
 					}
 					if (i == format.Length || format[i] == '\0')
 						throw new LuaRuntimeException($"invalid conversion '{format[start..i]}' to 'format'", 1, true);
+					if (!char.IsAscii(format[i]))
+						throw new LuaRuntimeException($"invalid conversion '{format[start..i]}{LuaString.OptionByte(format, i)}' to 'format'", 1, true);
 					result.Append(ConvertItem(format[start..(i + 1)], args[next++], argument));
 				}
 			}

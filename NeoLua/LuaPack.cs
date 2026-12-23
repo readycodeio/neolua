@@ -147,7 +147,7 @@ namespace Neo.IronLua
 					case '>': LittleEndian = false; break;
 					case '=': LittleEndian = BitConverter.IsLittleEndian; break;
 					case '!': maxAlignment = Width(nativeAlignment); break;
-					default: throw Error($"invalid format option '{option}'");
+					default: throw Error($"invalid format option '{LuaString.OptionByte(format, cursor - 1)}'");
 				}
 				return (' ', 0);
 			}

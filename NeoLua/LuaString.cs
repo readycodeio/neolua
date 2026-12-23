@@ -14,6 +14,11 @@ namespace Neo.IronLua
 		internal static char EscapeByte(byte value)
 			=> value < 128 ? (char)value : (char)(0xdc00 + value);
 
+		// Invalid format options are reported as a single byte. Taking a
+		// UTF-16 code unit could leave a lone high surrogate in the message.
+		internal static char OptionByte(string format, int index)
+			=> char.IsAscii(format[index]) ? format[index] : EscapeByte(Bytes(format[index..])[0]);
+
 		internal static string Decode(ReadOnlySpan<byte> bytes)
 		{
 			if (bytes.IsEmpty)
