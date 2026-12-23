@@ -23,6 +23,62 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void StartsOutsideTheClrIntegerRangeDoNotWrap()
+		{
+			TestCode("return string.find('abc', 'a', 0x100000000)", NullResult);
+			TestCode("local match = string.match return match('abc', '.', math.maxinteger)", NullResult);
+			TestCode("local it = ('abc'):gmatch('.', 0x100000001) return it()");
+			TestCode("return ('abc'):match('.', math.mininteger), string.find('abc', 'b', '-4294967298')", "a", 2, 2);
+		}
+
+		[TestMethod]
+		public void CapturedFunctionsAcceptExpandedArgumentsAndLuaConversions()
+		{
+			TestCode("""
+				local find, match, gmatch = string.find, string.match, string.gmatch
+				local function args() return 123, 2, '0x2' end
+				local it = gmatch(args())
+				return it(), match(args()), find(args())
+				""", "2", "2", 2, 2);
+			TestCode("local it = string.gmatch('ab', '.', nil) return it(), ('ab'):match('.', nil), ('a['):find('[', nil, 0)", "a", "a", 2, 2);
+		}
+
+		[TestMethod]
+		[DataRow("find", "false, 'a'", 1, "string expected, got boolean")]
+		[DataRow("match", "'abc', nil", 2, "string expected, got nil")]
+		[DataRow("gmatch", "'abc'", 2, "string expected, got no value")]
+		[DataRow("find", "'abc', '.', 1.5", 3, "number has no integer representation")]
+		[DataRow("match", "'abc', '.', false", 3, "number expected, got boolean")]
+		[DataRow("gmatch", "'abc', '.', '0o2'", 3, "number expected, got string")]
+		[DataRow("match", "'abc', '.', math.huge", 3, "number has no integer representation")]
+		public void PatternArgumentErrors(string name, string args, int index, string reason)
+			=> TestCode($"local f = string.{name} return pcall(f, {args})", false, $"bad argument #{index} to 'string.{name}' ({reason})");
+
+		[TestMethod]
+		[DataRow("find", "'.', 1.5", 2, "number has no integer representation")]
+		[DataRow("match", "'.', false", 2, "number expected, got boolean")]
+		[DataRow("gmatch", "nil", 1, "string expected, got nil")]
+		public void PatternMethodErrorsExcludeTheReceiver(string name, string args, int index, string reason)
+			=> TestCode($"return pcall(function() return ('abc'):{name}({args}) end)", false, $"bad argument #{index} to '{name}' ({reason})");
+
+		[TestMethod]
+		public void GmatchKeepsItsTwoArgumentClrSignature()
+		{
+			Func<string, string, LuaResult> gmatch = LuaLibraryString.gmatch;
+			var next = (Func<object, object, LuaResult>)gmatch("abc", ".")[0];
+			TestResult(next(null, null), "a");
+		}
+
+		[TestMethod]
+		public void StringMemberLookupCanCaptureAnUnboundFunction()
+			=> TestCode("""
+				local f = ('abc').match
+				local s = 'abc'
+				local g = s.find
+				return f('xyz', '.', 2), g('123', '2')
+				""", "y", 2, 2);
+
+		[TestMethod]
 		public void ClassesUseCLocaleAndOrdinalRanges()
 		{
 			TestResult("_éΩ9".match("^(%W+)(%w+)$"), "_éΩ", "9");

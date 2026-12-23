@@ -65,179 +65,6 @@ namespace Neo.IronLua
 				len = s.Length - offset;
 		} // proc NormalizeStringArguments
 
-		internal static Tuple<string, bool[]> TranslateRegularExpression(string regEx)
-		{
-			if (!translateRegEx)
-				return new Tuple<string, bool[]>(regEx, null);
-
-			var sb = new StringBuilder();
-			var escapeCode = false;
-			var inCharList = false;
-			var captures = new List<bool>
-			{
-				false // full result
-			};
-
-			for (var i = 0; i < regEx.Length; i++)
-			{
-				var c = regEx[i];
-				if (escapeCode)
-				{
-					if (c == '%' || c == '_')
-					{
-						sb.Append(c);
-						escapeCode = false;
-					}
-					else
-					{
-						#region -- char groups --
-						switch (c)
-						{
-							case 'a': // all letters
-								sb.Append("\\p{L}");
-								break;
-							case 'A': // all Non letters
-								sb.Append("\\P{L}");
-								break;
-
-							case 's': // all space characters
-								sb.Append("\\s");
-								break;
-							case 'S': // all NON space characters
-								sb.Append("\\S");
-								break;
-
-							case 'd': // all digits
-								sb.Append("\\d");
-								break;
-							case 'D': // all NON digits
-								sb.Append("\\D");
-								break;
-
-							case 'w': // all alphanumeric characters
-								sb.Append("\\w");
-								break;
-							case 'W': // all NON alphanumeric characters
-								sb.Append("\\W");
-								break;
-
-							case 'c': // all control characters
-								sb.Append("\\p{C}");
-								break;
-							case 'C': // all NON control characters
-								sb.Append("[\\P{C}]");
-								break;
-
-							case 'g': // all printable characters except space
-								sb.Append("[^\\p{C}\\s]");
-								break;
-							case 'G': // all NON printable characters including space
-								sb.Append("[\\p{C}\\s]");
-								break;
-
-							case 'p': // all punctuation characters
-								sb.Append("\\p{P}");
-								break;
-							case 'P': // all NON punctuation characters
-								sb.Append("\\P{P}");
-								break;
-
-							case 'l': // all lowercase letters
-								sb.Append("\\p{Ll}");
-								break;
-							case 'L': // all NON lowercase letters
-								sb.Append("\\P{Ll}");
-								break;
-
-							case 'u': // all uppercase letters
-								sb.Append("\\p{Lu}");
-								break;
-							case 'U': // all NON uppercase letters
-								sb.Append("\\P{Lu}");
-								break;
-
-							case 'x': // all hexadecimal digits
-								sb.Append("[0-9A-Fa-f]");
-								break;
-							case 'X': // all NON hexadecimal digits
-								sb.Append("[^0-9A-Fa-f]");
-								break;
-
-							case 'b': // github #12
-								if (i < regEx.Length - 2)
-								{
-									var c1 = regEx[i + 1];
-									var c2 = regEx[i + 2];
-									//Example for %b()
-									//(\((?>(?<n>\()|(?<-n>\))|(?:[^\(\)]*))*\)(?(n)(?!)))
-									//Example for %bab
-									//(a(?>(?<n>a)|(?<-n>b)|(?:[^ab]*))*b(?(n)(?!)))
-									sb.Append("(");
-									sb.Append(Regex.Escape(c1.ToString()));
-									sb.Append("(?>(?<n>");
-									sb.Append(Regex.Escape(c1.ToString()));
-									sb.Append(")|(?<-n>");
-									sb.Append(Regex.Escape(c2.ToString()));
-									sb.Append(")|(?:[^");
-									sb.Append(Regex.Escape(c1.ToString()));
-									sb.Append(Regex.Escape(c2.ToString()));
-									sb.Append("]*))*");
-									sb.Append(Regex.Escape(c2.ToString()));
-									sb.Append("(?(n)(?!)))");
-									i += 2;
-								}
-								else
-									throw new ArgumentOutOfRangeException();
-								break;
-
-							default:
-								sb.Append('\\');
-								sb.Append(c);
-								break;
-						}
-						#endregion
-						escapeCode = false;
-					}
-				}
-				else if (c == '%')
-				{
-					escapeCode = true;
-				}
-				else if (c == '\\')
-				{
-					sb.Append("\\\\");
-				}
-				else if (inCharList)
-				{
-					if (c == ']')
-						inCharList = false;
-					sb.Append(c);
-				}
-				else if (c == '-')
-				{
-					sb.Append("*?");
-				}
-				else if (c == '[')
-				{
-					sb.Append('[');
-					inCharList = true;
-				}
-				else if (c == '^' && !inCharList)
-				{
-					sb.Append("\\G");
-				}
-				else if (c == '(')
-				{
-					sb.Append('(');
-					captures.Add(i + 1 < regEx.Length && regEx[i + 1] == ')');
-				}
-				else
-					sb.Append(c);
-			}
-
-			return new Tuple<string, bool[]>(sb.ToString(), captures.ToArray());
-		} // func TranslateRegularExpression
-
 		/// <summary>Implamentation of http://www.lua.org/manual/5.3/manual.html#pdf-string.byte </summary>
 		/// <param name="s"></param>
 		/// <param name="i"></param>
@@ -402,12 +229,16 @@ namespace Neo.IronLua
 				return LuaResult.Empty;
 		} // func matchEnum
 
+		/// <summary>Iterate matches from the first position.</summary>
+		public static LuaResult gmatch(this string s, string pattern)
+			=> gmatch(s, pattern, 1);
+
 		/// <summary>Implementation of http://www.lua.org/manual/5.4/manual.html#pdf-string.gmatch </summary>
 		/// <param name="s"></param>
 		/// <param name="pattern"></param>
 		/// <param name="init"></param>
 		/// <returns></returns>
-		public static LuaResult gmatch(this string s, string pattern, int init = 1)
+		public static LuaResult gmatch(this string s, string pattern, int init)
 		{
 			if (!translateRegEx)
 			{

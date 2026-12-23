@@ -9,58 +9,7 @@ namespace Neo.IronLua
 	internal static class LuaPatternReplace
 	{
 		private static LuaRuntimeException ArgumentError(int index, string reason, bool method = false)
-			=> new LuaRuntimeException(method
-				? $"bad argument #{index - 1} to 'gsub' ({reason})"
-				: $"bad argument #{index} to 'string.gsub' ({reason})", 1, true);
-
-		private static string StringArgument(object[] args, int index, bool method)
-		{
-			if (index > args.Length)
-				throw ArgumentError(index, "string expected, got no value", method);
-			var value = args[index - 1];
-			return LuaTable.ConcatString(value)
-				?? throw ArgumentError(index, $"string expected, got {LuaGlobal.LuaTypeTest(value)}", method);
-		}
-
-		private static int Limit(object value, bool method)
-		{
-			var number = value;
-			if (value is string text)
-			{
-				// Lua's number grammar excludes the runtime's binary and octal extensions.
-				var digits = text.AsSpan().TrimStart();
-				if (!digits.IsEmpty && digits[0] is '-' or '+')
-					digits = digits[1..];
-				number = digits.StartsWith("0b", StringComparison.OrdinalIgnoreCase) ||
-					digits.StartsWith("0o", StringComparison.OrdinalIgnoreCase)
-					? null : Lua.RtParseLuaNumber(text, true);
-			}
-			if (number == null || !LuaEmit.IsLuaNumber(number.GetType()))
-				throw ArgumentError(4, $"number expected, got {LuaGlobal.LuaTypeTest(value)}", method);
-			if (number is ulong u && u > long.MaxValue || LuaLibraryMath.tointeger(number) is not object integer)
-				throw ArgumentError(4, "number has no integer representation", method);
-
-			// A CLR string has fewer than int.MaxValue + 1 possible match positions.
-			return (int)Math.Clamp(Convert.ToInt64(integer), 0, int.MaxValue);
-		}
-
-		internal static LuaResult FromLua([LuaArgumentList] params object[] args)
-			=> FromArgs(args, false);
-
-		internal static LuaResult FromMethod([LuaArgumentList] params object[] args)
-			=> FromArgs(args, true);
-
-		private static LuaResult FromArgs(object[] args, bool method)
-		{
-			var subject = StringArgument(args, 1, method);
-			var pattern = StringArgument(args, 2, method);
-			if (args.Length < 3)
-				throw ArgumentError(3, "string/function/table expected, got no value", method);
-			int? limit = args.Length > 3 && args[3] != null ? Limit(args[3], method) : null;
-			return LuaLibraryString.__TranslateRegEx
-				? Replace(subject, pattern, args[2], limit, method)
-				: LuaLibraryString.gsub(subject, pattern, args[2], limit);
-		}
+			=> LuaPatternFunctions.ArgumentError(nameof(LuaLibraryString.gsub), method, index, reason);
 
 		internal static LuaResult Replace(string subject, string pattern, object replacement, int? limit, bool method = false)
 		{
