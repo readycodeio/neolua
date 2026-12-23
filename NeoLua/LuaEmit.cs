@@ -2108,6 +2108,13 @@ namespace Neo.IronLua
 			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase);
 		}
 
+		// A conversion copies a boxed struct. Unbox lets the emitted member access
+		// take the address inside the original box when it needs a receiver.
+		internal static Expression GetReceiver(Expression target, Type targetType)
+			=> target.Type == typeof(object) && targetType.IsValueType
+				? Expression.Unbox(target, targetType)
+				: Lua.EnsureType(target, targetType);
+
 		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
@@ -2158,7 +2165,7 @@ namespace Neo.IronLua
 					var memberInfo = memberEnum.Current;
 
 					if (target != null && target.Type != targetType) // limitType can be different to the act
-						target = Expression.Convert(target, targetType);
+						target = GetReceiver(target, targetType);
 
 					if (memberInfo is FieldInfo)
 					{
@@ -2237,12 +2244,12 @@ namespace Neo.IronLua
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
 					}
-					result = Expression.Assign(Expression.Property(target != null ? Lua.EnsureType(target, targetType) : null, propertyInfo), set(propertyInfo.PropertyType));
+					result = Expression.Assign(Expression.Property(target != null ? GetReceiver(target, targetType) : null, propertyInfo), set(propertyInfo.PropertyType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is FieldInfo fieldInfo)
 				{
-					result = Expression.Assign(Expression.Field(target != null ? Lua.EnsureType(target, targetType) : null, fieldInfo), set(fieldInfo.FieldType));
+					result = Expression.Assign(Expression.Field(target != null ? GetReceiver(target, targetType) : null, fieldInfo), set(fieldInfo.FieldType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
 				else if (memberInfo is EventInfo eventInfo)
@@ -2323,7 +2330,7 @@ namespace Neo.IronLua
 				else
 				{
 					return BindParameter(runtime,
-						  args => Expression.MakeIndex(ConvertWithRuntime(runtime, instance, instanceType, instanceType), piIndex, args),
+						  args => Expression.MakeIndex(GetReceiver(instance, instanceType), piIndex, args),
 						  piIndex.GetIndexParameters(),
 						  callInfo,
 						  arguments,
@@ -3121,7 +3128,7 @@ namespace Neo.IronLua
 					if (!pi.CanRead)
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
 
-					var instance = target == null ? null : Lua.EnsureType(getExpr(target), getType(target));
+					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
 
 					var parameterInfo = pi.GetIndexParameters();
 					if (parameterInfo != null && parameterInfo.Length > 0)
@@ -3145,7 +3152,7 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is FieldInfo fi)
 				{
-					var instance = target == null ? null : Lua.EnsureType(getExpr(target), getType(target));
+					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
 					result = Expression.Field(instance, fi);
 					return true;
 				}
@@ -3189,7 +3196,7 @@ namespace Neo.IronLua
 				{
 					if (methodInfo.ContainsGenericParameters)
 						methodInfo = MakeNonGenericMethod(methodInfo, arguments, getType);
-					var targetExpression = Lua.EnsureType(getExpr(target), getType(target));
+					var targetExpression = GetReceiver(getExpr(target), getType(target));
 					emitCall = convertedArguments => Expression.Call(targetExpression, methodInfo, convertedArguments);
 				}
 			}

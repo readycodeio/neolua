@@ -1937,7 +1937,7 @@ namespace Neo.IronLua
 		} // func BindInvoke
 
 		private static Expression GetInstance(Expression methodExpression, ILuaMethod methodValue, Type returnType)
-			=> Lua.EnsureType(Expression.Property(Lua.EnsureType(methodExpression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo), returnType);
+			=> LuaEmit.GetReceiver(Expression.Property(Lua.EnsureType(methodExpression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo), returnType);
 
 		internal static DynamicMetaObject CreateDelegate(Expression methodExpression, ILuaMethod methodValue, Type typeDelegate, MethodInfo miTarget, Type typeReturn)
 		{
