@@ -7,6 +7,13 @@ namespace LuaDLR.Test
 	public class LuaFormatRoundTripTests : TestHelper
 	{
 		[TestMethod]
+		public void MissingRawFieldIsOneNilArgument()
+			=> TestCode("""
+				local t = {}
+				return select("#",rawget(t,"x")), tostring(rawget(t,"x")), string.format("%s",rawget(t,"x"))
+				""", 1, "nil", "nil");
+
+		[TestMethod]
 		public void FixedDecimalsReadBackAtTheOriginalPrecision()
 			=> TestCode("""
 				local large = -(10^38)

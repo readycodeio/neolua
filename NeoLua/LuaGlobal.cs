@@ -601,9 +601,13 @@ namespace Neo.IronLua
 		/// <param name="t"></param>
 		/// <param name="index"></param>
 		/// <returns></returns>
-		[LuaMember("rawget")]
 		public static object LuaRawGet(LuaTable t, object index)
 			=> t.GetValue(index, true);
+
+		// In the final argument position a missing field contributes one nil, even to varargs.
+		[LuaMember("rawget")]
+		private static LuaResult LuaRawGetResult(LuaTable t, object index)
+			=> new LuaResult(LuaResult.CopyMode.None, new[] { LuaRawGet(t, index) });
 
 		/// <summary></summary>
 		/// <param name="v"></param>
