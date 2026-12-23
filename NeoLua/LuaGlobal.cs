@@ -380,6 +380,7 @@ namespace Neo.IronLua
 			["io"] = (object)LuaLibraryIO,
 			["os"] = LuaLibraryOS,
 			["string"] = (object)LuaLibraryString,
+			["utf8"] = LuaUtf8Module,
 			["math"] = (object)LuaLibraryMath,
 			["debug"] = (object)LuaLibraryDebug,
 			["bit32"] = (object)LuaLibraryBit32
@@ -938,6 +939,11 @@ namespace Neo.IronLua
 
 		private LuaFilePackage io = null;
 		private LuaLibraryPackage package = null;
+
+		private LuaTable utf8;
+
+		[LuaMember("utf8")]
+		private LuaTable LuaUtf8Module => utf8 ??= LuaLibraryUtf8.CreateLibrary();
 
 		private LuaTable coroutine;
 

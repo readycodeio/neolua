@@ -338,6 +338,16 @@ namespace Neo.IronLua
 		public int Length { get { unchecked { return (int)(end.Index - start.Index); } } }
 	} // class Token
 
+	// Keep malformed escapes visible to lexer consumers as InvalidString tokens.
+	internal sealed class InvalidEscapeToken : Token
+	{
+		internal InvalidEscapeToken(Token token, string message)
+			: base(token.Typ, token.Value, token.Start, token.End)
+			=> Message = message;
+
+		internal string Message { get; }
+	}
+
 	#endregion
 
 	#region -- interface ILuaLexer ----------------------------------------------------
@@ -1067,6 +1077,12 @@ namespace Neo.IronLua
 						else if (c == '\n') { chars.AppendValue("\n"); NextChar(40); }
 						else if (c == 'x')
 							NextChar(45);
+						else if (c == 'u')
+						{
+							if (ReadUnicodeEscape(chars) is string error)
+								return new InvalidEscapeToken(NextCharAndCreateToken(LuaToken.InvalidString), error);
+							NextChar(40); // '}'
+						}
 						else if (c == 'z')
 							NextChar(48);
 
@@ -1339,6 +1355,35 @@ namespace Neo.IronLua
 				}
 			}
 		} // func NextToken
+
+		// Adapted from Lua 5.4.9 readutf8esc (llex.c). See LuaUtf8.cs for the Lua license.
+		private static string ReadUnicodeEscape(LuaCharLexer chars)
+		{
+			chars.Next(); // 'u'
+			if (chars.Cur != '{')
+				return "missing '{'";
+			chars.Next();
+			if (!Char.IsAsciiHexDigit(chars.Cur))
+				return "hexadecimal digit expected";
+
+			int codepoint = 0;
+			do
+			{
+				if (codepoint > (Int32.MaxValue >> 4))
+					return "UTF-8 value too large";
+				codepoint = (codepoint << 4) | Uri.FromHex(chars.Cur);
+				chars.Next();
+			} while (Char.IsAsciiHexDigit(chars.Cur));
+			if (chars.Cur != '}')
+				return "missing '}'";
+
+			// CreateToken canonicalizes these bytes together with adjacent byte escapes.
+			Span<byte> bytes = stackalloc byte[6];
+			int count = LuaUtf8.Encode(codepoint, bytes);
+			for (int i = 0; i < count; i++)
+				chars.AppendValue(LuaString.EscapeByte(bytes[i]));
+			return null;
+		}
 
 		private static Token ReadTextBlock(LuaCharLexer chars, bool stringMode)
 		{
