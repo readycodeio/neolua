@@ -2471,7 +2471,7 @@ namespace Neo.IronLua
 			return true;
 		}
 
-		private static object CheckObject(object value, Delegate target)
+		internal static object CheckObject(object value, Delegate target)
 		{
 			if (LuaStruct.IsSnapshot(value) && !IsLuaTransport(target))
 				throw new LuaRuntimeException($"Cannot pass a readonly {value.GetType().Name} as a CLR object. Use clone(value) to supply a writable copy.", 1, true);
@@ -2488,7 +2488,7 @@ namespace Neo.IronLua
 
 		// Apply the object rule at the selected CLR boundary, never during
 		// ordinary Lua conversions. Inspect the completed array after expansion.
-		private static Expression GuardArgument(Expression value, MemberInfo member, Expression target = null, bool packed = false)
+		internal static Expression GuardArgument(Expression value, MemberInfo member, Expression target = null, bool packed = false)
 		{
 			if (value == null || value.Type != (packed ? typeof(object[]) : typeof(object)) ||
 				(target == null && member?.DeclaringType?.Assembly == typeof(Lua).Assembly))

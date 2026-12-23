@@ -49,9 +49,13 @@ namespace Neo.IronLua
 			=> ReferenceEquals(left, right) || Equals(CopySnapshot(left), CopySnapshot(right));
 
 		internal static object Box<T>(T value)
+			=> MarkBox(value, typeof(T));
+
+		// Reflection has already boxed a by-value return. An object or interface
+		// property can instead return an existing box, which must keep its identity.
+		internal static object MarkBox(object box, Type declaredType)
 		{
-			object box = value;
-			if (box != null && IsStruct(typeof(T)) && IsStruct(box.GetType()))
+			if (box != null && IsStruct(declaredType) && IsStruct(box.GetType()))
 				snapshots.Add(box, marker);
 			return box;
 		}

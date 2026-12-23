@@ -129,7 +129,7 @@ namespace Neo.IronLua
 				return Expression.Call(
 					Lua.EnsureType(Expression, typeof(LuaTable)),
 					mi,
-					Lua.EnsureType(arg.Expression, arg.LimitType, typeof(object))
+					Lua.EnsureType(arg.Expression, typeof(object))
 				);
 			} // func BinaryOperationCall
 
@@ -486,7 +486,7 @@ namespace Neo.IronLua
 							expr = Expression.Block(new ParameterExpression[] { varTmp },
 								Expression.Assign(varTmp, CreateSetExpresion(binder, value, null, ref restrictions)),
 								Expression.IfThen(
-									Expression.Not(Expression.Call(Lua.ObjectEqualsMethodInfo, exprMember, varTmp)),
+									Expression.Not(Expression.Call(typeof(LuaTableEntry), nameof(LuaTableEntry.SameValue), null, exprMember, varTmp)),
 									Expression.Block(
 										Expression.Assign(exprMember, varTmp),
 										Expression.Call(Lua.EnsureType(Expression, typeof(LuaTable)), Lua.TablePropertyChangedMethodInfo, Expression.Constant(binder.Name))
@@ -496,8 +496,10 @@ namespace Neo.IronLua
 							);
 							break;
 						case LuaTableDefineMode.Direct:
-							exprMember = GetDirectMemberAccess(iEntryIndex, (LuaTablePropertyDefine)define, true, ref restrictions);
-							expr = Lua.EnsureType(Expression.Assign(exprMember, CreateSetExpresion(binder, value, exprMember.Type, ref restrictions)), typeof(object));
+							var property = (LuaTablePropertyDefine)define;
+							exprMember = GetDirectMemberAccess(iEntryIndex, property, true, ref restrictions);
+							var converted = CreateSetExpresion(binder, value, exprMember.Type, ref restrictions);
+							expr = Lua.EnsureType(Expression.Assign(exprMember, LuaEmit.GuardArgument(converted, property.PropertyInfo)), typeof(object));
 							break;
 						default:
 							throw new ArgumentOutOfRangeException();
@@ -1031,13 +1033,15 @@ namespace Neo.IronLua
 			public override string ToString()
 				=> !IsLive ? String.Format("_empty_ next: {0}", nextHash) : String.Format("key: {0}; value: {1}; next:{2}", key ?? "null", value ?? "null", nextHash);
 
-			public bool SetValue(object newValue, bool markAsMethod)
-			{
-				// A table assignment must keep the actual reference even if __eq reports equality.
-				var unchanged = newValue is LuaTable || (newValue != null && LuaStruct.IsStruct(newValue.GetType()))
+			// A table assignment must keep the actual reference even if __eq reports equality.
+			public static bool SameValue(object value, object newValue)
+				=> newValue is LuaTable || (newValue != null && LuaStruct.IsStruct(newValue.GetType()))
 					? ReferenceEquals(newValue, value)
 					: comparerObject.Equals(newValue, LuaStruct.CopySnapshot(value));
-				if (unchanged && markAsMethod == isMethod)
+
+			public bool SetValue(object newValue, bool markAsMethod)
+			{
+				if (SameValue(value, newValue) && markAsMethod == isMethod)
 					return false;
 
 				value = newValue;
@@ -1122,10 +1126,7 @@ namespace Neo.IronLua
 					if (pi.GetIndexParameters().Length > 0)
 						throw new InvalidOperationException("Index on properties is not allowed.");
 
-					getValue = miGet.IsStatic ?
-						new Func<LuaTable, object>(GetPropertyStaticValue) :
-						new Func<LuaTable, object>(GetPropertyInstanceValue);
-
+					getValue = GetPropertyValue;
 
 					if (miSet == null || miSet.IsPrivate) // it is a default property
 						mode = LuaTableDefineMode.Default;
@@ -1133,9 +1134,7 @@ namespace Neo.IronLua
 					{
 						mode = LuaTableDefineMode.Direct;
 
-						setValue = miSet.IsStatic ?
-							new Action<LuaTable, object>(SetPropertyStaticValue) :
-							new Action<LuaTable, object>(SetPropertyInstanceValue);
+						setValue = SetPropertyValue;
 					}
 				}
 			} // ctor
@@ -1151,28 +1150,19 @@ namespace Neo.IronLua
 			#region -- Get/Set/Default --------------------------------------------------
 
 			public override object GetInitialValue(LuaTable table)
+				=> mode == LuaTableDefineMode.Init ? GetPropertyValue(table) : null;
+
+			// PropertyInfo ignores the target for static accessors.
+			private object GetPropertyValue(LuaTable table)
+				=> LuaStruct.MarkBox(pi.GetValue(table, null), pi.PropertyType);
+
+			private void SetPropertyValue(LuaTable table, object value)
 			{
-				if (mode == LuaTableDefineMode.Init)
-				{
-					return pi.GetMethod.IsStatic ?
-						GetPropertyStaticValue(table) :
-						GetPropertyInstanceValue(table);
-				}
-				else
-					return null;
-			} // func GetInitialValue
-
-			private object GetPropertyStaticValue(LuaTable t)
-				=> pi.GetValue(null, null);
-
-			private object GetPropertyInstanceValue(LuaTable t)
-				=> pi.GetValue(t, null);
-
-			private void SetPropertyStaticValue(LuaTable t, object value)
-				=> pi.SetValue(null, Lua.RtConvertValue(value, pi.PropertyType), null);
-
-			private void SetPropertyInstanceValue(LuaTable t, object value)
-				=> pi.SetValue(t, Lua.RtConvertValue(value, pi.PropertyType), null);
+				var converted = Lua.RtConvertValue(value, pi.PropertyType);
+				if (pi.PropertyType == typeof(object))
+					LuaEmit.CheckObject(converted, null);
+				pi.SetValue(table, converted, null);
+			}
 
 			#endregion
 
