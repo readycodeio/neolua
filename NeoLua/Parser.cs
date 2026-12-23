@@ -1252,7 +1252,7 @@ namespace Neo.IronLua
 					return value;
 
 				var alias = ResolveTypeReference(value);
-				if (alias?.Type?.IsVisible != true)
+				if (!ReferenceEquals(alias, LuaType.Clr) && alias?.Type?.IsVisible != true)
 					return value;
 
 				scope.RegisterTypeAlias(local, alias);
@@ -2037,6 +2037,8 @@ namespace Neo.IronLua
 					{
 						if (currentType.Type is null)
 							throw ParseError(code.Current, String.Format(Properties.Resources.rsParseUnknownType, currentType.FullName));
+						if (currentType.Type == typeof(void))
+							throw ParseError(bracket, "Cannot use void as an array element.");
 
 						currentType = LuaType.GetType(currentType.AddType("[]", false, 1));
 					}
@@ -2065,9 +2067,7 @@ namespace Neo.IronLua
 			return currentType;
 		} // func ParseType
 
-		// Recognize only built-in clr lookups and earlier aliases. Never execute an initializer
-		// to discover its type. Calls, sandbox wrappers and non-type values stay dynamic.
-		private static LuaType ResolveTypeReference(Expression expr)
+		private static Expression UnwrapTypeReference(Expression expr)
 		{
 			if (expr is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } conversion && expr.Type == typeof(object))
 				expr = conversion.Operand;
@@ -2075,7 +2075,15 @@ namespace Neo.IronLua
 			if (expr is BlockExpression block && block.Variables.Count == 1 && block.Expressions.Count == 3
 				&& block.Expressions[0] is BinaryExpression { NodeType: ExpressionType.Assign } assign
 				&& block.Expressions[1] is DebugInfoExpression && assign.Left == block.Variables[0] && block.Expressions[2] == assign.Left)
-				return ResolveTypeReference(assign.Right);
+				return UnwrapTypeReference(assign.Right);
+			return expr;
+		}
+
+		// Recognize only built-in clr lookups and earlier aliases. Never execute an initializer
+		// to discover its type. Calls, sandbox wrappers and non-type values stay dynamic.
+		private static LuaType ResolveTypeReference(Expression expr)
+		{
+			expr = UnwrapTypeReference(expr);
 			if (expr is MemberExpression root && root.Member == Lua.TypeClrPropertyInfo)
 				return LuaType.Clr;
 			if (expr is ConstantExpression { Value: LuaType alias })
@@ -2092,6 +2100,11 @@ namespace Neo.IronLua
 					return null;
 				return LuaType.GetType(parent.AddType(member.Name, false, null));
 			}
+
+			if (ReferenceEquals(parent, LuaType.Clr))
+				return access.Arguments.Count == 2 && UnwrapTypeReference(access.Arguments[1]) is ConstantExpression { Value: string name }
+					? LuaType.GetBuiltinType(name)
+					: null;
 
 			// Leave unsupported view types to the checked runtime operation so
 			// an untaken branch stays harmless and pcall can handle the error.
@@ -2129,6 +2142,8 @@ namespace Neo.IronLua
 		{
 			var token = FetchToken(LuaToken.Identifier, code);
 			var typeName = token.Value;
+			if (scope.Options.ClrEnabled && typeName == csClr && code.Current.Typ == LuaToken.Dot)
+				return LuaType.Clr;
 			if (scope.LookupExpression(typeName, token) is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias)
 				return alias;
 			return LuaType.GetCachedType(typeName) ?? LuaType.GetType(LuaType.Clr.AddType(typeName, false, null));

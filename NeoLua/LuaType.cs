@@ -286,6 +286,13 @@ namespace Neo.IronLua
 					if (indexes.Any(c => !c.HasValue))
 						return binder.Defer(indexes);
 
+					// Look up the current key each time the site runs. Indexing a
+					// concrete type still constructs a generic type or an array.
+					if (ReferenceEquals(luaType, Clr) && indexes.Length == 1 && indexes[0].LimitType == typeof(string))
+						return new DynamicMetaObject(
+							Expression.Call(typeof(LuaType), nameof(GetBuiltinType), null, Lua.EnsureType(indexes[0].Expression, typeof(string))),
+							BindingRestrictions.GetInstanceRestriction(Expression, Value).Merge(Lua.GetSimpleRestriction(indexes[0])));
+
 					// all indexes are types -> create a generic luatype
 					if (indexes.All(c => c.LimitType == typeof(LuaType) || IsTypeCombatibleType(c.LimitType)))
 					{
@@ -786,6 +793,8 @@ namespace Neo.IronLua
 
 		private int FindIndexByName(string name, bool ignoreCase)
 		{
+			if (ReferenceEquals(this, clr) && builtinTypes.TryGetValue(name, out var builtin))
+				return builtin;
 			var index = -1;
 			lock (currentTypeLock)
 			{
@@ -1321,6 +1330,12 @@ namespace Neo.IronLua
 		private static readonly Dictionary<Type, int> knownTypes = new Dictionary<Type, int>(); // index for well known types
 		private static readonly Dictionary<string, int> knownTypeStrings = new Dictionary<string, int>(); // index for well known types
 
+		// Keep CLR root names independent of user-defined annotation aliases.
+		private static readonly Dictionary<string, int> builtinTypes = new(StringComparer.Ordinal);
+
+		internal static LuaType GetBuiltinType(string name)
+			=> builtinTypes.TryGetValue(name, out var index) ? GetType(index) : null;
+
 		private static ILuaTypeResolver typeResolver;
 
 		static LuaType()
@@ -1328,29 +1343,40 @@ namespace Neo.IronLua
 			LookupReferencedAssemblies = false; // speed up LuaType static creation
 			typeResolver = DefaultResolver;
 
+			void RegisterBuiltin(string name, Type type)
+			{
+				RegisterTypeAlias(name, type);
+				builtinTypes.Add(name, knownTypeStrings[name]);
+			}
+
 			// Register basic types
-			RegisterTypeAlias("byte", typeof(byte));
-			RegisterTypeAlias("sbyte", typeof(sbyte));
-			RegisterTypeAlias("short", typeof(short));
-			RegisterTypeAlias("ushort", typeof(ushort));
-			RegisterTypeAlias("int", typeof(int));
-			RegisterTypeAlias("uint", typeof(uint));
-			RegisterTypeAlias("long", typeof(long));
-			RegisterTypeAlias("ulong", typeof(ulong));
-			RegisterTypeAlias("float", typeof(float));
-			RegisterTypeAlias("double", typeof(double));
-			RegisterTypeAlias("decimal", typeof(decimal));
+			RegisterBuiltin("byte", typeof(byte));
+			RegisterBuiltin("sbyte", typeof(sbyte));
+			RegisterBuiltin("short", typeof(short));
+			RegisterBuiltin("ushort", typeof(ushort));
+			RegisterBuiltin("int", typeof(int));
+			RegisterBuiltin("uint", typeof(uint));
+			RegisterBuiltin("nint", typeof(IntPtr));
+			RegisterBuiltin("nuint", typeof(UIntPtr));
+			RegisterBuiltin("long", typeof(long));
+			RegisterBuiltin("ulong", typeof(ulong));
+			RegisterBuiltin("float", typeof(float));
+			RegisterBuiltin("double", typeof(double));
+			RegisterBuiltin("decimal", typeof(decimal));
+			RegisterBuiltin("char", typeof(char));
+			RegisterBuiltin("string", typeof(string));
+			RegisterBuiltin("bool", typeof(bool));
+			RegisterBuiltin("delegate", typeof(Delegate));
+			RegisterBuiltin("object", typeof(object));
+			builtinTypes.Add("dynamic", builtinTypes["object"]); // Keep object as the display name.
+			RegisterBuiltin("void", typeof(void));
+
 			RegisterTypeAlias("datetime", typeof(DateTime));
-			RegisterTypeAlias("char", typeof(char));
-			RegisterTypeAlias("string", typeof(string));
-			RegisterTypeAlias("bool", typeof(bool));
-			RegisterTypeAlias("object", typeof(object));
 			RegisterTypeAlias("type", typeof(Type));
 			RegisterTypeAlias("thread", typeof(LuaThread));
 			RegisterTypeAlias("luatype", typeof(LuaType));
 			RegisterTypeAlias("table", typeof(LuaTable));
 			RegisterTypeAlias("result", typeof(LuaResult));
-			RegisterTypeAlias("void", typeof(void));
 
 			RegisterTypeExtension(typeof(LuaLibraryString));
 
