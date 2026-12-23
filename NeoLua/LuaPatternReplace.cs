@@ -2,7 +2,7 @@
 // See LuaPattern.cs for the Lua.org, PUC-Rio copyright and permission notice.
 
 using System;
-using System.Text;
+using System.Buffers;
 
 namespace Neo.IronLua
 {
@@ -24,12 +24,13 @@ namespace Neo.IronLua
 
 			var matcher = new LuaPattern(subject, pattern);
 			var anchored = pattern.StartsWith('^');
-			var max = limit ?? subject.Length + 1;
+			var max = limit ?? matcher.Length + 1;
+			var replacementBytes = template == null ? default : LuaString.Bytes(template);
 			var count = 0;
 			var start = 0;
 			var lastEnd = -1;
 			var copied = 0;
-			StringBuilder output = null;
+			ArrayBufferWriter<byte> output = null;
 			LuaTable calls = null;
 			while (count < max)
 			{
@@ -37,35 +38,40 @@ namespace Neo.IronLua
 				if (end >= 0 && end != lastEnd)
 				{
 					count++;
-					var text = template ?? ReplacementValue(matcher, subject, start, end, replacement, ref calls);
+					var text = template ?? ReplacementValue(matcher, start, end, replacement, ref calls);
 					// Defer copying unchanged regions, including matches kept by nil or false.
 					if (text != null)
 					{
-						output ??= new StringBuilder();
-						output.Append(subject, copied, start - copied);
+						output ??= new ArrayBufferWriter<byte>();
+						output.Write(matcher.Slice(copied, start));
 						if (template == null)
-							output.Append(text);
+							output.Write(LuaString.Bytes(text));
 						else
-							AppendTemplate(output, template, matcher, subject, start, end);
+							AppendTemplate(output, replacementBytes, matcher, start, end);
 						copied = end;
 					}
 					start = lastEnd = end;
 				}
-				else if (start < subject.Length)
+				else if (start < matcher.Length)
 					start++;
 				else
 					break;
 				if (anchored)
 					break;
 			}
-			return new LuaResult(output?.Append(subject, copied, subject.Length - copied).ToString() ?? subject, count);
+			if (output == null)
+				return new LuaResult(subject, count);
+
+			// A replacement and an unchanged region can form a single UTF-8 character.
+			output.Write(matcher.Slice(copied, matcher.Length));
+			return new LuaResult(LuaString.Decode(output.WrittenSpan), count);
 		}
 
-		private static string ReplacementValue(LuaPattern matcher, string subject, int start, int end, object replacement, ref LuaTable calls)
+		private static string ReplacementValue(LuaPattern matcher, int start, int end, object replacement, ref LuaTable calls)
 		{
 			object value;
 			if (replacement is LuaTable table)
-				value = table.GetValue(matcher.CaptureCount == 0 ? subject[start..end] : matcher.Capture(0));
+				value = table.GetValue(matcher.CaptureCount == 0 ? matcher.Text(start, end) : matcher.Capture(0));
 			else
 			{
 				// Reuse a direct invocation site for all matches, including callbacks
@@ -73,7 +79,7 @@ namespace Neo.IronLua
 				calls ??= new LuaTable();
 				var args = new object[Math.Max(matcher.CaptureCount, 1)];
 				if (matcher.CaptureCount == 0)
-					args[0] = subject[start..end];
+					args[0] = matcher.Text(start, end);
 				for (var i = 0; i < matcher.CaptureCount; i++)
 					args[i] = matcher.Capture(i);
 				value = calls.InvokeDirect(replacement, args)[0];
@@ -84,24 +90,28 @@ namespace Neo.IronLua
 				?? throw new LuaRuntimeException($"invalid replacement value (a {LuaGlobal.LuaTypeTest(value)})", 1, true);
 		}
 
-		private static void AppendTemplate(StringBuilder output, string template, LuaPattern matcher, string subject, int start, int end)
+		private static void AppendTemplate(ArrayBufferWriter<byte> output, ReadOnlySpan<byte> template, LuaPattern matcher, int start, int end)
 		{
-			var offset = 0;
-			for (var i = template.IndexOf('%'); i >= 0; i = template.IndexOf('%', offset))
+			while (!template.IsEmpty)
 			{
-				output.Append(template, offset, i - offset);
-				var code = ++i < template.Length ? template[i] : '\0';
+				var i = template.IndexOf((byte)'%');
+				if (i < 0)
+				{
+					output.Write(template);
+					break;
+				}
+				output.Write(template[..i]);
+				var code = i + 1 < template.Length ? (char)template[i + 1] : '\0';
 				if (code == '%')
-					output.Append('%');
+					output.Write(template.Slice(i, 1));
 				else if (code == '0' || code == '1' && matcher.CaptureCount == 0)
-					output.Append(subject, start, end - start);
+					output.Write(matcher.Slice(start, end));
 				else if (char.IsAsciiDigit(code))
-					output.Append(LuaTable.ConcatString(matcher.Capture(code - '1')));
+					output.Write(LuaString.Bytes(LuaTable.ConcatString(matcher.Capture(code - '1'))));
 				else
 					throw new LuaRuntimeException("invalid use of '%' in replacement string", 1, true);
-				offset = i + 1;
+				template = template[(i + 2)..];
 			}
-			output.Append(template, offset, template.Length - offset);
 		}
 	}
 }

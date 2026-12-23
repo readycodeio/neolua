@@ -32,15 +32,32 @@ namespace Neo.IronLua
 		private const int Unfinished = -1;
 		private const int Position = -2;
 
-		private readonly string subject;
-		private readonly string pattern;
+		// Expose one byte per index so pattern grammar constants can remain
+		// character literals. gmatch keeps both buffers alive between calls.
+		private readonly struct ByteView
+		{
+			private readonly ReadOnlyMemory<byte> data;
+			internal ByteView(string value) => data = LuaString.Memory(value);
+			internal int Length => data.Length;
+			internal char this[int index] => (char)data.Span[index];
+			internal ReadOnlySpan<byte> AsSpan(int start, int length) => data.Span.Slice(start, length);
+		}
+
+		private readonly ByteView subject;
+		private readonly ByteView pattern;
 		private readonly (int Start, int Length)[] captures = new (int, int)[MaxCaptures];
 
 		internal LuaPattern(string subject, string pattern)
 		{
-			this.subject = subject;
-			this.pattern = pattern;
+			this.subject = new ByteView(subject);
+			this.pattern = new ByteView(pattern);
 		}
+
+		internal int Length => subject.Length;
+
+		internal ReadOnlySpan<byte> Slice(int start, int end) => subject.AsSpan(start, end - start);
+
+		internal string Text(int start, int end) => LuaString.Decode(Slice(start, end));
 
 		internal int CaptureCount { get; private set; }
 
@@ -57,7 +74,7 @@ namespace Neo.IronLua
 			{
 				Unfinished => throw Error("unfinished capture"),
 				Position => start + 1,
-				_ => subject.Substring(start, length)
+				_ => Text(start, start + length)
 			};
 		}
 
@@ -87,7 +104,7 @@ namespace Neo.IronLua
 			}
 		}
 
-		// Lua's C locale classifies ASCII. Other UTF-16 code units still
+		// Lua's C locale classifies ASCII. All other bytes still
 		// participate in literals, ranges and complemented classes.
 		private static bool MatchClass(char c, char code)
 		{

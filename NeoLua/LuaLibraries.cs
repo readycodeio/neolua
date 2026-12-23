@@ -123,16 +123,26 @@ namespace Neo.IronLua
 			if (s == null || pattern == null)
 				return LuaResult.Empty;
 
-			var start = SearchStart(s, init);
-			// Lua also takes the literal path for patterns without special
-			// characters. In particular, a lone ')' is literal here.
-			if (plain || (translateRegEx && pattern.AsSpan().IndexOfAny("^$*+?.([%-") < 0))
+			if (translateRegEx)
+			{
+				// A lone ')' is literal for find. Plain search may also start
+				// inside a UTF-8 sequence, including on an escaped byte.
+				if (!plain && pattern.AsSpan().IndexOfAny("^$*+?.([%-") >= 0)
+					return Search(s, pattern, init, find: true);
+
+				var bytes = LuaString.Bytes(s);
+				var needle = LuaString.Bytes(pattern);
+				var offset = SearchStart(bytes.Length, init);
+				var found = offset > bytes.Length ? -1 : bytes[offset..].IndexOf(needle);
+				return found < 0 ? new LuaResult((object)null) : new LuaResult(offset + found + 1, offset + found + needle.Length);
+			}
+
+			var start = SearchStart(s.Length, init);
+			if (plain)
 			{
 				var index = start > s.Length ? -1 : s.IndexOf(pattern, start, StringComparison.Ordinal);
 				return index == -1 ? new LuaResult((object)null) : new LuaResult(index + 1, index + pattern.Length);
 			}
-			if (translateRegEx)
-				return Search(s, pattern, start, find: true);
 
 			if (s.Length == 0)
 				return pattern.Length == 0 && start == 0 ? new LuaResult(1) : LuaResult.Empty;
@@ -151,28 +161,29 @@ namespace Neo.IronLua
 			return result;
 		} // func find
 
-		private static int SearchStart(string s, int init)
-			=> init < 0 ? Math.Max(0, s.Length + init) : Math.Max(0, init - 1);
+		private static int SearchStart(int length, int init)
+			=> init < 0 ? Math.Max(0, length + init) : Math.Max(0, init - 1);
 
-		private static LuaResult Search(string s, string pattern, int start, bool find)
+		private static LuaResult Search(string s, string pattern, int init, bool find)
 		{
 			var matcher = new LuaPattern(s, pattern);
+			var start = SearchStart(matcher.Length, init);
 			var anchor = pattern.StartsWith('^');
-			for (; start <= s.Length; start++)
+			for (; start <= matcher.Length; start++)
 			{
 				var end = matcher.Match(start, anchor ? 1 : 0);
 				if (end >= 0)
-					return PatternResult(matcher, s, start, end, find);
+					return PatternResult(matcher, start, end, find);
 				if (anchor)
 					break;
 			}
 			return new LuaResult((object)null);
 		}
 
-		private static LuaResult PatternResult(LuaPattern matcher, string s, int start, int end, bool find)
+		private static LuaResult PatternResult(LuaPattern matcher, int start, int end, bool find)
 		{
 			if (!find && matcher.CaptureCount == 0)
-				return new LuaResult(s.Substring(start, end - start));
+				return new LuaResult(matcher.Text(start, end));
 
 			var offset = find ? 2 : 0;
 			var result = new object[offset + matcher.CaptureCount];
@@ -229,12 +240,12 @@ namespace Neo.IronLua
 			if (s == null || pattern == null)
 				return LuaResult.Empty;
 			var matcher = new LuaPattern(s, pattern);
-			var start = SearchStart(s, init);
+			var start = SearchStart(matcher.Length, init);
 			var lastEnd = -1;
 
 			LuaResult Next(object state, object control)
 			{
-				for (; start <= s.Length; start++)
+				for (; start <= matcher.Length; start++)
 				{
 					// gmatch treats '^' literally and excludes an empty match
 					// exactly at the end of the preceding match.
@@ -243,7 +254,7 @@ namespace Neo.IronLua
 					{
 						var from = start;
 						start = lastEnd = end;
-						return PatternResult(matcher, s, from, end, find: false);
+						return PatternResult(matcher, from, end, find: false);
 					}
 				}
 				return LuaResult.Empty;
@@ -465,9 +476,10 @@ namespace Neo.IronLua
 			if (s == null || pattern == null)
 				return LuaResult.Empty;
 
-			var start = SearchStart(s, init);
 			if (translateRegEx)
-				return Search(s, pattern, start, find: false);
+				return Search(s, pattern, init, find: false);
+
+			var start = SearchStart(s.Length, init);
 
 			if (s.Length == 0 || pattern.Length == 0)
 				return LuaResult.Empty;
