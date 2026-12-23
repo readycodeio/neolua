@@ -9,7 +9,7 @@ local Brushes <const> = clr.System.Drawing.Brushes;
 
 local iClicked : int = 0;
 
-Application:EnableVisualStyles();
+Application.EnableVisualStyles();
 
 do
 	local frm : Form <close> = Form()
@@ -21,12 +21,12 @@ do
 	cmd.Click:add(
 		function (sender, e) : void
 		  iClicked = iClicked + 1;
-		  MessageBox:Show(frm, String:Format('Clicked {0:N0} times!', iClicked), 'Lua', MessageBoxButtons.OK, MessageBoxIcon.Information);
+		  MessageBox.Show(frm, String.Format('Clicked {0:N0} times!', iClicked), 'Lua', MessageBoxButtons.OK, MessageBoxIcon.Information);
 		end);
 	frm.Paint:add(
 	    function (sender, e) : void
 		  e.Graphics:FillRectangle(Brushes.Lime, 10, 10, 100, 100);
 		end);
 	frm.Controls:Add(cmd);
-	Application:Run(frm);
+	Application.Run(frm);
 end;

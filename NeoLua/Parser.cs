@@ -742,6 +742,31 @@ namespace Neo.IronLua
 				return views.Guard(expr);
 			} // func GenerateSet
 
+			// A direct static method call can bind scoped views without boxing them.
+			// Keep member reads (including delegate properties) on the normal dot path.
+			public void SetCall(Scope scope, ArgumentsList arguments)
+			{
+				bool BindStaticMethod(LuaType type)
+				{
+					var members = type.EnumerateMembers<MemberInfo>(LuaMethodEnumerate.Static, Member, false);
+					if (Instance is ConstantExpression)
+						return members.FirstOrDefault() is null or MethodInfo;
+
+					// Ordinary clr paths resolve at runtime. Only a scoped argument or
+					// return value requires a typed call instead of the dynamic binder.
+					var hasView = arguments.Expressions.Any(arg => arg.Type.IsByRefLike);
+					return members.OfType<MethodInfo>().Any(m => hasView || m.ReturnType.IsByRefLike);
+				}
+
+				if (Member != null && !MethodMember && Arguments == null && Indices == null
+					&& scope.Options.GetType() == typeof(LuaCompileOptions) && scope.Options.DynamicSandbox == null
+					&& ResolveTypeReference(Instance) is LuaType type && type.Type?.IsVisible == true && BindStaticMethod(type))
+					Instance = Expression.Constant(type);
+				else
+					GenerateGet(scope, InvokeResult.Object);
+				Arguments = arguments;
+			}
+
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
 				var views = TrackViews();
@@ -799,7 +824,7 @@ namespace Neo.IronLua
 					if (String.IsNullOrEmpty(Member))
 						Instance = InvokeExpression(scope, Position, Instance, result, Arguments, true);
 					else
-						Instance = InvokeMemberExpression(scope, Position, Instance, Member, result, Arguments);
+						Instance = InvokeMemberExpression(scope, Position, Instance, Member, MethodMember, result, Arguments);
 
 					Member = null;
 					MethodMember = false;
@@ -1550,18 +1575,15 @@ namespace Neo.IronLua
 						break;
 
 					case LuaToken.BracketOpen: // List of arguments
-						info.GenerateGet(scope, InvokeResult.Object);
-						info.Arguments = ParseArgumentList(scope, code);
+						info.SetCall(scope, ParseArgumentList(scope, code));
 						break;
 
 					case LuaToken.BracketCurlyOpen: // LuaTable as an argument
-						info.GenerateGet(scope, InvokeResult.Object);
-						info.Arguments = new ArgumentsList(ParseTableConstructor(scope, code));
+						info.SetCall(scope, new ArgumentsList(ParseTableConstructor(scope, code)));
 						break;
 
 					case LuaToken.String: // String as an argument
-						info.GenerateGet(scope, InvokeResult.Object);
-						info.Arguments = new ArgumentsList(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(object)));
+						info.SetCall(scope, new ArgumentsList(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(object))));
 						break;
 
 					case LuaToken.Colon: // Methodenaufruf

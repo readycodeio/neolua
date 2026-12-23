@@ -42,14 +42,14 @@ using (Lua l = new Lua())
 {
   // Creates the delegate
   // the x is optional, if it not given, than the name comes from the delegate-parameter
-  var f = l.CreateLambda<Func<double, double>>("f", "return clr.System.Math:Abs(x) * 2", "x");
+  var f = l.CreateLambda<Func<double, double>>("f", "return clr.System.Math.Abs(x) * 2", "x");
   Console.WriteLine("f({0}) = {1}", 2, f(2));
   Console.WriteLine("f({0}) = {1}", 2, f(-2));
   
   // Creates a delegate with a declaration
   // it is possible to set a delegate type (replace the null with the type)
   // it is also possible to declare local variables/functions 
-  var f2 = l.CreateLambda("f2", "local Math = clr.System.Math; return Math:Abs(x) * 2;", null, typeof(double), new KeyValuePair<string, Type>("x", typeof(double)));
+  var f2 = l.CreateLambda("f2", "local Math = clr.System.Math; return Math.Abs(x) * 2;", null, typeof(double), new KeyValuePair<string, Type>("x", typeof(double)));
   Console.WriteLine("f2({0}) = {1}", 2, f2.DynamicInvoke(2));
   Console.WriteLine("f2({0}) = {1}", 2, f2.DynamicInvoke(-2));
 }

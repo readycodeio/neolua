@@ -440,16 +440,17 @@ namespace Neo.IronLua
 				throw ParseError(tStart, LuaEmitException.GetMessageText(LuaEmitException.InvokeNoDelegate, instance.Type.Name));
 		}  // func InvokeExpression
 
-		private static Expression InvokeMemberExpression(Scope scope, Token tStart, Expression instance, string memberName, InvokeResult result, ArgumentsList arguments)
+		private static Expression InvokeMemberExpression(Scope scope, Token tStart, Expression instance, string memberName, bool colonCall, InvokeResult result, ArgumentsList arguments)
 		{
 			// A typed receiver can bind the view parameter directly, even when
 			// another argument (such as a captured number) needs conversion.
 			var args = arguments.Expressions;
 			var dynamicArgs = !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
 				&& args.Any(c => LuaEmit.IsDynamicType(c.Type));
-			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType) && luaType.Type != null
-				&& !dynamicArgs) // static invoke on LuaType
+			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{
+				if (dynamicArgs)
+					return InvokeExpression(scope, tStart, MemberGetExpression(scope, tStart, instance, memberName), result, arguments, true);
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() =>
 					{

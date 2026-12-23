@@ -93,7 +93,7 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		[DataRow("M:AsSpan('abc')[0]")]
+		[DataRow("M.AsSpan('abc')[0]")]
 		[DataRow("v.Reference")]
 		[DataRow("v:Reference()")]
 		[DataRow("v.Slot")]

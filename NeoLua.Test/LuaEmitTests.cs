@@ -260,7 +260,7 @@ namespace LuaDLR.Test
 				"local FileInfo <const> = clr.System.IO.FileInfo;",
 				"local fi : FileInfo = FileInfo('c:\\\\b.txt');",
 				"local t = { p = 'a.txt' };",
-				"return Path:Combine(fi.DirectoryName, t.p);"
+				"return Path.Combine(fi.DirectoryName, t.p);"
 				), "c:\\a.txt"
 			);
 		}

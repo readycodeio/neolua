@@ -895,7 +895,7 @@ namespace Neo.IronLua
 			return ConcatString(v) ?? (string)Lua.RtConvertValue(v, typeof(string));
 		}
 
-		private static bool IsStaticLibrary(Type type)
+		internal static bool IsStaticLibrary(Type type)
 			=> type == typeof(LuaLibraryString) || type == typeof(LuaLibraryMath) || type == typeof(LuaTable)
 				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug) || type == typeof(LuaLibraryBit32);
 

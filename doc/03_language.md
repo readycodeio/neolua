@@ -49,6 +49,8 @@ If a class (e.g. LuaTable) implement's IDynamicMetaObjectProvider it will also g
 
 ## Dot vs. Colon
 
+Use `clr.System.Math.Abs(x)` for a static .NET method. A colon passes the receiver, as in `sb:Append(text)`.
+
 Use `.` to read a table field. Use `:` to call it with the table as the first argument, named `self` in a method declaration.
 
 ```Lua
@@ -131,7 +133,7 @@ sb:Append('Hello')
 
 ```Lua
 local Env <const> = clr.System.Environment;
-return Env.MachineName, Env:GetEnvironmentVariable("PATH");
+return Env.MachineName, Env.GetEnvironmentVariable("PATH");
 ```
 
 ## Keyword `foreach`
