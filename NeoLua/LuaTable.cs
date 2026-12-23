@@ -661,7 +661,8 @@ namespace Neo.IronLua
 					!typeInfo.IsAssignableFrom(Value.GetType().GetTypeInfo()) && // Skip types that already accept this value.
 					binder.Type != typeof(LuaResult)) // no result
 				{
-					LuaMemberAccess module = (binder as ILuaBinder)?.Module;
+					var caller = (binder as ILuaBinder)?.Module;
+					LuaMemberAccess module = caller;
 					var ctor = typeInfo.DeclaredConstructors.FirstOrDefault(c => !c.IsStatic && c.GetParameters().Length == 0);
 					if (typeInfo.IsAbstract || !LuaMemberAccess.CanAccess(binder.Type, module)
 						|| (ctor == null ? !typeInfo.IsValueType : !LuaMemberAccess.CanAccess(ctor, module)))
@@ -674,7 +675,8 @@ namespace Neo.IronLua
 					var assign = Expression.Call(Lua.EnsureType(Expression, typeof(LuaTable)), nameof(SetObjectMember), null,
 						Lua.EnsureType(instance, typeof(object)),
 						Expression.Constant(WritableFields(binder.Type, module)),
-						Expression.Constant(WritableProperties(binder.Type, module)));
+						Expression.Constant(WritableProperties(binder.Type, module)),
+						Expression.Constant(caller, typeof(Assembly)));
 					return new DynamicMetaObject(Lua.EnsureType(assign, binder.ReturnType), GetLuaTableRestriction());
 				}
 				return base.BindConvert(binder);
@@ -2865,7 +2867,7 @@ namespace Neo.IronLua
 		/// <summary>Sets the given object with the members of the table.</summary>
 		/// <param name="obj"></param>
 		public object SetObjectMember(object obj)
-			=> obj == null ? null : SetObjectMember(obj, WritableFields(obj.GetType(), null), WritableProperties(obj.GetType(), null));
+			=> obj == null ? null : SetObjectMember(obj, WritableFields(obj.GetType(), null), WritableProperties(obj.GetType(), null), null);
 
 		private static FieldInfo[] WritableFields(Type type, LuaMemberAccess module)
 			=> type.GetRuntimeFields().Where(fi => !fi.IsStatic && !fi.IsInitOnly && LuaMemberAccess.CanAccess(fi, module)).ToArray();
@@ -2874,20 +2876,20 @@ namespace Neo.IronLua
 			=> type.GetRuntimeProperties().Where(pi => pi.SetMethod is { IsStatic: false }
 				&& pi.GetIndexParameters().Length == 0 && LuaEmit.CanWrite(pi, module)).ToArray();
 
-		private object SetObjectMember(object obj, FieldInfo[] fields, PropertyInfo[] properties)
+		private object SetObjectMember(object obj, FieldInfo[] fields, PropertyInfo[] properties, Assembly module)
 		{
 			foreach (var field in fields)
 			{
 				var entryIndex = FindKey(field.Name, GetMemberHashCode(field.Name));
 				if (entryIndex >= 0)
-					field.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, field.FieldType));
+					field.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, field.FieldType, module));
 			}
 
 			foreach (var property in properties)
 			{
 				var entryIndex = FindKey(property.Name, GetMemberHashCode(property.Name));
 				if (entryIndex >= 0)
-					property.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, property.PropertyType), null);
+					property.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, property.PropertyType, module), null);
 			}
 
 			return obj;

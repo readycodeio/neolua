@@ -261,15 +261,15 @@ namespace Neo.IronLua
 			ParseNumberTypedMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtParseNumber), ReflectionFlag.None, typeof(string), typeof(Type));
 			RuntimeLengthMethodInfo = ((Func<object, Assembly, int>)RtLengthCore).Method;
 			ConvertValueMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertValue), ReflectionFlag.None, typeof(object), typeof(Type));
-			GetValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtGetValues), ReflectionFlag.None, typeof(ILuaValues), typeof(int), typeof(Type), typeof(bool));
-			CombineArrayWithValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtCombineArrayWithValues), ReflectionFlag.None, typeof(Array), typeof(ILuaValues), typeof(Type));
-			ConvertArrayMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertArray), ReflectionFlag.None, typeof(Array), typeof(Type));
+			GetValuesMethodInfo = ((Func<ILuaValues, int, Type, bool, Assembly, Array>)RtGetValues).Method;
+			CombineArrayWithValuesMethodInfo = ((Func<Array, ILuaValues, Type, Assembly, Array>)RtCombineArrayWithValues).Method;
+			ConvertArrayMethodInfo = ((Func<Array, Type, Assembly, Array>)RtConvertArray).Method;
 			TableSetObjectsMethod = tiLua.FindDeclaredMethod(nameof(Lua.RtTableSetObjects), ReflectionFlag.None, typeof(LuaTable), typeof(object), typeof(int));
 			ConcatStringMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConcat), ReflectionFlag.None | ReflectionFlag.NoArguments);
 			ConvertDelegateMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertDelegate), ReflectionFlag.None | ReflectionFlag.NoArguments);
-			InitArray1MethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtInitArray), ReflectionFlag.None, typeof(Type), typeof(object));
-			InitArrayNMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtInitArray), ReflectionFlag.None, typeof(Type), typeof(object[]));
-			RtConvertValueDynamicMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertValueDynamic), ReflectionFlag.NoArguments | ReflectionFlag.Static);
+			InitArray1MethodInfo = ((Func<Type, object, Assembly, object>)RtInitArray).Method;
+			InitArrayNMethodInfo = ((Func<Type, object[], Assembly, object>)RtInitArray).Method;
+			RtConvertValueDynamicMethodInfo = ((Func<object, Assembly, object>)RtConvertValueDynamic<object>).Method.GetGenericMethodDefinition();
 			RtConvertToStringMethodInfo = tiLua.FindDeclaredMethod(nameof(RtConvertToString), ReflectionFlag.Static | ReflectionFlag.Public, typeof(object));
 
 			// Object
@@ -975,8 +975,11 @@ namespace Neo.IronLua
 		/// <param name="value"></param>
 		/// <returns></returns>
 		public static object RtConvertValueDynamic<T>(object value)
+			=> RtConvertValueDynamic<T>(value, null);
+
+		private static object RtConvertValueDynamic<T>(object value, Assembly module)
 		{
-			var c = CallSite<Func<CallSite, object, T>>.Create(new LuaConvertBinder(null, typeof(T)));
+			var c = CallSite<Func<CallSite, object, T>>.Create(new LuaConvertBinder(null, typeof(T), module));
 			return c.Target(c, value);
 		} // func RtConvertValueDynamic
 
@@ -985,6 +988,9 @@ namespace Neo.IronLua
 		/// <param name="toType">type to which the value should be converted.</param>
 		/// <returns>converted value</returns>
 		public static object RtConvertValue(object value, Type toType)
+			=> RtConvertValue(value, toType, null);
+
+		internal static object RtConvertValue(object value, Type toType, Assembly module)
 		{
 			if (value == null)
 			{
@@ -1003,7 +1009,7 @@ namespace Neo.IronLua
 				if (fromType == toType)
 					return value;
 				else if (fromType == typeof(LuaResult))
-					return RtConvertValue(((LuaResult)value)[0], toType);
+					return RtConvertValue(((LuaResult)value)[0], toType, module);
 				else if (toType == typeof(LuaResult))
 					return new LuaResult(value);
 				else if (toType == typeof(object))
@@ -1018,9 +1024,9 @@ namespace Neo.IronLua
 							return null;
 						else
 						{
-							var convertToString = LuaEmit.GetTypeCode(fromType) != LuaEmitTypeCode.Object ? null : LuaEmit.FindConvertOperator(fromType, typeof(string));
+							var convertToString = LuaEmit.GetTypeCode(fromType) != LuaEmitTypeCode.Object ? null : LuaEmit.FindConvertOperator(fromType, typeof(string), module);
 							if (convertToString != null)
-								return RtConvertValue(convertToString.Invoke(null, new object[] { value }), toType);
+								return RtConvertValue(convertToString.Invoke(null, new object[] { value }), toType, module);
 							else
 								return RtConvertToString(value);
 						}
@@ -1034,7 +1040,7 @@ namespace Neo.IronLua
 					if (typeinfoTo.BaseType == typeof(MulticastDelegate) && typeinfoTo.BaseType == typeinfoFrom.BaseType)
 						return RtConvertDelegate(toType, (Delegate)value);
 					else if (toType.IsArray && fromType.IsArray)
-						return RtConvertArray((Array)value, toType.GetElementType());
+						return RtConvertArray((Array)value, toType.GetElementType(), module);
 					else
 					{
 						var tcFrom = LuaEmit.GetTypeCode(fromType);
@@ -1046,7 +1052,7 @@ namespace Neo.IronLua
 							else
 							{
 								var methodInfo = RtConvertValueDynamicMethodInfo.MakeGenericMethod(toType);
-								return methodInfo.Invoke(null, new object[] { value });
+								return methodInfo.Invoke(null, new object[] { value, module });
 							}
 						}
 						else
@@ -1178,8 +1184,9 @@ namespace Neo.IronLua
 		/// <param name="startAt"></param>
 		/// <param name="typeElementType">Type of the elements of the result array.</param>
 		/// <param name="allowArray">A single matching CLR array can supply the parameter in normal form.</param>
+		/// <param name="module">Calling module for element conversions.</param>
 		/// <returns></returns>
-		internal static Array RtGetValues(ILuaValues v, int startAt, Type typeElementType, bool allowArray)
+		internal static Array RtGetValues(ILuaValues v, int startAt, Type typeElementType, bool allowArray, Assembly module)
 		{
 			var values = v.Values;
 			var length = values.Length - startAt;
@@ -1190,7 +1197,7 @@ namespace Neo.IronLua
 			{
 				var r = Array.CreateInstance(typeElementType, length);
 				for (var i = 0; i < length; i++)
-					r.SetValue(RtConvertValue(values[i + startAt], typeElementType), i);
+					r.SetValue(RtConvertValue(values[i + startAt], typeElementType, module), i);
 				return r;
 			}
 			else
@@ -1201,8 +1208,9 @@ namespace Neo.IronLua
 		/// <param name="args"></param>
 		/// <param name="v"></param>
 		/// <param name="typeArray"></param>
+		/// <param name="module">Calling module for element conversions.</param>
 		/// <returns></returns>
-		internal static Array RtCombineArrayWithValues(Array args, ILuaValues v, Type typeArray)
+		internal static Array RtCombineArrayWithValues(Array args, ILuaValues v, Type typeArray, Assembly module)
 		{
 			var values = v.Values;
 			var argsLength = args.Length;
@@ -1216,12 +1224,12 @@ namespace Neo.IronLua
 
 			// add the result
 			for (var i = 0; i < valuesLength; i++)
-				r.SetValue(RtConvertValue(values[i], typeArray), argsLength + i);
+				r.SetValue(RtConvertValue(values[i], typeArray, module), argsLength + i);
 
 			return r;
 		} // func CombineArrayWithValues
 
-		internal static Array RtConvertArray(Array src, Type typeArray)
+		internal static Array RtConvertArray(Array src, Type typeArray, Assembly module)
 		{
 			if (src == null)
 				return Array.CreateInstance(typeArray, 0);
@@ -1230,7 +1238,7 @@ namespace Neo.IronLua
 				var r = Array.CreateInstance(typeArray, src.Length);
 
 				for (var i = 0; i < src.Length; i++)
-					r.SetValue(RtConvertValue(src.GetValue(i), typeArray), i);
+					r.SetValue(RtConvertValue(src.GetValue(i), typeArray, module), i);
 
 				return r;
 			}
@@ -1439,7 +1447,7 @@ namespace Neo.IronLua
 
 		#region -- RtInitArray --------------------------------------------------------
 
-		internal static object RtInitArray(Type elementType, object value)
+		internal static object RtInitArray(Type elementType, object value, Assembly module)
 		{
 			if (value is LuaTable t) // only the array part
 			{
@@ -1450,7 +1458,7 @@ namespace Neo.IronLua
 
 				// copy the values
 				for (var i = 0; i < length; i++)
-					r.SetValue(RtConvertValue(t[i + 1], elementType), i);
+					r.SetValue(RtConvertValue(t[i + 1], elementType, module), i);
 
 				return r;
 			}
@@ -1470,13 +1478,13 @@ namespace Neo.IronLua
 			}
 		} // func RtInitArray
 
-		internal static object RtInitArray(Type elementType, object[] values)
+		internal static object RtInitArray(Type elementType, object[] values, Assembly module)
 		{
 			var r = Array.CreateInstance(elementType, values.Length);
 			if (values.Length > 0)
 			{
 				for (var i = 0; i < values.Length; i++)
-					r.SetValue(Lua.RtConvertValue(values[i], elementType), i);
+					r.SetValue(Lua.RtConvertValue(values[i], elementType, module), i);
 			}
 			return r;
 		} // func RtInitArray
