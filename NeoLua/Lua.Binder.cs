@@ -294,6 +294,15 @@ namespace Neo.IronLua
 					}
 					else
 					{
+						var callable = EnsureType(target.Expression, target.LimitType);
+						if (LuaStruct.HasStructSignature(target.LimitType))
+						{
+							invokeTarget = LuaStruct.Body(invokeTarget);
+							var body = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Body), null, callable);
+							restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+								Expression.TypeEqual(body, invokeTarget.GetType())));
+							callable = Expression.Convert(body, invokeTarget.GetType());
+						}
 						var method = invokeTarget.GetMethodInfo();
 						var methodParameters = method.GetParameters();
 						// The same Func<object[], LuaResult> may be a CLR delegate or a
@@ -307,7 +316,7 @@ namespace Neo.IronLua
 								method is System.Reflection.Emit.DynamicMethod ? dynamicMethod : Expression.Not(dynamicMethod)));
 						}
 						var parameters = (ParameterInfo[])null;
-						var mi = target.LimitType.GetTypeInfo().FindDeclaredMethod("Invoke", ReflectionFlag.Public | ReflectionFlag.Instance | ReflectionFlag.NoException | ReflectionFlag.NoArguments);
+						var mi = callable.Type.GetTypeInfo().FindDeclaredMethod("Invoke", ReflectionFlag.Public | ReflectionFlag.Instance | ReflectionFlag.NoException | ReflectionFlag.NoArguments);
 						if (mi != null)
 						{
 							var typeParameters = mi.GetParameters();
@@ -329,11 +338,11 @@ namespace Neo.IronLua
 						{
 							expr = EnsureType(
 								LuaEmit.BindParameter(lua,
-									_args => Expression.Invoke(EnsureType(target.Expression, target.LimitType), _args),
+									_args => Expression.Invoke(callable, _args),
 									parameters,
 									CallInfo,
 									args,
-									mo => mo.Expression, mo => mo.LimitType, false, EnsureType(target.Expression, target.LimitType)),
+									mo => mo.Expression, mo => mo.LimitType, false, callable),
 								typeof(object), true
 							);
 						}

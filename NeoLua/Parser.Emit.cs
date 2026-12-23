@@ -376,7 +376,7 @@ namespace Neo.IronLua
 					arguments.Expressions,
 					getExpressionFunction, getExpressionTypeFunction, true), tStart);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type))
+			else if (LuaEmit.IsDynamicType(instance.Type) || LuaStruct.HasStructSignature(instance.Type))
 			{
 				// fallback is a dynamic call
 				return EnsureInvokeResult(scope, tStart,

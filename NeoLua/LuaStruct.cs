@@ -10,6 +10,30 @@ namespace Neo.IronLua
 		private static readonly ConditionalWeakTable<object, object> snapshots = new();
 		private static readonly object marker = new();
 
+		// Keep a Lua entry point for annotated functions whose CLR signature copies structs.
+		private static readonly ConditionalWeakTable<Delegate, Delegate> bodies = new();
+
+		internal static T Callback<T>(T callback, Delegate body) where T : Delegate
+		{
+			bodies.Add(callback, body);
+			return callback;
+		}
+
+		internal static Delegate Body(Delegate callback)
+			=> bodies.TryGetValue(callback, out var body) ? body : callback;
+
+		internal static bool HasStructSignature(Type type)
+		{
+			if (!typeof(Delegate).IsAssignableFrom(type) || type.GetMethod("Invoke") is not System.Reflection.MethodInfo invoke)
+				return false;
+			if (IsStruct(invoke.ReturnType))
+				return true;
+			foreach (var p in invoke.GetParameters())
+				if (IsStruct(p.ParameterType))
+					return true;
+			return false;
+		}
+
 		internal static bool IsStruct(Type type)
 			=> type.IsValueType && !type.IsPrimitive && !type.IsEnum && !type.IsByRefLike
 				&& type != typeof(void) && type != typeof(decimal);

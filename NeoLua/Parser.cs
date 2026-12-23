@@ -71,7 +71,7 @@ namespace Neo.IronLua
 
 			/// <summary>Creates a new variable in the current scope.</summary>
 			/// <param name="type">Type of the variable</param>
-			/// <param name="sName">Name of the variable</param>
+			/// <param name="name">Name of the variable</param>
 			/// <returns>The expression that represents the access to the variable.</returns>
 			public ParameterExpression CreateLocal(Type type, string name)
 			{
@@ -291,6 +291,7 @@ namespace Neo.IronLua
 			public bool EmitExpressionDebug => (EmitDebug & LuaDebugLevel.Expression) != 0;
 			/// <summary>Return type of the current Lambda-Scope</summary>
 			public virtual Type ReturnType => parent.ReturnType;
+			public virtual Type StructReturnType => parent.StructReturnType;
 			/// <summary></summary>
 			public ParameterExpression[] Variables => variables?.ToArray() ?? Array.Empty<ParameterExpression>();
 
@@ -430,6 +431,30 @@ namespace Neo.IronLua
 			} // prop ReturnLabel
 
 			public override Type ReturnType => returnLabel.Type;
+			public override Type StructReturnType => structReturnType;
+			private Type structReturnType;
+
+			public void SetLuaReturnType(Type type)
+			{
+				if (LuaStruct.IsStruct(type))
+				{
+					structReturnType = type;
+					ResetReturnLabel(typeof(object), Lua.EnsureType(Expression.Default(type), typeof(object)));
+				}
+				else
+					ResetReturnLabel(type, null);
+			}
+
+			public ParameterExpression RegisterLuaParameter(Type type, Token name)
+			{
+				if (!LuaStruct.IsStruct(type))
+					return RegisterParameter(type, name.Value);
+
+				var local = CreateLocal(type, name.Value);
+				RegisterVariableOrConst(name.Value, local);
+				AddExpression(AssignLocal(this, name, local, local));
+				return local;
+			}
 		} // class LambdaScope
 
 		#endregion
@@ -579,18 +604,7 @@ namespace Neo.IronLua
 					return MemberSetExpression(scope.Runtime, Position, Instance, Member, MethodMember, exprToSet);
 				else if (Instance != null && Member is null && Indices is null && Arguments is null && Instance is ParameterExpression)
 				{
-					var declared = scope.GetStructType((ParameterExpression)Instance);
-					if (declared == null)
-						expr = Expression.Assign(Instance, ConvertExpression(scope.Runtime, Position, exprToSet, Instance.Type));
-					else
-					{
-						var value = Expression.Variable(typeof(object));
-						var input = ConvertExpression(scope.Runtime, Position, exprToSet, typeof(object));
-						var converted = Lua.EnsureType(ConvertExpression(scope.Runtime, Position, value, declared), typeof(object));
-						expr = Expression.Block(new[] { value },
-							Expression.Assign(value, input),
-							Expression.Assign(Instance, Expression.Condition(Expression.TypeIs(value, declared), value, converted)));
-					}
+					expr = AssignLocal(scope, Position, (ParameterExpression)Instance, exprToSet);
 				}
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
@@ -822,12 +836,15 @@ namespace Neo.IronLua
 				{
 					var exprList = new List<Expression>(ParseExpressionList(scope, code));
 
+					var first = scope.StructReturnType is Type declared
+						? CheckStructType(scope, code.Current, exprList[0], declared)
+						: ConvertExpression(scope.Runtime, code.Current, exprList[0], scope.ReturnType);
 					if (exprList.Count == 1)
-						exprReturnValue = ConvertExpression(scope.Runtime, code.Current, exprList[0], scope.ReturnType);
+						exprReturnValue = first;
 					else
 					{
 						var tmpVar = Expression.Variable(scope.ReturnType);
-						exprList[0] = Expression.Assign(tmpVar, ConvertExpression(scope.Runtime, code.Current, exprList[0], scope.ReturnType));
+						exprList[0] = Expression.Assign(tmpVar, first);
 						exprList.Add(tmpVar);
 						exprReturnValue = Expression.Block(scope.ReturnType, new ParameterExpression[] { tmpVar }, exprList);
 					}
@@ -839,6 +856,8 @@ namespace Neo.IronLua
 					exprReturnValue = Expression.Property(null, Lua.ResultEmptyPropertyInfo);
 				else if (scope.ReturnType.IsArray)
 					exprReturnValue = Expression.NewArrayInit(scope.ReturnType.GetElementType());
+				else if (scope.StructReturnType is Type declared)
+					exprReturnValue = Lua.EnsureType(Expression.Default(declared), typeof(object));
 				else
 					exprReturnValue = Expression.Default(scope.ReturnType);
 			}
@@ -975,6 +994,20 @@ namespace Neo.IronLua
 					return false;
 			}
 		}  // func ParseStatement
+
+		private static Expression CheckStructType(Scope scope, Token token, Expression input, Type declared)
+		{
+			var value = Expression.Variable(typeof(object));
+			var converted = Lua.EnsureType(ConvertExpression(scope.Runtime, token, value, declared), typeof(object));
+			return Expression.Block(new[] { value },
+				Expression.Assign(value, ConvertExpression(scope.Runtime, token, input, typeof(object))),
+				Expression.Condition(Expression.TypeIs(value, declared), value, converted));
+		}
+
+		private static Expression AssignLocal(Scope scope, Token token, ParameterExpression local, Expression input)
+			=> Expression.Assign(local, scope.GetStructType(local) is Type declared
+				? CheckStructType(scope, token, input, declared)
+				: ConvertExpression(scope.Runtime, token, input, local.Type));
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
 		{
@@ -2109,13 +2142,13 @@ namespace Neo.IronLua
 				var loopScope = new LoopScope(scope);
 				var loopVars = new List<ParameterExpression>
 				{
-					loopScope.RegisterVariable(typeLoopVar, tLoopVar.Value)
+					loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value))
 				};
 				while (code.Current.Typ == LuaToken.Comma)
 				{
 					code.Next();
 					ParseIdentifierAndType(scope, code, out tLoopVar, out typeLoopVar);
-					loopVars.Add(loopScope.RegisterVariable(typeLoopVar, tLoopVar.Value));
+					loopVars.Add(loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value)));
 				}
 
 				// get the loop expressions
@@ -2143,7 +2176,7 @@ namespace Neo.IronLua
 			// fetch the loop variable
 			var loopScope = new LoopScope(scope);
 			ParseIdentifierAndType(scope, code, out var tLoopVar, out var typeLoopVar);
-			var loopVar = loopScope.RegisterVariable(typeLoopVar, tLoopVar.Value);
+			var loopVar = loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value));
 
 			// get the enumerable expression
 			FetchToken(LuaToken.KwIn, code);
@@ -2154,7 +2187,7 @@ namespace Neo.IronLua
 			ParseBlock(loopScope, code);
 			FetchToken(LuaToken.KwEnd, code);
 
-			loopScope.InsertExpression(0, Expression.Assign(loopVar, ConvertExpression(scope.Runtime, tLoopVar, Expression.Property(varEnumerator, Lua.EnumeratorCurrentPropertyInfo), loopVar.Type)));
+			loopScope.InsertExpression(0, AssignLocal(loopScope, tLoopVar, loopVar, Expression.Property(varEnumerator, Lua.EnumeratorCurrentPropertyInfo)));
 			scope.AddExpression(
 				Expression.Block(new ParameterExpression[] { varEnumerable, varEnumerator, loopVar },
 				// local enumerable = exprEnum as IEnumerator
@@ -2248,7 +2281,7 @@ namespace Neo.IronLua
 
 			// local var1, ..., varn = tmp;
 			for (var i = 0; i < loopVars.Count; i++)
-				loopScope.InsertExpression(i, Expression.Assign(loopVars[i], ConvertExpression(loopScope.Runtime, tStart, GetResultExpression(loopScope.Runtime, tStart, varTmp, i), loopVars[i].Type)));
+				loopScope.InsertExpression(i, AssignLocal(loopScope, tStart, loopVars[i], GetResultExpression(loopScope.Runtime, tStart, varTmp, i)));
 
 			return Expression.Block(new ParameterExpression[] { varTmp, varFunc, varState, varVar },
 				// fill the local loop variables initial
@@ -2391,7 +2424,7 @@ namespace Neo.IronLua
 				else
 				{
 					ParseIdentifierAndType(scope, code, out var tName, out var typeArgument);
-					parameters.Add(scope.RegisterParameter(typeArgument, tName.Value));
+					parameters.Add(scope.RegisterLuaParameter(typeArgument, tName));
 
 					while (code.Current.Typ == LuaToken.Comma)
 					{
@@ -2405,7 +2438,7 @@ namespace Neo.IronLua
 						else
 						{
 							ParseIdentifierAndType(scope, code, out tName, out typeArgument);
-							parameters.Add(scope.RegisterParameter(typeArgument, tName.Value));
+							parameters.Add(scope.RegisterLuaParameter(typeArgument, tName));
 						}
 					}
 				}
@@ -2418,19 +2451,18 @@ namespace Neo.IronLua
 				var t = code.Current;
 				code.Next();
 				var typeResult = ParseType(scope, code, true);
-				scope.ResetReturnLabel(typeResult, null);
+				scope.SetLuaReturnType(typeResult);
 			}
 			else
 				scope.ResetReturnLabel(typeof(LuaResult), Expression.Property(null, Lua.ResultEmptyPropertyInfo));
 
-			// register the delegate
-			if (functionTypeCollected != null)
-			{
-				var functionType = scope.ReturnType == typeof(void)
-					? Expression.GetActionType((from p in parameters select p.Type).ToArray())
-					: Expression.GetFuncType((from p in parameters select p.Type).Concat(new Type[] { scope.ReturnType }).ToArray());
-				functionTypeCollected(functionType);
-			}
+			// Preserve the declared CLR delegate signature for host callbacks.
+			var signature = parameters.Select(p => scope.GetStructType(p) ?? p.Type).ToArray();
+			var resultType = scope.StructReturnType ?? scope.ReturnType;
+			var functionType = resultType == typeof(void)
+				? Expression.GetActionType(signature)
+				: Expression.GetFuncType(signature.Append(resultType).ToArray());
+			functionTypeCollected?.Invoke(functionType);
 
 			// Lese den Code-Block
 			ParseBlock(scope, code);
@@ -2440,7 +2472,17 @@ namespace Neo.IronLua
 				scope.ExpressionBlock,
 				(parent.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods ? Lua.RegisterUniqueName(name) : name,
 				parameters);
-			return Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda);
+			var registered = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda);
+			if (functionType == lambda.Type)
+				return registered;
+
+			// Lua calls retain boxed aliases. Only a CLR caller crosses the by-value boundary.
+			var body = Expression.Variable(lambda.Type);
+			var args = parameters.Select((p, i) => Expression.Parameter(signature[i], p.Name)).ToArray();
+			var invoke = Expression.Invoke(body, args.Select((p, i) => Lua.EnsureType(p, parameters[i].Type)));
+			var callback = Expression.Lambda(functionType, Lua.EnsureType(invoke, resultType), args);
+			return Expression.Block(new[] { body }, Expression.Assign(body, registered),
+				Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Callback), new[] { functionType }, callback, body));
 		} // proc ParseLamdaDefinition
 
 		private static void ParseLamdaDefinitionArgList(LambdaScope scope, List<ParameterExpression> parameters)

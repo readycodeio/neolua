@@ -121,6 +121,65 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		[DataRow("local function f(x : LuaDLR.Test.SnapshotIdentityTests.Point) return x end")]
+		[DataRow("local function f(x) : LuaDLR.Test.SnapshotIdentityTests.Point if x then return x end end")]
+		[DataRow("local function f(x : LuaDLR.Test.SnapshotIdentityTests.Point) : LuaDLR.Test.SnapshotIdentityTests.Point return x end")]
+		public void AnnotatedLuaFunctionsPreserveEditAliases(string declaration)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk($$"""
+				{{declaration}}
+				local edit = clone(h.Position)
+				local alias = f(edit)
+				alias.X = 7
+				local readonly = f(h.Position)
+				local ok = pcall(function() readonly.X = 8 end)
+				return rawequal(edit, alias), edit.X, ok, readonly.X
+				""", "alias.lua");
+			CollectionAssert.AreEqual(new object[] { true, 7, false, 1 }, result.Values);
+		}
+
+		[TestMethod]
+		public void TypedClrCallbackStillAcceptsLuaFunctionWithStructSignature()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["apply"] = new Func<Func<Point, Point>, int>(f => f(new Point { X = 5 }).X);
+			var result = env.DoChunk("""
+				local function f(x : LuaDLR.Test.SnapshotIdentityTests.Point) : LuaDLR.Test.SnapshotIdentityTests.Point
+					local edit = clone(x)
+					edit.X = edit.X + 2
+					return edit
+				end
+				return apply(f)
+				""", "callback.lua");
+			Assert.AreEqual(7, result[0]);
+		}
+
+		[TestMethod]
+		[DataRow("for i, v : LuaDLR.Test.SnapshotIdentityTests.Point in ipairs({edit}) do")]
+		[DataRow("for v : LuaDLR.Test.SnapshotIdentityTests.Point in pairs({[edit]=true}) do")]
+		[DataRow("foreach v : LuaDLR.Test.SnapshotIdentityTests.Point in items do")]
+		public void AnnotatingALoopVariablePreservesAliases(string loop)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["h"] = host;
+			env["items"] = new[] { host.Box };
+			var result = env.DoChunk($$"""
+				local edit = h.Box
+				{{loop}}
+					v.X = 8
+					return rawequal(edit, v), edit.X
+				end
+				""", "loop.lua");
+			CollectionAssert.AreEqual(new object[] { true, 8 }, result.Values);
+		}
+
+		[TestMethod]
 		public void NamedChunkArgumentRetainsHostBox()
 		{
 			using var lua = new Lua();
