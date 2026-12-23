@@ -552,9 +552,17 @@ namespace Neo.IronLua
 			return s.ToUpper();
 		} // func lower
 
-		// todo: pack
-		// todo: packsize
-		// todo: unpack
+		/// <summary>Pack values according to a Lua binary format.</summary>
+		public static string pack(this string format, [LuaArgumentList] params object[] args)
+			=> LuaPack.Pack(format, args);
+
+		/// <summary>Get the size in bytes of a fixed Lua binary format.</summary>
+		public static int packsize(this string format)
+			=> LuaPack.PackSize(format);
+
+		/// <summary>Unpack data and return the fields followed by the next one-based position.</summary>
+		public static LuaResult unpack(this string format, [LuaArgumentList] params object[] args)
+			=> LuaPack.Unpack(format, args);
 
 		/// <summary>Set this member to <c>false</c> to use native (.net) regex syntax.</summary>
 		public static bool __TranslateRegEx { get { return translateRegEx; } set { translateRegEx = value; } }
