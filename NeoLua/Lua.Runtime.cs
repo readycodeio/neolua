@@ -265,7 +265,7 @@ namespace Neo.IronLua
 			ParseNumberTypedMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtParseNumber), ReflectionFlag.None, typeof(string), typeof(Type));
 			RuntimeLengthMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtLength), ReflectionFlag.None | ReflectionFlag.NoArguments);
 			ConvertValueMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertValue), ReflectionFlag.None, typeof(object), typeof(Type));
-			GetValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtGetValues), ReflectionFlag.None, typeof(ILuaValues), typeof(int), typeof(Type));
+			GetValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtGetValues), ReflectionFlag.None, typeof(ILuaValues), typeof(int), typeof(Type), typeof(bool));
 			CombineArrayWithValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtCombineArrayWithValues), ReflectionFlag.None, typeof(Array), typeof(ILuaValues), typeof(Type));
 			ConvertArrayMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertArray), ReflectionFlag.None, typeof(Array), typeof(Type));
 			TableSetObjectsMethod = tiLua.FindDeclaredMethod(nameof(Lua.RtTableSetObjects), ReflectionFlag.None, typeof(LuaTable), typeof(object), typeof(int));
@@ -1186,11 +1186,15 @@ namespace Neo.IronLua
 		/// <param name="v"></param>
 		/// <param name="startAt"></param>
 		/// <param name="typeElementType">Type of the elements of the result array.</param>
+		/// <param name="allowArray">A single matching CLR array can supply the parameter in normal form.</param>
 		/// <returns></returns>
-		internal static Array RtGetValues(ILuaValues v, int startAt, Type typeElementType)
+		internal static Array RtGetValues(ILuaValues v, int startAt, Type typeElementType, bool allowArray)
 		{
 			var values = v.Values;
 			var length = values.Length - startAt;
+			if (allowArray && length == 1 && values[startAt] is Array array &&
+				ClrOverload.CanConvert(array.GetType(), typeElementType.MakeArrayType()))
+				return array;
 			if (length > 0)
 			{
 				var r = Array.CreateInstance(typeElementType, length);

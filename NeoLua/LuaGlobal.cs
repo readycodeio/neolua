@@ -768,7 +768,7 @@ namespace Neo.IronLua
 		/// <param name="values"></param>
 		/// <returns></returns>
 		[LuaMember("select")]
-		public static LuaResult LuaSelect(string index, params object[] values)
+		public static LuaResult LuaSelect(string index, [LuaArgumentList] params object[] values)
 		{
 			if (index == "#")
 				return new LuaResult(values.Length);
