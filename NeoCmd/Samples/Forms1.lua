@@ -11,7 +11,9 @@ local iClicked : int = 0;
 
 Application:EnableVisualStyles();
 
-do (frm : Form, cmd : Button = Form(), Button())
+do
+	local frm : Form <close> = Form()
+	local cmd : Button <close> = Button()
 	frm.Text = 'Hallo Welt!';
 	cmd.Text = 'Click';
 	cmd.Left = 16;

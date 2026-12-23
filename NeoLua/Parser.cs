@@ -1949,7 +1949,16 @@ namespace Neo.IronLua
 			}
 
 			if (access.Arguments.Count == 1)
-				return parent.MakeArrayLuaType(1, false);
+			{
+				try
+				{
+					return parent.MakeArrayLuaType(1, false);
+				}
+				catch (TypeLoadException) // Let Lua handle invalid element types at execution time.
+				{
+					return null;
+				}
+			}
 			var args = new LuaType[access.Arguments.Count - 1];
 			for (var i = 0; i < args.Length; i++)
 			{

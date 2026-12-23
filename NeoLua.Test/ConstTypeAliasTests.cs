@@ -50,6 +50,32 @@ namespace LuaDLR.Test
 				""", 7);
 
 		[TestMethod]
+		[DataRow("clr.System.Void[]")]
+		[DataRow("clr.System.Span[clr.System.Int32][]")]
+		public void InvalidArrayTypesFailInsidePcall(string array)
+			=> TestCode($$"""
+				local ok, err = pcall(function()
+					local p <const> = {{array}}
+					return p
+				end)
+				return ok, type(err)
+				""", false, "string");
+
+		[TestMethod]
+		public void TypedCloseLocalsUseTypeAliases()
+			=> TestCode("""
+				local Stream <const> = clr.System.IO.MemoryStream
+				local a, b
+				do
+					local first : Stream <close> = Stream()
+					local second : Stream <close> = Stream()
+					a, b = first, second
+					assert(a.CanRead and b.CanRead)
+				end
+				return a.CanRead, b.CanRead
+				""", false, false);
+
+		[TestMethod]
 		public void TypeAliasIsStillAValue()
 			=> TestCode("""
 				local SB <const> = clr.System.Text.StringBuilder
