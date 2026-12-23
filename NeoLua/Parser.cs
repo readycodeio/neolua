@@ -2116,11 +2116,18 @@ namespace Neo.IronLua
 			// fetch the loop variable
 			var loopScope = new LoopScope(scope);
 			ParseIdentifierAndType(scope, code, out var tLoopVar, out var typeLoopVar);
-			var loopVar = loopScope.RegisterVariable(typeLoopVar, tLoopVar.Value);
 
 			// get the enumerable expression
 			FetchToken(LuaToken.KwIn, code);
-			var exprEnum = Lua.EnsureType(ParseExpression(scope, code, InvokeResult.None, scope.EmitExpressionDebug), typeof(object));
+			var exprSource = ParseExpression(scope, code, InvokeResult.None, scope.EmitExpressionDebug);
+			if (typeLoopVar == typeof(object) && ForEachPattern.Find(exprSource.Type) is { } pattern)
+			{
+				ParsePatternLoop(scope, loopScope, code, tLoopVar, exprSource, pattern);
+				return;
+			}
+
+			var loopVar = loopScope.RegisterVariable(typeLoopVar, tLoopVar.Value);
+			var exprEnum = Lua.EnsureType(exprSource, typeof(object));
 
 			// parse the loop body
 			FetchToken(LuaToken.KwDo, code);
@@ -2163,6 +2170,36 @@ namespace Neo.IronLua
 				)
 			));
 		} // proc ParseForEachLoop
+
+		// The loop C# writes for a type it knows: nothing goes through an interface and the variable has the type of Current,
+		// so neither is boxed and either may be a ref struct.
+		private static void ParsePatternLoop(Scope scope, LoopScope loopScope, ILuaLexer code, Token tLoopVar, Expression exprSource, ForEachPattern pattern)
+		{
+			var varEnumerator = Expression.Variable(pattern.GetEnumerator.ReturnType, "$enumerator");
+			var loopVar = loopScope.RegisterVariable(pattern.Current.PropertyType, tLoopVar.Value);
+
+			FetchToken(LuaToken.KwDo, code);
+			ParseBlock(loopScope, code);
+			FetchToken(LuaToken.KwEnd, code);
+
+			loopScope.InsertExpression(0, Expression.Assign(loopVar, Expression.Property(varEnumerator, pattern.Current)));
+			Expression loop = Expression.Block(
+				Expression.Label(loopScope.ContinueLabel),
+				Expression.IfThenElse(Expression.Call(varEnumerator, pattern.MoveNext), Expression.Empty(), Expression.Goto(loopScope.BreakLabel)),
+				loopScope.ExpressionBlock,
+				Expression.Goto(loopScope.ContinueLabel),
+				Expression.Label(loopScope.BreakLabel)
+			);
+			if (pattern.Dispose != null)
+				loop = Expression.TryFinally(loop, Expression.Call(varEnumerator, pattern.Dispose));
+
+			scope.AddExpression(Expression.Block(new ParameterExpression[] { varEnumerator },
+				Expression.Assign(varEnumerator, pattern.GetEnumerator.IsStatic
+					? Expression.Call(pattern.GetEnumerator, exprSource)
+					: Expression.Call(exprSource, pattern.GetEnumerator)),
+				loop
+			));
+		} // proc ParsePatternLoop
 
 		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, ParameterExpression loopVar, Expression loopStart, Expression loopEnd, Expression loopStep)
 		{
