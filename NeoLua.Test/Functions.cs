@@ -427,7 +427,7 @@ return f()
 			var f = new TestDelegateConvert();
 			using (var l = new Lua())
 			{
-				// todo: signatur must be compatible (by .net rules), there is not convert of delegate parameters, that is provided by RtConvertValue
+				// TODO: Delegate signatures must be compatible under .NET rules. RtConvertValue does not convert delegate parameters here.
 				var g = l.CreateEnvironment();
 				TestResult(g.DoChunk(
 					Lines(

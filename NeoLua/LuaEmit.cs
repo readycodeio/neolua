@@ -1967,7 +1967,7 @@ namespace Neo.IronLua
 
 		private static Type LiftType(Type type1, LuaEmitTypeCode tc1, Type type2, LuaEmitTypeCode tc2, bool signed)
 		{
-			// Achtung: this code depends on the numeric representation of TypeCode
+			// This code depends on the numeric values of TypeCode.
 
 			if (IsFloatType(tc1) && IsFloatType(tc2)) // both are floats
 				return tc1 < tc2 ? type2 : type1; // -> use the higest

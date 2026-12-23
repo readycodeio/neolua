@@ -170,7 +170,7 @@ namespace NeoTest1
 
 //		private static void LinqTest2()
 //		{
-//			LuaType.RegisterTypeExtension(typeof(Enumerable)); // generic geht nicht
+//			LuaType.RegisterTypeExtension(typeof(Enumerable)); // Generic extensions do not work here.
 //			List<int> lst = new List<int>();
 //			lst.Add(1);
 //			lst.Add(2);

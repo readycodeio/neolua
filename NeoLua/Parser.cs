@@ -889,7 +889,7 @@ namespace Neo.IronLua
 					if (c.Key == "..." && c.Value.IsArray)
 						ParseLamdaDefinitionArgList(globalScope, parameters);
 					else
-						parameters.Add(globalScope.RegisterParameter(c.Value, c.Key)); // Add alle arguments
+						parameters.Add(globalScope.RegisterParameter(c.Value, c.Key)); // Register all arguments.
 				}
 			}
 
@@ -939,7 +939,7 @@ namespace Neo.IronLua
 
 		private static void ParseBlock(Scope scope, ILuaLexer code)
 		{
-			// Lese die Statement
+			// Parse the statements in the block.
 			var lastDebugInfo = -1;
 			var inLoop = true;
 			while (inLoop)
@@ -1447,7 +1447,7 @@ namespace Neo.IronLua
 			PrefixMemberInfo info;
 			switch (tStart.Typ)
 			{
-				case LuaToken.BracketOpen: // Parse eine Expression
+				case LuaToken.BracketOpen: // Parse a parenthesized expression.
 					{
 						code.Next();
 						var singleVarArg = code.Current.Typ == LuaToken.DotDotDot && code.LookAhead.Typ == LuaToken.BracketClose;
@@ -1507,7 +1507,7 @@ namespace Neo.IronLua
 					info = new PrefixMemberInfo(tStart, Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(string)), null, null, null);
 					break;
 
-				case LuaToken.Number: // Literal Zahl
+				case LuaToken.Number: // Numeric literal
 					info = new PrefixMemberInfo(tStart, ParseNumber(scope.Runtime, FetchToken(LuaToken.Number, code)), null, null, null);
 					break;
 
@@ -1586,25 +1586,25 @@ namespace Neo.IronLua
 						info.SetCall(scope, new ArgumentsList(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(object))));
 						break;
 
-					case LuaToken.Colon: // Methodenaufruf
+					case LuaToken.Colon: // Method call
 						code.Next();
 
-						// Lese den Namen um den Member zu belegen
+						// Read the method name after the colon.
 						info.GenerateGet(scope, InvokeResult.Object);
 						info.SetMember(FetchToken(LuaToken.Identifier, code), true);
 
-						// Parse die Parameter
+						// Parse the call arguments.
 						switch (code.Current.Typ)
 						{
-							case LuaToken.BracketOpen: // Argumentenliste
+							case LuaToken.BracketOpen: // Argument list
 								info.Arguments = ParseArgumentList(scope, code);
 								break;
 
-							case LuaToken.BracketCurlyOpen: // LuaTable als Argument
+							case LuaToken.BracketCurlyOpen: // Table constructor argument
 								info.Arguments = new ArgumentsList(ParseTableConstructor(scope, code));
 								break;
 
-							case LuaToken.String: // String als Argument
+							case LuaToken.String: // String literal argument
 								info.Arguments = new ArgumentsList(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(string)));
 								break;
 						}
@@ -1676,7 +1676,7 @@ namespace Neo.IronLua
 			{
 				yield return ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug);
 
-				// Noch eine Expression
+				// A comma introduces the next expression.
 				if (code.Current.Typ == LuaToken.Comma)
 					code.Next();
 				else
@@ -1853,7 +1853,7 @@ namespace Neo.IronLua
 				exprs.Add(ParseExpressionPlus(scope, code, InvokeResult.Object, ref doWrap));
 			}
 
-			// Erzeuge Concat
+			// Build the concatenation expression.
 			if (exprs.Count > 1)
 			{
 				doWrap |= true;
@@ -2444,10 +2444,10 @@ namespace Neo.IronLua
 			var stepVar = Expression.Variable(loopStep.Type, csStep);
 			var labelLoop = Expression.Label("#loop");
 
-			// Erzeuge CodeBlock
+			// Initialize the visible loop variable on each iteration.
 			loopScope.InsertExpression(0, Expression.Assign(loopVar, internLoopVar));
 
-			// Erzeuge den Schleifenblock
+			// Build the loop block.
 			return Expression.Block(new ParameterExpression[] { internLoopVar, endVar, stepVar },
 				Expression.Assign(internLoopVar, ConvertExpression(loopScope.Runtime, tStart, loopStart, internLoopVar.Type)),
 				Expression.Assign(endVar, loopEnd),
@@ -2521,7 +2521,7 @@ namespace Neo.IronLua
 			var target = scope.LookupLabel(null, csBreakLabel) ?? throw ParseError(token, "Break outside loop.");
 			scope.AddExpression(Expression.Goto(target));
 
-			// Optionales Semicolon
+			// Optional semicolon
 			FetchToken(LuaToken.Semicolon, code, true);
 		} // func ParseBreak
 
@@ -2612,7 +2612,7 @@ namespace Neo.IronLua
 			var parameters = new List<ParameterExpression>();
 			var scope = new LambdaScope(parent);
 
-			// Lese die Parameterliste ein
+			// Parse the parameter list.
 			FetchToken(LuaToken.BracketOpen, code);
 			if (hasSelfParameter)
 				parameters.Add(scope.RegisterParameter(typeof(object), "self"));
@@ -2667,7 +2667,7 @@ namespace Neo.IronLua
 			var functionType = Expression.GetDelegateType(signature.Append(resultType).ToArray());
 			functionTypeCollected?.Invoke(functionType);
 
-			// Lese den Code-Block
+			// Parse the function body.
 			ParseBlock(scope, code);
 
 			FetchToken(LuaToken.KwEnd, code);
