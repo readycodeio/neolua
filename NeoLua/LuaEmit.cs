@@ -778,10 +778,13 @@ namespace Neo.IronLua
 
 		public static Expression ConvertToSingleResultExpression(Expression expr, Type fromType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder)
 		{
-			// correct to the limit type
-			if (fromType == null)
-				fromType = expr.Type;
-			else if (expr.Type != fromType)
+			// A CLR object argument and a LuaResult slot both hold objects.
+			// Converting a boxed value to its limit type and back would break aliases.
+			if (expr.Type == typeof(object) && fromType?.IsValueType == true &&
+				(toType == typeof(object) || toType == typeof(LuaResult)))
+				return expr;
+
+			if (fromType != null && expr.Type != fromType)
 				expr = Expression.Convert(expr, fromType);
 
 			if (getDynamicConvertBinder != null)
