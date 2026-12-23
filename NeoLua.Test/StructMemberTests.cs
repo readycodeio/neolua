@@ -133,6 +133,63 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void SelectedOverloadsCannotShareTheWrongPermission()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var value = LuaStruct.Box(new Counter { Value = 6 });
+			env["read"] = new LuaMethod(value, typeof(Counter).GetMethod(nameof(Counter.Add), Type.EmptyTypes));
+			env["edit"] = new LuaMethod(value, typeof(Counter).GetMethod(nameof(Counter.Add), new[] { typeof(int) }));
+
+			var result = env.DoChunk("""
+				local function invoke(f) return f(1) end
+				local n = invoke(read)
+				local ok, message = pcall(invoke, edit)
+				return n, ok, message
+				""", "overloads.lua");
+
+			Assert.AreEqual(6, result[0]);
+			Assert.AreEqual(false, result[1]);
+			StringAssert.Contains((string)result[2], "Add");
+			Assert.AreEqual(6, ((Counter)value).Value);
+		}
+
+		[TestMethod]
+		public void TypedInterfaceDispatchUsesTheImplementingMembers()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var value = LuaStruct.Box(new Counter { Value = 6 });
+			env["value"] = value;
+			var result = env.DoChunk("""
+				local c : LuaDLR.Test.StructMemberTests.ICounter = value
+				local ok, message = pcall(function() c:Reset() end)
+				return ok, message, c:Read()
+				""", "interface.lua");
+			Assert.AreEqual(false, result[0]);
+			StringAssert.Contains((string)result[1], "Reset");
+			Assert.AreEqual(6, result[2]);
+			Assert.AreEqual(6, ((Counter)value).Value);
+		}
+
+		[TestMethod]
+		public void TypedInterfaceDispatchPreservesWritableBoxes()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			object value = new Counter { Value = 6 };
+			env["value"] = value;
+			var result = env.DoChunk("""
+				local c : LuaDLR.Test.StructMemberTests.ICounter = value
+				c:Reset()
+				return c, c:Read()
+				""", "interface.lua");
+			Assert.AreSame(value, result[0]);
+			Assert.AreEqual(7, result[1]);
+			Assert.AreEqual(7, ((Counter)value).Value);
+		}
+
+		[TestMethod]
 		public void ExplicitReadonlyInterfaceImplementationRemainsCallable()
 		{
 			using var lua = new Lua();

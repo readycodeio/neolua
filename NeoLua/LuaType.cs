@@ -1982,8 +1982,14 @@ namespace Neo.IronLua
 
 		internal static BindingRestrictions BindInvokeRestrictions(Expression methodExpression, ILuaMethod methodValue)
 		{
-			// create the restrictions
-			//   expr.GetType() == methodValue.GetType() && expr.Type == methodValue.type && expr.Name == methodValue.Name && !args!
+			// Two selected overloads may share a name and have different permissions.
+			var sameMember = methodValue is LuaMethod selected
+				? Expression.Equal(
+					Expression.Property(Expression.Convert(methodExpression, typeof(LuaMethod)), Lua.MethodMethodPropertyInfo),
+					Expression.Constant(selected.Method, typeof(MethodInfo)))
+				: Expression.Equal(
+					Expression.Property(Expression.Convert(methodExpression, typeof(ILuaMethod)), Lua.MethodNamePropertyInfo),
+					Expression.Constant(methodValue.Name));
 			return BindingRestrictions.GetExpressionRestriction(
 					Expression.AndAlso(
 						Expression.TypeEqual(methodExpression, methodValue.GetType()), // exact type, to make a difference between overload and none overload
@@ -1992,10 +1998,7 @@ namespace Neo.IronLua
 								Expression.Property(Expression.Convert(methodExpression, typeof(ILuaMethod)), Lua.MethodTypePropertyInfo),
 								Expression.Constant(methodValue.Type)
 							),
-							Expression.Equal(
-								Expression.Property(Expression.Convert(methodExpression, typeof(ILuaMethod)), Lua.MethodNamePropertyInfo),
-								Expression.Constant(methodValue.Name)
-							)
+							sameMember
 						)
 					)
 				);
