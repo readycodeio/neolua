@@ -8,16 +8,40 @@ namespace Neo.IronLua
 	{
 		[ThreadStatic]
 		private static Exception current;
+		[ThreadStatic]
+		private static (Exception Error, object Value) handled;
 		private readonly Exception previous;
+		private readonly (Exception Error, object Value) previousHandled;
 
 		internal LuaErrorScope(Exception error)
 		{
 			previous = current;
 			current = error;
+			previousHandled = handled;
+			handled = default;
 		}
 
 		internal static Exception Current => current;
 
-		public void Dispose() => current = previous;
+		internal static LuaErrorScope EnterProtectedCall() => new(current);
+
+		// During unwinding the handler has already returned, so clr.exception
+		// must be restored while its result remains available to each __close.
+		internal static bool RecordHandled(Exception error, object value)
+		{
+			handled = (error, value);
+			return true;
+		}
+
+		internal static object UnwindValue(Exception error)
+			=> ReferenceEquals(handled.Error, error)
+				? handled.Value
+				: LuaGlobal.ErrorValue(LuaGlobal.Unwrap(error));
+
+		public void Dispose()
+		{
+			current = previous;
+			handled = previousHandled;
+		}
 	}
 }

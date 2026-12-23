@@ -117,6 +117,43 @@ namespace LuaDLR.Test
 				""", false, "cleanup", "BbodyAcleanup");
 
 		[TestMethod]
+		[DataRow(false, "HbodyBhandledAhandled")]
+		[DataRow(true, "HbodyBhandledHcleanupAhandled")]
+		public void MessageHandlerRunsBeforeEachUnwind(bool fail, string expected)
+			=> TestCode(Helpers + $$"""
+				local ok, err = xpcall(function()
+					local a <close> = resource('A')
+					local b <close> = resource('B')
+					b.fail = {{(fail ? "true" : "false")}}
+					error('body', 0)
+				end, function(e)
+					trace = trace .. 'H' .. e
+					return 'handled'
+				end)
+				return ok, err, trace
+				""", false, "handled", expected);
+
+		[TestMethod]
+		[DataRow("nil")]
+		[DataRow("false")]
+		[DataRow("{}")]
+		public void NestedCallsRestoreTheOuterHandlerResult(string result)
+			=> TestCode(Helpers + $$"""
+				local expected = {{result}}
+				local seen = 'unset'
+				local ok, err = xpcall(function()
+					local a <close> = setmetatable({}, {__close = function(_, e) seen = e end})
+					local b <close> = setmetatable({}, {__close = function(_, e)
+						xpcall(function() local c <close> = resource('C'); error('inner', 0) end,
+							function() return 'nested' end)
+						pcall(function() local d <close> = resource('D'); error('plain', 0) end)
+					end})
+					error('body', 0)
+				end, function() return expected end)
+				return ok, rawequal(err, expected), rawequal(seen, expected), trace, clr.exception
+				""", false, true, true, "CnestedDplain", null);
+
+		[TestMethod]
 		public void HandledFailureDoesNotLeakIntoNextIteration()
 			=> TestCode(Helpers + """
 				for i = 1, 2 do

@@ -976,14 +976,14 @@ namespace Neo.IronLua
 
 		private LuaResult ProtectedCall(object target, object handler, object[] args)
 		{
-			object result = null;
+			using var scope = LuaErrorScope.EnterProtectedCall();
 			try
 			{
 				return new LuaResult(true, InvokeDirect(target, args));
 			}
-			catch (Exception error) when (handler != null && HandleError(handler, error, out result))
+			catch (Exception error) when (handler != null && LuaErrorScope.RecordHandled(error, HandleError(handler, error)))
 			{
-				return new LuaResult(false, result);
+				return new LuaResult(false, LuaErrorScope.UnwindValue(error));
 			}
 			catch (Exception error)
 			{
@@ -993,7 +993,7 @@ namespace Neo.IronLua
 
 		// The filter runs before the failing stack unwinds. Retry a failing message
 		// handler iteratively, so a permanently broken handler cannot overflow the stack.
-		private bool HandleError(object handler, Exception error, out object result)
+		private object HandleError(object handler, Exception error)
 		{
 			for (var attempt = 0; attempt < 32; attempt++)
 			{
@@ -1001,16 +1001,14 @@ namespace Neo.IronLua
 				{
 					error = Unwrap(error);
 					using var scope = new LuaErrorScope(error);
-					result = InvokeDirect(handler, new[] { ErrorValue(error) })[0];
-					return true;
+					return InvokeDirect(handler, new[] { ErrorValue(error) })[0];
 				}
 				catch (Exception next)
 				{
 					error = next;
 				}
 			}
-			result = "error in error handling";
-			return true;
+			return "error in error handling";
 		}
 
 		/// <summary></summary>

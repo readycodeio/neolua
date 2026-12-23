@@ -190,8 +190,6 @@ namespace Neo.IronLua
 
 			private static Expression WithCleanup(ParameterExpression local, List<Expression> statements)
 			{
-				// A finally runs on jumps as well as fallthrough. Rethrow so an outer
-				// binding sees the original exception or a replacement raised by Close.
 				var value = Lua.EnsureType(local, typeof(object));
 				var noError = Expression.Default(typeof(Exception));
 				if (statements.Count == 0)
@@ -199,11 +197,14 @@ namespace Neo.IronLua
 
 				var error = Expression.Variable(typeof(Exception));
 				var caught = Expression.Parameter(typeof(Exception));
+				// Observe the exception without catching it. This lets xpcall run its
+				// message handler before the first finally starts closing resources.
+				var filter = Expression.Block(Expression.Assign(error, caught), Expression.Constant(false));
 				var cleanup = Expression.Call(typeof(LuaClose), nameof(LuaClose.Close), null, value, error);
 				return Expression.Block(new[] { error },
 					Expression.Assign(error, noError), // Reset on every iteration, including backward jumps.
 					Expression.TryCatchFinally(Expression.Block(typeof(void), statements), cleanup,
-						Expression.Catch(caught, Expression.Block(Expression.Assign(error, caught), Expression.Rethrow()))));
+						Expression.Catch(caught, Expression.Empty(), filter)));
 			}
 
 			// Nest the suffixes in source order. A backward jump re-enters the locals

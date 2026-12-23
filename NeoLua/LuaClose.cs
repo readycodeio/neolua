@@ -33,7 +33,7 @@ namespace Neo.IronLua
 			if (value is LuaTable table)
 			{
 				// Lua checks presence at declaration, then looks up the current handler at exit.
-				var reason = error == null ? null : LuaGlobal.ErrorValue(LuaGlobal.Unwrap(error));
+				var reason = error == null ? null : LuaErrorScope.UnwindValue(error);
 				table.InvokeDirect(GetCloser(table), new[] { table, reason });
 			}
 			else if (value is LuaFile file)
