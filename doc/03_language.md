@@ -49,22 +49,20 @@ If a class (e.g. LuaTable) implement's IDynamicMetaObjectProvider it will also g
 
 ## Dot vs. Colon
 
-The dot `.` stands for the get member operation, it will also succed, if the member is `nil` or doesn't exists.
-
-If you use the colon `:` it is a member call. You can also do member calls on properties, they just return the value as result. If the member doesn't exists,
-it will throw a runtime exception (on the `table` a member that has the value `nil` is a none existing value).
+Use `.` to read a table field. Use `:` to call it with the table as the first argument, named `self` in a method declaration.
 
 ```Lua
-t = { a = 42 }
-return t.a, -- 42
-	t:a, -- 42
-	t:a(), -- 42
-	t:a(23), -- 42
-	t.b, -- nil
-	t:b;  -- LuaRuntimeException
+local t = { value = 42 }
+function t:read() return self.value end
+
+local read = t.read
+return t:read(), t.read(t), read(t)  -- 42, 42, 42
 ```
 
-This will reduce the "Can not call nil object" exceptions.
+A colon call evaluates the receiver once and looks up the field before evaluating the arguments.
+Even a saved CLR method in a table receives the table as its first argument.
+Use `t.read` to retrieve the function and `t:read()` to call it. Bare `t:read` is a syntax error.
+Calling a non-callable field such as `t:value()` raises a runtime error.
 
 ## Keyword `cast`
 

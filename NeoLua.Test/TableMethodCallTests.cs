@@ -38,6 +38,47 @@ namespace LuaDLR.Test
 				""", true, true, 42);
 
 		[TestMethod]
+		[DataRow("t")]
+		[DataRow("t, 42")]
+		public void ParenthesizedVarargsUseFirstValueAsReceiver(string inputs)
+			=> TestCode($$"""
+				local t = {}
+				function t:f(x) return self == t, x end
+				local function g(...) return (...):f(42) end
+				return g({{inputs}})
+				""", true, 42);
+
+		[TestMethod]
+		[DataRow("1, 2", 1)]
+		[DataRow("", null)]
+		public void ParenthesizedVarargsSupplyExactlyOneArgument(string inputs, object first)
+			=> TestCode($$"""
+				local t = {}
+				function t:f(...) return select('#', ...), ... end
+				local function g(...) return t:f((...)) end
+				return g({{inputs}})
+				""", 1, first);
+
+		[TestMethod]
+		public void UnparenthesizedVarargsStillExpand()
+			=> TestCode("""
+				local t = {}
+				function t:f(...) return select('#', ...), ... end
+				local function g(...) return t:f(...) end
+				return g(1, 2)
+				""", 2, 1, 2);
+
+		[TestMethod]
+		public void ParenthesizedVarargsSelectOneValueBeforeIndexingAndReturning()
+			=> TestCode("""
+				local function head(...) return (...) end
+				local function first(...) return (...)[1], head(...) end
+				local t = { 7 }
+				local value, selected, extra = first(t, 2)
+				return value, selected == t, extra
+				""", 7, true, null);
+
+		[TestMethod]
 		public void SingleResultAssignmentUnwrapsNil()
 			=> TestCode("""
 				local t = {}

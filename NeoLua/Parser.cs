@@ -1425,8 +1425,12 @@ namespace Neo.IronLua
 				case LuaToken.BracketOpen: // Parse eine Expression
 					{
 						code.Next();
+						var singleVarArg = code.Current.Typ == LuaToken.DotDotDot && code.LookAhead.Typ == LuaToken.BracketClose;
 						var expr = ConvertObjectExpression(scope.Runtime, tStart, ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug));
 						FetchToken(LuaToken.BracketClose, code);
+						// (...) selects one value (nil for an empty list) before any suffix or call.
+						if (singleVarArg)
+							expr = GetResultExpression(scope.Runtime, tStart, expr, 0);
 
 						info = new PrefixMemberInfo(tStart, expr, null, null, null);
 					}
