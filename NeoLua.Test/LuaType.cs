@@ -363,8 +363,10 @@ namespace LuaDLR.Test
 				Delegate dlg1 = wl[LuaType.GetType(typeof(string))];
 				Delegate dlg2 = g.dochunk("return console.WriteLine[clr.System.String]");
 				Delegate dlg3 = g.dochunk("return console.WriteLine[]");
-				Assert.IsTrue(dlg1 == dlg2);
-				Assert.IsTrue(dlg3 != null);
+				// C# dynamic indexing retains the original overload resolution.
+				Assert.AreEqual(((LuaOverloadedMethod)wl).GetMethod(false, typeof(string)).Method, dlg1.Method);
+				Assert.AreEqual(typeof(Console).GetMethod(nameof(Console.WriteLine), new[] { typeof(string) }), dlg2.Method);
+				Assert.AreEqual(typeof(Console).GetMethod(nameof(Console.WriteLine), Type.EmptyTypes), dlg3.Method);
 			}
 		}
 

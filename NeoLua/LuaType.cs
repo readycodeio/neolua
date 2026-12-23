@@ -1840,6 +1840,11 @@ namespace Neo.IronLua
 			{
 			} // ctor
 
+			public override DynamicMetaObject BindGetIndex(GetIndexBinder binder, DynamicMetaObject[] indexes)
+				=> binder is Lua.LuaGetIndexBinder
+					? LuaOverloadedMethod.BindSignature(this, binder, indexes)
+					: base.BindGetIndex(binder, indexes);
+
 			public override DynamicMetaObject BindInvoke(InvokeBinder binder, DynamicMetaObject[] args)
 			{
 				var val = (LuaMethod)Value;
@@ -2067,6 +2072,9 @@ namespace Neo.IronLua
 				if (indexes.Length == 1 && indexes[0].LimitType == typeof(int))
 					return binder.FallbackGetIndex(this, indexes);
 
+				if (binder is Lua.LuaGetIndexBinder)
+					return BindSignature(this, binder, indexes);
+
 				// check, only types are allowed
 				if (indexes.Any(c => c.LimitType != typeof(LuaType) && !typeof(Type).GetTypeInfo().IsAssignableFrom(c.LimitType.GetTypeInfo())))
 				{
@@ -2184,6 +2192,92 @@ namespace Neo.IronLua
 		#endregion
 
 		#region -- GetDelegate, GetMethod ---------------------------------------------
+
+		// Lua method[type, ...] selects a declaration. Normal calls and C# indexers keep
+		// their existing overload resolution. Read the actual types at each execution.
+		internal static DynamicMetaObject BindSignature(DynamicMetaObject target, GetIndexBinder binder, DynamicMetaObject[] indexes)
+		{
+			if (indexes.Any(i => !i.HasValue))
+				return binder.Defer(target, indexes);
+
+			var signature = Expression.NewArrayInit(typeof(Type), indexes.Select((index, i) =>
+				Expression.Call(typeof(LuaOverloadedMethod), nameof(SignatureType), null,
+					Lua.EnsureType(index.Expression, typeof(object)), Expression.Constant(i + 1))));
+			return new DynamicMetaObject(
+				Expression.Call(typeof(LuaOverloadedMethod), nameof(SelectSignature), null,
+					Expression.Convert(target.Expression, typeof(ILuaMethod)), signature),
+				Lua.GetMethodSignatureRestriction(target, indexes));
+		}
+
+		private static Type SignatureType(object value, int position)
+			=> value switch
+			{
+				Type type => type,
+				LuaType luaType => luaType.Type ?? throw new LuaRuntimeException($"Unknown CLR type '{luaType.FullName}' at parameter {position}.", null),
+				_ => throw new LuaRuntimeException($"Expected CLR type at parameter {position}.", null)
+			};
+
+		private static LuaMethod SelectSignature(ILuaMethod target, Type[] signature)
+		{
+			string Description() => $"{target.Type}.{target.Name}({String.Join(", ", signature.Select(t => t.ToString()))})";
+
+			bool Matches(MethodInfo candidate)
+			{
+				if (candidate.ContainsGenericParameters)
+					return false;
+				var parameters = candidate.GetParameters();
+				var offset = candidate.IsStatic && target.Instance != null ? 1 : 0;
+				if (parameters.Length != signature.Length + offset)
+					return false;
+				for (var i = 0; i < signature.Length; i++)
+					if (parameters[i + offset].ParameterType != signature[i])
+						return false;
+				return true;
+			}
+
+			if (target is LuaMethod single)
+			{
+				if (Matches(single.Method))
+					return single;
+			}
+			else
+			{
+				var group = (LuaOverloadedMethod)target;
+				MethodInfo match = null;
+				foreach (var candidate in group.methods)
+				{
+					if (!Matches(candidate))
+						continue;
+					if (match == null)
+						match = candidate;
+					else if (Implementation(group.instance, match) != Implementation(group.instance, candidate))
+						throw new LuaRuntimeException($"Method signature {Description()} is ambiguous.", null);
+				}
+				if (match != null)
+					return new LuaMethod(group.instance, match, group.isMemberCall,
+						match.IsStatic && group.instance != null ? group.Type : group.instanceTargetType);
+			}
+
+			throw new LuaRuntimeException($"No exact overload for {Description()}.", null);
+		}
+
+		// Enumeration includes base declarations, overrides and implemented interfaces.
+		// Only different implementations of the same signature constitute ambiguity.
+		private static MethodInfo Implementation(object instance, MethodInfo method)
+		{
+			if (instance != null && method.DeclaringType.IsInterface)
+			{
+				// The CLR does not expose a generic interface map for vector arrays.
+				var type = instance.GetType();
+				if (type.IsSZArray && method.DeclaringType.IsGenericType)
+					return method;
+				var map = type.GetInterfaceMap(method.DeclaringType);
+				var i = Array.IndexOf(map.InterfaceMethods, method);
+				if (i >= 0)
+					method = map.TargetMethods[i];
+			}
+			return method.GetBaseDefinition();
+		}
 
 		private MethodInfo FindMethod(bool exactMatchesOnly, CallInfo callInfo, params Type[] types)
 		{
