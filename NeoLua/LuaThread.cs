@@ -56,6 +56,24 @@ namespace Neo.IronLua
 		private static List<LuaThread> luaThreads = new List<LuaThread>();
 
 		private readonly object target;
+		private readonly bool isMain;
+
+		private LuaThread() => isMain = true;
+
+		// The main thread has a Lua identity, but never starts a CLR task.
+		internal static LuaTable CreateLibrary()
+		{
+			var main = new LuaThread();
+			return new LuaTable
+			{
+				[nameof(create)] = (Func<object, LuaThread>)create,
+				[nameof(resume)] = (Func<LuaThread, object[], LuaResult>)resume,
+				[nameof(yield)] = (Func<object[], LuaResult>)yield,
+				[nameof(status)] = (Func<object, LuaResult>)status,
+				[nameof(wrap)] = (Func<Delegate, Func<object[], LuaResult>>)wrap,
+				[nameof(running)] = (Func<LuaResult>)(() => Running(main))
+			};
+		}
 		private readonly object lockThread = new object();
 		private LuaResult currentArguments = null;
 		private LuaResult currentYield = null;
@@ -116,6 +134,9 @@ namespace Neo.IronLua
 		/// <returns>Returns the <c>LuaThread</c> as an IAsyncResult.</returns>
 		public IAsyncResult BeginResume(object[] args)
 		{
+			if (isMain)
+				throw new InvalidOperationException("cannot resume non-suspended coroutine");
+
 			// Lock the resume to only one pair Begin/End
 			lock (lockThread)
 			{
@@ -191,7 +212,7 @@ namespace Neo.IronLua
 		/// <param name="args">Arguments, that will pass to the function-part</param>
 		/// <returns>Result of the function.</returns>
 		public LuaResult resume(object[] args)
-			=> EndResume(BeginResume(args));
+			=> isMain ? new LuaResult(false, "cannot resume non-suspended coroutine") : EndResume(BeginResume(args));
 		
 		/// <summary>Executes a part of the thread.</summary>
 		/// <param name="co">Thread, that should resume.</param>
@@ -299,7 +320,9 @@ namespace Neo.IronLua
 
 		/// <summary>Returns the running coroutine and a boolean if it is the main.</summary>
 		/// <returns></returns>
-		public static LuaResult running()
+		public static LuaResult running() => Running(null);
+
+		private static LuaResult Running(LuaThread main)
 		{
 			LuaThread t = null;
 			lock (luaThreads)
@@ -309,7 +332,7 @@ namespace Neo.IronLua
 			}
 
 			return t == null
-				? new LuaResult(null, true)
+				? new LuaResult(main, true)
 				: new LuaResult(t, false);
 		} // func running
 
@@ -318,6 +341,8 @@ namespace Neo.IronLua
 		{
 			get
 			{
+				if (isMain)
+					return (bool)running()[1] ? LuaThreadStatus.Running : LuaThreadStatus.Normal;
 				if (completed)
 					return LuaThreadStatus.Dead;
 				if (taskExecute is Task activeTask && activeTask.Id == Task.CurrentId)

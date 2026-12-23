@@ -372,7 +372,16 @@ namespace Neo.IronLua
 					if (digits.IsEmpty)
 						return null;
 					if (digits.ContainsAnyExceptInRange('0', '9'))
-						return RtParseNumber(number, useDouble, false, keepFloat: true);
+					{
+						// Parse decimal fractions once, with correct rounding even after %.99f.
+						// Restrict the alphabet first: TryParse also accepts NaN, infinity and trailing NULs.
+						if (digits.ContainsAnyExcept("0123456789.eE+-".AsSpan()))
+							return null;
+						const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+						if (useDouble)
+							return double.TryParse(text, style, CultureInfo.InvariantCulture, out var d) ? d : null;
+						return float.TryParse(text, style, CultureInfo.InvariantCulture, out var f) ? f : null;
+					}
 
 					// Only implicit decimal integers fall back to floating point on overflow.
 					if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))

@@ -83,10 +83,13 @@ namespace Neo.IronLua
 						text = text[..precision];
 					return flags.Contains('-') ? text.PadRight(width) : text.PadLeft(width);
 				}
-				case 'c':
+				case 'c' or 'p':
 				{
 					var (flags, width, _) = Parse(form, "-");
-					var text = ((char)(Integer(value, argument) & 255)).ToString();
+					var text = conversion == 'c'
+						? ((char)(Integer(value, argument) & 255)).ToString()
+						: value is null or bool || LuaEmit.IsLuaNumber(value.GetType())
+							? "(null)" : LuaGlobal.LuaObjectId(value);
 					return flags.Contains('-') ? text.PadRight(width) : text.PadLeft(width);
 				}
 				case 'd' or 'i' or 'u' or 'o' or 'x' or 'X':
@@ -121,7 +124,7 @@ namespace Neo.IronLua
 			var flags = form[1..i];
 			var width = form[i] == '0' ? 0 : ReadDigits(form, ref i);
 			var precision = -1;
-			if (form[i] == '.' && form[^1] != 'c')
+			if (form[i] == '.' && form[^1] is not ('c' or 'p'))
 			{
 				i++;
 				precision = ReadDigits(form, ref i);
@@ -141,17 +144,7 @@ namespace Neo.IronLua
 
 		private static object Number(object value, int argument)
 		{
-			var number = value;
-			if (value is string text)
-			{
-				// The runtime parser also accepts binary and octal prefixes outside Lua's grammar.
-				var digits = text.AsSpan().TrimStart();
-				if (!digits.IsEmpty && digits[0] is '-' or '+')
-					digits = digits[1..];
-				number = digits.StartsWith("0b", StringComparison.OrdinalIgnoreCase) ||
-					digits.StartsWith("0o", StringComparison.OrdinalIgnoreCase)
-					? null : Lua.RtParseLuaNumber(text, true);
-			}
+			var number = value is string text ? Lua.RtParseLuaNumber(text, true) : value;
 			if (number == null || !LuaEmit.IsLuaNumber(number.GetType()))
 				throw ArgumentError(argument, $"number expected, got {LuaGlobal.LuaTypeTest(value)}");
 			return number;

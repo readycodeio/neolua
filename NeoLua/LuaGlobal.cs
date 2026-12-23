@@ -868,8 +868,10 @@ namespace Neo.IronLua
 		private LuaFilePackage io = null;
 		private LuaLibraryPackage package = null;
 
+		private LuaTable coroutine;
+
 		[LuaMember("coroutine")]
-		private static dynamic LuaLibraryCoroutine => LuaType.GetType(typeof(LuaThread));
+		private LuaTable LuaLibraryCoroutine => coroutine ??= LuaThread.CreateLibrary();
 
 		[LuaMember("bit32")]
 		private static dynamic LuaLibraryBit32 => LuaType.GetType(typeof(LuaLibraryBit32));
