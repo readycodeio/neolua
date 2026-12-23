@@ -77,16 +77,28 @@ It is also possible to implement your own concept, for backtraces and debugging.
 
 ## Metatables and Metamethods
 
-Every lua table has a member, that holds the metatable (`__metatable`).
+Use `setmetatable` in Lua to attach a metatable. In C# use the `MetaTable`
+property on a statically typed `LuaTable`. The old `{ __metatable = ta }`
+shortcut now stores an ordinary table entry.
 
-```C#
+A non-nil `__metatable` entry in the attached metatable protects it. Lua's
+`getmetatable` returns the entry, even when it is `false`. Both `setmetatable`
+and `clone` reject a protected table. The C# property still exposes the actual
+metatable to the host.
+
+`clone(t)` returns a shallow copy of an ordinary table. It retains the same
+keys, nested values and metatable. It copies raw entries without calling
+metamethods. For nil, numbers, booleans and strings it returns the value
+unchanged. Missing arguments, functions, threads and host objects raise errors.
+
+```lua
 ta = { __add = function(a, b)
 		return a.v + b.v;
 	end
 };
 
-t1 = { __metatable = ta, v = 40 };
-t2 = { __metatable = ta, v = 2 };
+t1 = setmetatable({ v = 40 }, ta);
+t2 = setmetatable({ v = 2 }, ta);
 
 return t1 + t2;
 

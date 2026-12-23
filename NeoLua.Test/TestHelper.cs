@@ -114,9 +114,6 @@ namespace LuaDLR.Test
 
 			foreach (var tv in table)
 			{
-				if (String.Compare(tv.Key as string, LuaTable.csMetaTable) == 0)
-					continue;
-
 				var idx = Array.FindIndex(tvs, c => Object.Equals(tv.Key, c.Key));
 				if (idx == -1)
 				{

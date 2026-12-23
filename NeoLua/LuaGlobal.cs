@@ -507,12 +507,31 @@ namespace Neo.IronLua
 			RaiseLuaError(message, level);
 		} // proc LuaError
 
-		/// <summary></summary>
-		/// <param name="obj"></param>
-		/// <returns></returns>
-		[LuaMember("getmetatable")]
+		/// <summary>Returns the actual metatable for host code. Lua's getmetatable honors protection markers.</summary>
 		public static LuaTable LuaGetMetaTable(object obj)
 			=> obj is LuaTable t ? t.MetaTable : null;
+
+		[LuaMember("getmetatable")]
+		private static LuaResult LuaGetMetaTableResult(object obj)
+		{
+			var value = obj is LuaTable t ? t.MetaTableProtection ?? t.MetaTable : null;
+			return new LuaResult(LuaResult.CopyMode.None, new[] { value });
+		}
+
+		[LuaMember("clone")]
+		private static LuaResult LuaClone([LuaArgumentList] params object[] args)
+		{
+			if (args.Length == 0)
+				throw new LuaRuntimeException("bad argument #1 to 'clone' (value expected)", 1, true);
+
+			var value = args[0];
+			if (value is LuaTable table)
+				value = table.ShallowClone();
+			else if (value is not (null or string or bool) && !LuaEmit.IsLuaNumber(value.GetType()))
+				throw new LuaRuntimeException($"cannot clone a {LuaTypeTest(value)} value", 1, true);
+
+			return new LuaResult(LuaResult.CopyMode.None, new[] { value });
+		}
 
 		/// <summary></summary>
 		/// <param name="t"></param>
@@ -772,6 +791,8 @@ namespace Neo.IronLua
 		[LuaMember("setmetatable")]
 		public static LuaTable LuaSetMetaTable(LuaTable t, LuaTable metaTable)
 		{
+			if (t.MetaTableProtection != null)
+				throw new LuaRuntimeException("cannot change a protected metatable", 1, true);
 			t.MetaTable = metaTable;
 			return t;
 		} // proc LuaSetMetaTable

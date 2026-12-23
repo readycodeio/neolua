@@ -86,9 +86,8 @@ namespace Neo.IronLua
 	[DebuggerDisplay("{DebuggerDisplay,nq}")]
 	public class LuaTable : IDynamicMetaObjectProvider, INotifyPropertyChanged, IDictionary<object, object>
 	{
-		/// <summary>Member name of the metatable</summary>
+		/// <summary>Raw key in a metatable that controls Lua access to it.</summary>
 		public const string csMetaTable = "__metatable";
-		private const int hiddenMemberCount = 1; // do not enumerate __metatable
 
 		private const int indexNotFound = -1;
 		private const int removedIndex = -3;
@@ -796,7 +795,7 @@ namespace Neo.IronLua
 					if (arrayIndex < 0 || arrayIndex + Count > array.Length)
 						throw new ArgumentOutOfRangeException();
 
-					for (var i = hiddenMemberCount; i < t.entries.Length; i++)
+					for (var i = 0; i < t.entries.Length; i++)
 					{
 						if (t.entries[i].key is string memberName)
 							array[arrayIndex++] = memberName;
@@ -808,7 +807,7 @@ namespace Neo.IronLua
 				public IEnumerator<string> GetEnumerator()
 				{
 					var version = t.version;
-					for (var i = hiddenMemberCount; i < t.entries.Length; i++)
+					for (var i = 0; i < t.entries.Length; i++)
 					{
 						if (version != t.version)
 							throw new InvalidOperationException("table changed");
@@ -830,7 +829,7 @@ namespace Neo.IronLua
 					=> throw new NotSupportedException();
 
 				/// <summary></summary>
-				public int Count => t.memberCount - hiddenMemberCount;
+				public int Count => t.memberCount;
 				/// <summary>Always true</summary>
 				public bool IsReadOnly => true;
 			} // class LuaTableStringKeyCollection
@@ -871,7 +870,7 @@ namespace Neo.IronLua
 					if (arrayIndex < 0 || arrayIndex + Count > array.Length)
 						throw new ArgumentOutOfRangeException();
 
-					for (var i = hiddenMemberCount; i < t.entries.Length; i++)
+					for (var i = 0; i < t.entries.Length; i++)
 					{
 						if (t.entries[i].key is string)
 							array[arrayIndex++] = t.entries[i].value;
@@ -883,7 +882,7 @@ namespace Neo.IronLua
 				public IEnumerator<object> GetEnumerator()
 				{
 					var version = t.version;
-					for (var i = hiddenMemberCount; i < t.entries.Length; i++)
+					for (var i = 0; i < t.entries.Length; i++)
 					{
 						if (version != t.version)
 							throw new InvalidOperationException("table changed");
@@ -905,7 +904,7 @@ namespace Neo.IronLua
 					=> throw new NotSupportedException();
 
 				/// <summary></summary>
-				public int Count => t.memberCount - hiddenMemberCount;
+				public int Count => t.memberCount;
 				/// <summary>Always true</summary>
 				public bool IsReadOnly => true;
 			} // class LuaTableStringValueCollection
@@ -987,7 +986,7 @@ namespace Neo.IronLua
 			public void CopyTo(KeyValuePair<string, object>[] array, int arrayIndex)
 				=> table.MembersCopyTo(array, arrayIndex);
 
-			public int Count => table.memberCount - hiddenMemberCount;
+			public int Count => table.memberCount;
 			public bool IsReadOnly => false;
 
 			#endregion
@@ -1275,16 +1274,6 @@ namespace Neo.IronLua
 				// collect the type information
 				var collected = new List<LuaCollectedMember>();
 				Collect(type, collected);
-
-				// metatable must be first
-				var index = collected.FindIndex(c => String.CompareOrdinal(c.MemberName, csMetaTable) == 0);
-				if (index == -1)
-					throw new InvalidOperationException();
-				else if (index > 0)
-				{
-					collected.Insert(0, collected[index]);
-					collected.RemoveAt(index + 1);
-				}
 
 				// create the defines
 				this.defines = CreateDefines(collected);
@@ -2244,10 +2233,10 @@ namespace Neo.IronLua
 
 		private void MembersCopyTo(KeyValuePair<string, object>[] array, int arrayIndex)
 		{
-			if (arrayIndex < 0 || arrayIndex + memberCount - hiddenMemberCount > array.Length)
+			if (arrayIndex < 0 || arrayIndex + memberCount > array.Length)
 				throw new ArgumentOutOfRangeException();
 
-			for (var i = hiddenMemberCount; i < entries.Length; i++)
+			for (var i = 0; i < entries.Length; i++)
 			{
 				if (entries[i].key is string member)
 					array[arrayIndex++] = new KeyValuePair<string, object>(member, entries[i].value);
@@ -2257,7 +2246,7 @@ namespace Neo.IronLua
 		private IEnumerator<KeyValuePair<string, object>> MembersGetEnumerator()
 		{
 			var version = this.version;
-			for (var i = hiddenMemberCount; i < entries.Length; i++)
+			for (var i = 0; i < entries.Length; i++)
 			{
 				if (version != this.version)
 					throw new InvalidOperationException();
@@ -2275,7 +2264,7 @@ namespace Neo.IronLua
 
 		private void ClearMembers()
 		{
-			for (var i = hiddenMemberCount; i < entries.Length; i++)
+			for (var i = 0; i < entries.Length; i++)
 			{
 				if (i < classDefinition.Count)
 				{
@@ -3201,7 +3190,7 @@ namespace Neo.IronLua
 						array[arrayIndex++] = i + 1;
 				}
 
-				for (var i = hiddenMemberCount; i < t.entries.Length; i++)
+				for (var i = 0; i < t.entries.Length; i++)
 				{
 					if (t.entries[i].IsLive)
 						array[arrayIndex++] = t.entries[i].key;
@@ -3222,7 +3211,7 @@ namespace Neo.IronLua
 					if (t.arrayList[i] != null)
 						yield return i + 1;
 				}
-				for (var i = hiddenMemberCount; i < t.entries.Length; i++)
+				for (var i = 0; i < t.entries.Length; i++)
 				{
 					if (version != t.version)
 						throw new InvalidOperationException("table changed");
@@ -3240,7 +3229,7 @@ namespace Neo.IronLua
 			void ICollection<object>.Clear() { throw new NotSupportedException(); }
 
 			/// <summary></summary>
-			public int Count => t.count - hiddenMemberCount;
+			public int Count => t.count;
 			/// <summary>Always true</summary>
 			public bool IsReadOnly => true;
 		} // class LuaTableHashKeyCollection
@@ -3271,7 +3260,7 @@ namespace Neo.IronLua
 						return true;
 				}
 
-				for (var i = hiddenMemberCount; i < t.classDefinition.Count; i++)
+				for (var i = 0; i < t.classDefinition.Count; i++)
 				{
 					if (comparerObject.Equals(t.GetClassMemberValue(i, t.entries[i].key, true), value))
 						return true;
@@ -3300,7 +3289,7 @@ namespace Neo.IronLua
 						array[arrayIndex++] = t.arrayList[i];
 				}
 
-				for (var i = hiddenMemberCount; i < t.classDefinition.Count; i++)
+				for (var i = 0; i < t.classDefinition.Count; i++)
 				{
 					array[arrayIndex++] = t.GetClassMemberValue(i, t.entries[i].key, true);
 				}
@@ -3327,7 +3316,7 @@ namespace Neo.IronLua
 						yield return t.arrayList[i];
 				}
 
-				for (var i = hiddenMemberCount; i < t.classDefinition.Count; i++)
+				for (var i = 0; i < t.classDefinition.Count; i++)
 				{
 					if (version != t.version)
 						throw new InvalidOperationException("table changed");
@@ -3353,7 +3342,7 @@ namespace Neo.IronLua
 			void ICollection<object>.Clear() { throw new NotSupportedException(); }
 
 			/// <summary></summary>
-			public int Count => t.count - hiddenMemberCount;
+			public int Count => t.count;
 			/// <summary>Always true</summary>
 			public bool IsReadOnly => true;
 		} // class LuaTableHashValueCollection
@@ -3443,7 +3432,7 @@ namespace Neo.IronLua
 			if (next is double d && LuaEmit.IsExactInteger(d))
 				return false;
 
-			var start = hiddenMemberCount;
+			var start = 0;
 			if (next == null || next is int n && n > 0 && n <= arrayList.Length)
 			{
 				for (var i = next == null ? 0 : (int)next; i < arrayList.Length; i++)
@@ -3458,7 +3447,7 @@ namespace Neo.IronLua
 			else
 			{
 				var entry = FindKey(next, GetKeyHashCode(next), includeDeleted: true);
-				if (entry < hiddenMemberCount)
+				if (entry < 0)
 					return false;
 				start = entry + 1;
 			}
@@ -3525,7 +3514,7 @@ namespace Neo.IronLua
 			}
 
 			// copy the class part
-			for (var i = hiddenMemberCount; i < classDefinition.Count; i++)
+			for (var i = 0; i < classDefinition.Count; i++)
 			{
 				object value = GetClassMemberValue(i, null, true);
 				if (value != null)
@@ -3540,7 +3529,7 @@ namespace Neo.IronLua
 			}
 		} // proc ICollection<KeyValuePair<object, object>>.CopyTo
 
-		int ICollection<KeyValuePair<object, object>>.Count => count - hiddenMemberCount;
+		int ICollection<KeyValuePair<object, object>>.Count => count;
 		bool ICollection<KeyValuePair<object, object>>.IsReadOnly => false;
 
 		#endregion
@@ -3564,7 +3553,7 @@ namespace Neo.IronLua
 			}
 
 			// enumerate the class part
-			for (int i = hiddenMemberCount; i < classDefinition.Count; i++)
+			for (int i = 0; i < classDefinition.Count; i++)
 			{
 				if (iVersion != this.version)
 					throw new InvalidOperationException();
@@ -3616,9 +3605,35 @@ namespace Neo.IronLua
 
 		/// <summary>Length if it is an array.</summary>
 		public int Length => arrayLength;
-		/// <summary>Access to the __metatable</summary>
-		[LuaMember(csMetaTable)]
+		/// <summary>The actual metatable. The Lua key __metatable is ordinary table data.</summary>
 		public LuaTable MetaTable { get => metaTable; set => metaTable = value; }
+
+		internal object MetaTableProtection => metaTable?.GetMemberValue(csMetaTable, rawGet: true);
+
+		internal LuaTable ShallowClone()
+		{
+			if (GetType() != typeof(LuaTable))
+				throw new LuaRuntimeException("cannot clone a host table", 1, true);
+			if (MetaTableProtection != null)
+				throw new LuaRuntimeException("cannot clone a table with a protected metatable", 1, true);
+
+			// Copy storage directly to preserve holes and method flags without triggering
+			// metamethods or sharing deleted-key cursors with the original.
+			var copy = new LuaTable
+			{
+				metaTable = metaTable,
+				arrayList = (object[])arrayList.Clone(),
+				arrayLength = arrayLength,
+				memberCount = memberCount
+			};
+			foreach (var entry in entries)
+			{
+				if (entry.IsLive)
+					copy.InsertValue(entry.key, entry.hashCode, entry.value, entry.isMethod);
+			}
+			copy.count = count; // includes both array and hash entries
+			return copy;
+		}
 
 		// -- Static --------------------------------------------------------------
 
