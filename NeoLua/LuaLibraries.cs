@@ -318,46 +318,68 @@ namespace Neo.IronLua
 			if (s == null || pattern == null)
 				return LuaResult.Empty;
 
-			if (init < 0)
-				init = s.Length + init + 1;
-			if (init <= 0)
-				init = 1;
-
-			if (plain)
+			var start = SearchStart(s, init);
+			// Lua also takes the literal path for patterns without special
+			// characters. In particular, a lone ')' is literal here.
+			if (plain || (translateRegEx && pattern.AsSpan().IndexOfAny("^$*+?.([%-") < 0))
 			{
-				var index = init - 1 > s.Length ? -1 : s.IndexOf(pattern, init - 1, StringComparison.Ordinal);
+				var index = start > s.Length ? -1 : s.IndexOf(pattern, start, StringComparison.Ordinal);
 				return index == -1 ? new LuaResult((object)null) : new LuaResult(index + 1, index + pattern.Length);
 			}
-			else
-			{
-				if (s.Length == 0)
-					return pattern.Length == 0 && init == 1 ? new LuaResult(1) : LuaResult.Empty;
-				if (pattern.Length == 0)
-					return LuaResult.Empty;
+			if (translateRegEx)
+				return Search(s, pattern, start, find: true);
 
-				// translate the regular expression
-				var tranlatedPattern = TranslateRegularExpression(pattern).Item1;
+			if (s.Length == 0)
+				return pattern.Length == 0 && start == 0 ? new LuaResult(1) : LuaResult.Empty;
+			if (pattern.Length == 0)
+				return LuaResult.Empty;
 
-				var r = new Regex(tranlatedPattern);
-				var m = r.Match(s, init - 1);
-				if (m.Success)
-				{
-					var result = new object[m.Groups.Count + 1]; // first group is all, so add 2 - 1
+			var m = new Regex(pattern).Match(s, start);
+			if (!m.Success)
+				return LuaResult.Empty;
 
-					// offset of the match
-					result[0] = m.Index + 1;
-					result[1] = m.Index + m.Length;
-
-					// copy the groups
-					for (var i = 1; i < m.Groups.Count; i++)
-						result[i + 1] = m.Groups[i].Value;
-
-					return result;
-				}
-				else
-					return LuaResult.Empty;
-			}
+			var result = new object[m.Groups.Count + 1];
+			result[0] = m.Index + 1;
+			result[1] = m.Index + m.Length;
+			for (var i = 1; i < m.Groups.Count; i++)
+				result[i + 1] = m.Groups[i].Value;
+			return result;
 		} // func find
+
+		private static int SearchStart(string s, int init)
+			=> init < 0 ? Math.Max(0, s.Length + init) : Math.Max(0, init - 1);
+
+		private static LuaResult Search(string s, string pattern, int start, bool find)
+		{
+			var matcher = new LuaPattern(s, pattern);
+			var anchor = pattern.StartsWith('^');
+			for (; start <= s.Length; start++)
+			{
+				var end = matcher.Match(start, anchor ? 1 : 0);
+				if (end >= 0)
+					return PatternResult(matcher, s, start, end, find);
+				if (anchor)
+					break;
+			}
+			return new LuaResult((object)null);
+		}
+
+		private static LuaResult PatternResult(LuaPattern matcher, string s, int start, int end, bool find)
+		{
+			if (!find && matcher.CaptureCount == 0)
+				return new LuaResult(s.Substring(start, end - start));
+
+			var offset = find ? 2 : 0;
+			var result = new object[offset + matcher.CaptureCount];
+			if (find)
+			{
+				result[0] = start + 1;
+				result[1] = end;
+			}
+			for (var i = 0; i < matcher.CaptureCount; i++)
+				result[offset + i] = matcher.Capture(i);
+			return result;
+		}
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.format </summary>
 		/// <param name="formatstring"></param>
@@ -374,37 +396,51 @@ namespace Neo.IronLua
 			if (e.MoveNext())
 			{
 				var m = (Match)e.Current;
-				return MatchResult(m, null);
+				return MatchResult(m);
 			}
 			else
 				return LuaResult.Empty;
 		} // func matchEnum
 
-		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.gmatch </summary>
+		/// <summary>Implementation of http://www.lua.org/manual/5.4/manual.html#pdf-string.gmatch </summary>
 		/// <param name="s"></param>
 		/// <param name="pattern"></param>
+		/// <param name="init"></param>
 		/// <returns></returns>
-		public static LuaResult gmatch(this string s, string pattern)
+		public static LuaResult gmatch(this string s, string pattern, int init = 1)
 		{
-			System.Collections.IEnumerator e;
-
-			// f,s,v
-			if (String.IsNullOrEmpty(s)
-				|| String.IsNullOrEmpty(pattern))
+			if (!translateRegEx)
 			{
-				e = Enumerable.Empty<object>().GetEnumerator();
-			}
-			else
-			{
-
-				// translate the regular expression
-				pattern = TranslateRegularExpression(pattern).Item1;
-
-				// Find Matches
-				e = Regex.Matches(s, pattern).GetEnumerator();
+				var e = String.IsNullOrEmpty(s) || String.IsNullOrEmpty(pattern)
+					? Enumerable.Empty<object>().GetEnumerator()
+					: Regex.Matches(s, pattern).GetEnumerator();
+				return new LuaResult(new Func<object, object, LuaResult>(MatchEnum), e, e);
 			}
 
-			return new LuaResult(new Func<object, object, LuaResult>(MatchEnum), e, e);
+			if (s == null || pattern == null)
+				return LuaResult.Empty;
+			var matcher = new LuaPattern(s, pattern);
+			var start = SearchStart(s, init);
+			var lastEnd = -1;
+
+			LuaResult Next(object state, object control)
+			{
+				for (; start <= s.Length; start++)
+				{
+					// gmatch treats '^' literally and excludes an empty match
+					// exactly at the end of the preceding match.
+					var end = matcher.Match(start);
+					if (end >= 0 && end != lastEnd)
+					{
+						var from = start;
+						start = lastEnd = end;
+						return PatternResult(matcher, s, from, end, find: false);
+					}
+				}
+				return LuaResult.Empty;
+			}
+
+			return new LuaResult(new Func<object, object, LuaResult>(Next));
 		} // func gmatch
 
 		#region -- class GSubMatchEvaluator -------------------------------------------
@@ -604,57 +640,31 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static LuaResult match(this string s, string pattern, int init = 1)
 		{
-			if (String.IsNullOrEmpty(s))
-				return LuaResult.Empty;
-			if (String.IsNullOrEmpty(pattern))
+			if (s == null || pattern == null)
 				return LuaResult.Empty;
 
-			// correct the init parameter
-			if (init < 0)
-				init = s.Length + init + 1;
-			if (init <= 0)
-				init = 1;
+			var start = SearchStart(s, init);
+			if (translateRegEx)
+				return Search(s, pattern, start, find: false);
 
-			// translate the regular expression
-			var trans = TranslateRegularExpression(pattern);
-
-			var r = new Regex(trans.Item1);
-			return MatchResult(r.Match(s, init - 1), trans.Item2);
+			if (s.Length == 0 || pattern.Length == 0)
+				return LuaResult.Empty;
+			return MatchResult(new Regex(pattern).Match(s, start));
 		} // func match
 
-		private static LuaResult MatchResult(Match m, bool[] indexReturn)
+		private static LuaResult MatchResult(Match m)
 		{
-			if (m.Success)
-			{
-				if (m.Groups.Count > 1) // the expression uses groups, return the groups
-				{
-					var result = new object[m.Groups.Count - 1];
-
-					for (var i = 1; i < m.Groups.Count; i++)
-						result[i - 1] = MatchCaptureValue(i, m.Groups[i], indexReturn);
-
-					return result;
-				}
-				else // no groups, return the captures
-				{
-					var result = new object[m.Captures.Count];
-
-					for (var i = 0; i < m.Captures.Count; i++)
-						result[i] = MatchCaptureValue(i, m.Captures[i], indexReturn);
-
-					return result;
-				}
-			}
-			else
+			if (!m.Success)
 				return LuaResult.Empty;
-		} // func MatchResult
+			if (m.Groups.Count == 1)
+				return new LuaResult(m.Value);
 
-		private static object MatchCaptureValue(int i, Capture capture, bool[] indexReturn)
-			=> indexReturn != null && i < indexReturn.Length && indexReturn[i] 
-			? (object)(capture.Index + 1) 
-			: capture.Value;
+			var result = new object[m.Groups.Count - 1];
+			for (var i = 1; i < m.Groups.Count; i++)
+				result[i - 1] = m.Groups[i].Value;
+			return result;
+		}
 
-	
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.rep </summary>
 		/// <param name="s"></param>
 		/// <param name="n"></param>
