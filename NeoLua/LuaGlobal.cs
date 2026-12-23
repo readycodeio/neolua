@@ -93,7 +93,7 @@ namespace Neo.IronLua
 		/// <returns>Return values of the stream.</returns>
 		public LuaResult DoChunk(TextReader tr, string name, params KeyValuePair<string, object>[] args)
 		{
-			// Erzeuge die Parameter
+			// Prepare the argument values and parameter types.
 			object[] callArgs;
 			KeyValuePair<string, Type>[] callTypes;
 			if (args != null)

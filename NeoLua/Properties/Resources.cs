@@ -1,0 +1,69 @@
+namespace Neo.IronLua.Properties
+{
+	internal static class Resources
+	{
+		internal const string rsBindConversionNotDefined = "No conversion defined from {0} to {1}.";
+		internal const string rsBindOperatorNotDefined = "No operator is defined for {1} {0} {2}.";
+		internal const string rsChunkNotCompiled = "Chunk is not compiled.";
+		internal const string rsClrGenericNoType = "No type for the generic argument {0}.";
+		internal const string rsClrGenericTypeExpected = "Clr type expected.";
+		internal const string rsCoroutineInvalidAR = "Argument ar must from the same LuaThread.";
+		internal const string rsCoroutineInvalidCO = "Argument co must be a LuaThread or a Thread.";
+		internal const string rsCoroutineNoBeginResume = "BeginResume is not called.";
+		internal const string rsCoroutineWrongThread = "Yield from wrong thread.";
+		internal const string rsDelegateCouldNotHaveOut = "Delegate must not have out parameters.";
+		internal const string rsExpressionNotEnumerable = "Expression is not enumerable.";
+		internal const string rsFileInvalidModeFormat = "Invalid mode format.";
+		internal const string rsFileNotReadable = "Can not read from file.";
+		internal const string rsFileNotSeekable = "File pointer can not set to a new position.";
+		internal const string rsFileNotWriteable = "Can not write into file.";
+		internal const string rsFormatError = "Can not format '{0}' to {1}.";
+		internal const string rsGlobalFunctionNotUnique = "Function '{0}' on type '{1}' already exists.";
+		internal const string rsIndexNotFound = "No index found for type '{0}'.";
+		internal const string rsInvokeNoDelegate = "Type '{0}' is not callable.";
+		internal const string rsMemberNotReadable = "'{0}:{1}' is not readable.";
+		internal const string rsMemberNotResolved = "'{0}:{1}' not found.";
+		internal const string rsMemberNotUnique = "'{0}:{1}' must be unique.";
+		internal const string rsMemberNotWritable = "'{0}:{1}' is not writable.";
+		internal const string rsMethodStaticMix = "Can not mix static and non-static methods ({0}).";
+		internal const string rsNilNotCallable = "Can not call nil value.";
+		internal const string rsNilOperatorError = "Operator is not defined for nil-values.";
+		internal const string rsNoLengthOperator = "No length for {0}.";
+		internal const string rsNullReference = "Object is nil.";
+		internal const string rsNumberExpected = "Number expected.";
+		internal const string rsParseAssignmentExpected = "Assignment expected.";
+		internal const string rsParseCatchVarTypeMustAssignableToException = "The argument type must be assignable to Exception (unexpected type: {0})";
+		internal const string rsParseConvertNumberError = "Number expected ('{0}' not converted).";
+		internal const string rsParseEof = "Current block is closed before end of file.";
+		internal const string rsParseExpressionNoResult = "Expression has no result.";
+		internal const string rsParseExpressionNotAssignable = "Expression is not assignable.";
+		internal const string rsParseInvalidArgList = "Named arguments specifications must appear after all fixed arguments have been specified.";
+		internal const string rsParseInvalidChar = "Unexpected char.";
+		internal const string rsParseInvalidComment = "Comment not closed.";
+		internal const string rsParseInvalidString = "NewLine in string constant.";
+		internal const string rsParseInvalidStringOpening = "Invalid long string delimiter.";
+		internal const string rsParseNoArgList = "No arglist defined.";
+		internal const string rsParseTypeRedef = "It is not allowed to redefine the type.";
+		internal const string rsParseUnexpectedToken = "Unexpected token '{0}'. '{1}' expected.";
+		internal const string rsParseUnexpectedTokenElse = "Unexpected token in Else-Statement";
+		internal const string rsParseUnexpectedTokenPrefix = "Literal, function or table-ctor expected.";
+		internal const string rsParseUnknownType = "Type '{0}' not found.";
+		internal const string rsStackTraceAt = " at ";
+		internal const string rsStackTraceInternal = " -- internal --";
+		internal const string rsStackTraceLine = " line ";
+		internal const string rsStackTraceUnknownMethod = "<unknown method>";
+		internal const string rsTableAddDuplicate = "There is already a value with the key '{0}'.";
+		internal const string rsTableCallMemberFailed = "Failed to call '{0}'.";
+		internal const string rsTableKeyNotNullable = "Nil is not a valid key.";
+		internal const string rsTableMethodExpected = "Methods must have a LuaTable as first parameter ('{0}').";
+		internal const string rsTableOperatorIncompatible = "Operator '{0}' is not compatible (expected {1}).";
+		internal const string rsTableOperatorNotFound = "Operator '{0}' is not defined for the table.";
+		internal const string rsTableRecursionLevelError = "Recursion level is to deep.";
+		internal const string rsTypeAliasInvalidName = "Name for type alias is invalid '{0}'.";
+		internal const string rsTypeExtentionInvalidMethod = "Method {0}.{1} must be static, public and needs at least one parameter.";
+		internal const string rsTypeExtentionInvalidType = "{0} is not static.";
+		internal const string rsTypeInvalidType = "'{0}' is a pointer or byref type. These types can not converted to a LuaType.";
+		internal const string rsTypeIsNotSupported = "The type \"{0}\" is not supported.";
+		internal const string rsTypeParseError = "Invalid type format for '{0}' (unexpected: {1} at {2}; expected: {3})";
+	}
+}

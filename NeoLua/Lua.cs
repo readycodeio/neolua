@@ -212,8 +212,8 @@ namespace Neo.IronLua
 		} // func CompileChunk
 
 		/// <summary>Create a code delegate without executing it.</summary>
-		/// <param name="tr">Inhalt</param>
-		/// <param name="name">Name der Datei</param>
+		/// <param name="tr">Reader for the Lua source.</param>
+		/// <param name="name">Source file name.</param>
 		/// <param name="options">Options for the compile process.</param>
 		/// <param name="args">Arguments for the code block.</param>
 		/// <returns>Compiled chunk.</returns>

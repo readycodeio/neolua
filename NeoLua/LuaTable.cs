@@ -654,8 +654,8 @@ namespace Neo.IronLua
 			{
 				// Automatic convert to a special type, only for classes and structure
 				var typeInfo = binder.Type.GetTypeInfo();
-				if (!typeInfo.IsPrimitive && // no primitiv
-					!typeInfo.IsAssignableFrom(Value.GetType().GetTypeInfo()) && // not assignable by defaut
+				if (!typeInfo.IsPrimitive && // Exclude primitive types.
+					!typeInfo.IsAssignableFrom(Value.GetType().GetTypeInfo()) && // Skip types that already accept this value.
 					binder.Type != typeof(LuaResult)) // no result
 				{
 					return new DynamicMetaObject(

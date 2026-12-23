@@ -276,20 +276,20 @@ namespace Neo.IronLua
 			this.index = index;
 		} // ctor
 
-		/// <summary>Umwandlung in ein übersichtliche Darstellung.</summary>
-		/// <returns>Zeichenfolge mit Inhalt</returns>
+		/// <summary>Formats the source position.</summary>
+		/// <returns>The line, column and index.</returns>
 		public override string ToString()
 			=> String.Format("({0}; {1}; {2})", Line, Col, Index);
 
-		/// <summary>Dateiname in der dieser Position sich befindet.</summary>
+		/// <summary>Name of the source file containing this position.</summary>
 		public string FileName => document.FileName;
 		/// <summary>Document where the token was found.</summary>
 		internal SymbolDocumentInfo Document => document;
-		/// <summary>Zeile, bei 1 beginnent.</summary>
+		/// <summary>One-based line number.</summary>
 		public int Line => line;
-		/// <summary>Spalte, bei 1 beginnent.</summary>
+		/// <summary>One-based column number.</summary>
 		public int Col => column;
-		/// <summary>Index bei 0 beginnend.</summary>
+		/// <summary>Zero-based character offset.</summary>
 		public long Index => index;
 	} // struct Position
 
@@ -300,18 +300,18 @@ namespace Neo.IronLua
 	/// <summary>Represents a token of the lua source file.</summary>
 	public class Token
 	{
-		// -- Position innerhalb der Datei --
+		// -- Source positions --
 		private readonly Position start;
 		private readonly Position end;
-		// -- Token-Wert --
+		// -- Token kind and value --
 		private readonly LuaToken kind;
 		private readonly string value;
 
-		/// <summary>Erzeugt einen Token.</summary>
-		/// <param name="kind">Type des Wertes.</param>
-		/// <param name="value">Der Wert.</param>
-		/// <param name="start">Beginn des Tokens</param>
-		/// <param name="end">Ende des Tokens</param>
+		/// <summary>Creates a token.</summary>
+		/// <param name="kind">Token kind.</param>
+		/// <param name="value">Token value.</param>
+		/// <param name="start">Start position.</param>
+		/// <param name="end">End position.</param>
 		internal Token(LuaToken kind, string value, Position start, Position end)
 		{
 			this.kind = kind;
@@ -320,21 +320,21 @@ namespace Neo.IronLua
 			this.value = value;
 		} // ctor
 
-		/// <summary>Umwandlung in ein übersichtliche Darstellung.</summary>
-		/// <returns>Zeichenfolge mit Inhalt</returns>
+		/// <summary>Formats the token for display.</summary>
+		/// <returns>The source range, token kind and value.</returns>
 		public override string ToString()
 			=> String.Format("[{0,4},{1,4} - {2,4},{3,4}] {4}='{5}'", Start.Line, Start.Col, End.Line, End.Col, Typ, Value);
 
-		/// <summary>Art des Wertes</summary>
+		/// <summary>Token kind.</summary>
 		public LuaToken Typ => kind;
-		/// <summary>Wert selbst</summary>
+		/// <summary>Token value.</summary>
 		public string Value => value;
 
-		/// <summary>Start des Tokens</summary>
+		/// <summary>Start position.</summary>
 		public Position Start => start;
-		/// <summary>Ende des Tokens</summary>
+		/// <summary>End position.</summary>
 		public Position End => end;
-		/// <summary>Länge des Tokens</summary>
+		/// <summary>Length of the token in the source.</summary>
 		public int Length { get { unchecked { return (int)(end.Index - start.Index); } } }
 	} // class Token
 
@@ -765,7 +765,7 @@ namespace Neo.IronLua
 
 		#endregion
 
-		#region -- Token Operationen --------------------------------------------------
+		#region -- Token operations --------------------------------------------------
 
 		private Token NextTokenWithSkipRules()
 		{
@@ -793,7 +793,7 @@ namespace Neo.IronLua
 		/// <summary>Reads the next token from the stream</summary>
 		public void Next()
 		{
-			if (tokens[0] == null) // Erstinitialisierung der Lookaheads notwendig
+			if (tokens[0] == null) // Initialize the lookahead tokens on the first read.
 			{
 				for (var i = 0; i < tokens.Length; i++)
 					tokens[i] = NextTokenWithSkipRules();
@@ -1134,9 +1134,9 @@ namespace Neo.IronLua
 							goto case 40;
 						break;
 					#endregion
-					#region -- 50 Kommentar -------------------------------------------
+					#region -- 50 Comment -------------------------------------------
 					case 50:
-						if (c == '-') // Kommentar
+						if (c == '-') // Comment
 							NextChar(51);
 						else
 							return CreateToken(LuaToken.Minus);
@@ -1385,7 +1385,7 @@ namespace Neo.IronLua
 			var search = 0;
 			var find = 0;
 
-			// Zähle die =
+			// Count the equals signs in the opening delimiter.
 			while (chars.Cur == '=')
 			{
 				chars.Next();
@@ -1402,7 +1402,7 @@ namespace Neo.IronLua
 			if (chars.Cur == '\n')
 				chars.Next();
 
-			// Suche das Ende
+			// Find the closing delimiter.
 			ReadChars:
 			while (chars.Cur != ']')
 			{
@@ -1414,7 +1414,7 @@ namespace Neo.IronLua
 					chars.Next();
 			}
 
-			// Zähle die =
+			// Count the equals signs in the candidate closing delimiter.
 			find = 0;
 			chars.Next();
 			while (chars.Cur == '=')

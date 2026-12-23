@@ -39,7 +39,7 @@ namespace Neo.IronLua
 		Line = 1,
 		/// <summary>Every expression is wrap by a DebugInfo (Column exact).</summary>
 		Expression = 2,
-		/// <summary>Registriert die Methoden</summary>
+		/// <summary>Register methods for debugging.</summary>
 		RegisterMethods = 4
 	} // enum LuaDebugLevel
 

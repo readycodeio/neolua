@@ -57,7 +57,7 @@ namespace Neo.IronLua
 		/// <param name="sTypeName">Name of the type.</param>
 		/// <returns></returns>
 		Type GetType(string sTypeName);
-		/// <summary>Versioninformation for the re-resolve of types.</summary>
+		/// <summary>Version used to determine when to resolve types again.</summary>
 		int Version { get; }
 	} // interface ILuaTypeResolver
 
@@ -542,7 +542,7 @@ namespace Neo.IronLua
 
 		private Dictionary<string, int> namespaceIndex = null; // Index to speed up the search in big namespaces
 		private List<MethodInfo> extensionMethods = null; // List of extension methods
-		private List<MethodInfo> genericExtensionMethods = null; // Liest of extension methods for the generic definition
+		private List<MethodInfo> genericExtensionMethods = null; // List of extension methods for the generic definition
 
 		#region -- Ctor/GetMetaObject -------------------------------------------------
 

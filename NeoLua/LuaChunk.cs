@@ -106,7 +106,7 @@ namespace Neo.IronLua
 				if (chunk == null)
 					return 0;
 
-				// Gib den Type zurück
+				// Determine how to measure the method's IL size.
 				var miChunk = chunk.GetMethodInfo();
 				var typeMethod = miChunk.GetType();
 				if (typeMethod == RuntimeMethodInfoType)
