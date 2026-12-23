@@ -627,7 +627,9 @@ namespace Neo.IronLua
 		public static LuaFile Create(string fileName, Encoding encoding)
 		{
 			var src = new FileStream(fileName, FileMode.Create, FileAccess.ReadWrite);
-			return new LuaTempFile(fileName, src, new StreamReader(src, encoding), new StreamWriter(src, encoding));
+			return new LuaTempFile(fileName, src,
+				new StreamReader(src, encoding, leaveOpen: true),
+				new StreamWriter(src, encoding, leaveOpen: true));
 		} // func Create
 	} // class LuaTempFile
 

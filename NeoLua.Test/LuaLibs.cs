@@ -57,7 +57,7 @@ namespace LuaDLR.Test
 		public void TestExecute04()
 		{
 			TestCode(Lines(
-				String.Format("do (f = io.popen([[{0}]], 'r+'))", GetEchoBatch()),
+				String.Format("do local f <close> = io.popen([[{0}]], 'r+')", GetEchoBatch()),
 				"  local s = '';",
 				"  while true do",
 				"    local l = f:read();",
@@ -76,7 +76,7 @@ namespace LuaDLR.Test
 		public void TestExecute05()
 		{
 			TestCode(Lines(
-				String.Format("do (f = io.popen([[{0}]], 'r+'))", GetEchoBatch()),
+				String.Format("do local f <close> = io.popen([[{0}]], 'r+')", GetEchoBatch()),
 				"  local s = '';",
 				"  for l in f:lines() do",
 				"    s = s .. '\\n' .. l;",

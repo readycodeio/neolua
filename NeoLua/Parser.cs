@@ -140,7 +140,7 @@ namespace Neo.IronLua
 
 			private Dictionary<string, LabelTarget> labels;
 			private List<(Token Name, LabelTarget Target, int Locals)> pendingGotos;
-			private Stack<(int Statements, int Locals)> labelPositions;
+			private Stack<(int Statements, int Locals, ParameterExpression Close)> boundaries;
 
 			private LabelTarget FindLabel(string name)
 			{
@@ -166,27 +166,73 @@ namespace Neo.IronLua
 				pendingGotos.Add((name, target, variables?.Count ?? 0));
 			}
 
-			// A backward jump re-enters the declarations after its label. Give those
-			// locals fresh storage without disturbing captured locals before the label.
-			private void CloseLabelScopes()
+			private void MarkBoundary(ParameterExpression close = null)
+				=> (boundaries ??= new Stack<(int, int, ParameterExpression)>()).Push((block.Count, variables?.Count ?? 0, close));
+
+			public void RegisterClose(ParameterExpression local)
 			{
-				while (labelPositions != null && labelPositions.Count > 0)
+				AddExpression(Expression.Call(typeof(LuaClose), nameof(LuaClose.Validate), null,
+					Lua.EnsureType(local, typeof(object)), Expression.Constant(local.Name)));
+				MarkBoundary(local); // Cleanup starts only after successful initialization and validation.
+			}
+
+			public bool IsCloseLocal(ParameterExpression local)
+			{
+				for (var scope = this; scope != null; scope = scope.parent)
 				{
-					var (start, firstLocal) = labelPositions.Pop();
+					if (scope.boundaries != null)
+						foreach (var boundary in scope.boundaries)
+							if (boundary.Close == local)
+								return true;
+				}
+				return false;
+			}
+
+			private static Expression WithCleanup(ParameterExpression local, List<Expression> statements)
+			{
+				var value = Lua.EnsureType(local, typeof(object));
+				var noError = Expression.Default(typeof(Exception));
+				if (statements.Count == 0)
+					return Expression.Call(typeof(LuaClose), nameof(LuaClose.Close), null, value, noError);
+
+				var error = Expression.Variable(typeof(Exception));
+				var caught = Expression.Parameter(typeof(Exception));
+				// Observe the exception without catching it. This lets xpcall run its
+				// message handler before the first finally starts closing resources.
+				var filter = Expression.Block(Expression.Assign(error, caught), Expression.Constant(false));
+				var cleanup = Expression.Call(typeof(LuaClose), nameof(LuaClose.Close), null, value, error);
+				return Expression.Block(new[] { error },
+					Expression.Assign(error, noError), // Reset on every iteration, including backward jumps.
+					Expression.TryCatchFinally(Expression.Block(typeof(void), statements), cleanup,
+						Expression.Catch(caught, Expression.Empty(), filter)));
+			}
+
+			// Nest the suffixes in source order. A backward jump re-enters the locals
+			// after its label with fresh storage and unwinds only the resources it exits.
+			private void CloseScopes()
+			{
+				while (boundaries != null && boundaries.Count > 0)
+				{
+					var (start, firstLocal, close) = boundaries.Pop();
 					var count = (variables?.Count ?? 0) - firstLocal;
-					if (count == 0)
+					if (close == null && count == 0)
 						continue;
 
-					var body = Expression.Block(variables.GetRange(firstLocal, count), block.GetRange(start, block.Count - start));
-					variables.RemoveRange(firstLocal, count);
-					block.RemoveRange(start, block.Count - start);
-					block.Add(body);
+					var statements = block.GetRange(start, block.Count - start);
+					block.RemoveRange(start, statements.Count);
+					if (close != null)
+						block.Add(WithCleanup(close, statements));
+					else
+					{
+						block.Add(Expression.Block(variables.GetRange(firstLocal, count), statements));
+						variables.RemoveRange(firstLocal, count);
+					}
 				}
 			}
 
 			public void FinishLabels()
 			{
-				CloseLabelScopes();
+				CloseScopes();
 				if (pendingGotos is null)
 					return;
 				foreach (var jump in pendingGotos)
@@ -204,7 +250,7 @@ namespace Neo.IronLua
 					throw ParseError(name, $"Label '{name.Value}' already defined.");
 
 				if (atEnd)
-					CloseLabelScopes(); // A forward jump can skip all locals to reach a trailing label.
+					CloseScopes(); // A forward jump can skip all locals to reach a trailing label.
 
 				LabelTarget target = null;
 				if (pendingGotos != null)
@@ -227,7 +273,7 @@ namespace Neo.IronLua
 					AddExpression(Expression.Label(target = Expression.Label(name.Value)));
 				(labels ??= new Dictionary<string, LabelTarget>()).Add(name.Value, target);
 				if (!atEnd)
-					(labelPositions ??= new Stack<(int, int)>()).Push((block.Count, variables?.Count ?? 0));
+					MarkBoundary();
 			}
 
 			#endregion
@@ -395,7 +441,7 @@ namespace Neo.IronLua
 			{
 				if (name == csReturnLabel)
 					return returnLabel;
-				throw new ArgumentException("Internal label does not exist.");
+				return null;
 			} // func LookupLabel
 
 			#endregion
@@ -945,7 +991,7 @@ namespace Neo.IronLua
 					return true;
 
 				case LuaToken.KwDo:
-					ParseDoLoop(scope, code);
+					ParseDoBlock(scope, code);
 					return true;
 
 				case LuaToken.KwWhile:
@@ -1005,13 +1051,18 @@ namespace Neo.IronLua
 		}
 
 		private static Expression AssignLocal(Scope scope, Token token, ParameterExpression local, Expression input)
-			=> Expression.Assign(local, scope.GetStructType(local) is Type declared
+		{
+			if (scope.IsCloseLocal(local))
+				throw ParseError(token, $"Attempt to assign to const variable '{local.Name}'.");
+			return Expression.Assign(local, scope.GetStructType(local) is Type declared
 				? CheckStructType(scope, token, input, declared)
 				: ConvertExpression(scope.Runtime, token, input, local.Type));
+		}
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
 		{
 			var registerLocals = (List<ParameterExpression>)null;
+			ParameterExpression closeLocal = null;
 			var prefixes = new List<PrefixMemberInfo>();
 
 			// parse the assignee list (var0, var1, var2, ...)
@@ -1022,6 +1073,17 @@ namespace Neo.IronLua
 					ParseIdentifierAndType(scope, code, out var tVar, out var typeVar);
 
 					var exprVar = scope.CreateLocal(typeVar, tVar.Value);
+					if (code.Current.Typ == LuaToken.Lower)
+					{
+						code.Next();
+						var attribute = FetchToken(LuaToken.Identifier, code);
+						if (attribute.Value != "close")
+							throw ParseError(attribute, $"Unknown local attribute '{attribute.Value}'.");
+						if (closeLocal != null)
+							throw ParseError(tVar, "Multiple to-be-closed variables in one declaration.");
+						FetchToken(LuaToken.Greater, code);
+						closeLocal = exprVar;
+					}
 					(registerLocals ??= new List<ParameterExpression>()).Add(exprVar);
 
 					var prefixMemberInfo = new PrefixMemberInfo(tVar, exprVar, null, null, null);
@@ -1152,6 +1214,8 @@ namespace Neo.IronLua
 			{
 				for (var i = 0; i < registerLocals.Count; i++)
 					scope.RegisterVariable(registerLocals[i]);
+				if (closeLocal != null)
+					scope.RegisterClose(closeLocal);
 			}
 		} // proc ParseExpressionStatement
 
@@ -1940,42 +2004,11 @@ namespace Neo.IronLua
 
 		#region -- Parse Loops --------------------------------------------------------
 
-		private static void ParseDoLoop(Scope scope, ILuaLexer code)
+		private static void ParseDoBlock(Scope scope, ILuaLexer code)
 		{
-			// doloop ::= do '(' name { ',' name } = expr { ',' expr }  ')' block end '(' { 'function' '(' var ':' type ')' block 'end' ',' } ')'  
-			//
-
-			// create empty block, that can used as an loop
-			var outerScope = new Scope(scope);
-			var exprDispose = (Expression[])null;
-
-			// fetch do
 			FetchToken(LuaToken.KwDo, code);
-			if (code.Current.Typ == LuaToken.BracketOpen) // look for disposable variables
-			{
-				code.Next();
-				ParseExpressionStatement(outerScope, code, true);
-
-				// Build finally-Block for the declared variables
-				exprDispose = (
-					from c in outerScope.Variables
-					select Expression.IfThen(
-						Expression.TypeIs(c, typeof(IDisposable)),
-						Expression.Call(Expression.Convert(c, typeof(IDisposable)), Lua.DisposeDisposeMethodInfo)
-					)).ToArray();
-
-				FetchToken(LuaToken.BracketClose, code);
-			}
-
-			var loopScope = new LoopScope(outerScope);
-
-			// Add the Contine label after the declaration
-			loopScope.AddExpression(Expression.Label(loopScope.ContinueLabel));
-			// parse the block
-			ParseBlock(loopScope, code);
-			// create the break label
-			loopScope.AddExpression(Expression.Label(loopScope.BreakLabel));
-
+			var body = new Scope(scope);
+			ParseBlock(body, code);
 			FetchToken(LuaToken.KwEnd, code);
 
 			// check for catch blocks
@@ -2009,14 +2042,14 @@ namespace Neo.IronLua
 
 						FetchToken(LuaToken.BracketClose, code);
 
-						var exceptionScope = new CatchScope(outerScope, Expression.Parameter(exceptionType, exceptionName.Value));
+						var exceptionScope = new CatchScope(scope, Expression.Parameter(exceptionType, exceptionName.Value));
 						ParseBlock(exceptionScope, code);
 
 						exprCatch.Add(Expression.MakeCatchBlock(exceptionType, exceptionScope.ExceptionVariable, exceptionScope.ExpressionBlock, null));
 					}
 					else
 					{
-						var finallyScope = new Scope(outerScope);
+						var finallyScope = new Scope(scope);
 						ParseBlock(finallyScope, code);
 
 						exprFinallyBlock = finallyScope.ExpressionBlock;
@@ -2029,32 +2062,10 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.BracketClose, code);
 			}
 
-			outerScope.FinishLabels(); // The disposable-variable scope has no ParseBlock of its own.
-
-			// build finally block
-			if (exprDispose != null && exprDispose.Length > 0)
-			{
-				if (exprFinallyBlock != null)
-					exprFinallyBlock = Expression.MakeTry(typeof(void), exprFinallyBlock, Expression.Block(exprDispose), null, null);
-				else
-					exprFinallyBlock = Expression.Block(exprDispose);
-			}
-
-			if (exprFinallyBlock != null || exprCatch.Count > 0)
-			{
-				outerScope.AddExpression(
-					Expression.MakeTry(typeof(void),
-						loopScope.ExpressionBlock,
-						exprFinallyBlock,
-						null,
-						exprCatch
-					)
-				);
-				scope.AddExpression(outerScope.ExpressionBlock);
-			}
-			else
-				scope.AddExpression(loopScope.ExpressionBlock);
-		} // ParseDoLoop
+			scope.AddExpression(exprFinallyBlock != null || exprCatch.Count > 0
+				? Expression.MakeTry(typeof(void), body.ExpressionBlock, exprFinallyBlock, null, exprCatch)
+				: body.ExpressionBlock);
+		} // ParseDoBlock
 
 		private static void ParseWhileLoop(Scope scope, ILuaLexer code)
 		{
@@ -2319,10 +2330,9 @@ namespace Neo.IronLua
 
 		private static void ParseBreak(Scope scope, ILuaLexer code)
 		{
-			FetchToken(LuaToken.KwBreak, code);
-
-			// Erzeuge die Expression
-			scope.AddExpression(Expression.Goto(scope.LookupLabel(null, csBreakLabel)));
+			var token = FetchToken(LuaToken.KwBreak, code);
+			var target = scope.LookupLabel(null, csBreakLabel) ?? throw ParseError(token, "Break outside loop.");
+			scope.AddExpression(Expression.Goto(target));
 
 			// Optionales Semicolon
 			FetchToken(LuaToken.Semicolon, code, true);
