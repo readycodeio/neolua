@@ -256,8 +256,8 @@ namespace LuaDLR.Test
 			//);
 
 			TestCode(Lines(
-				"const Path typeof System.IO.Path;",
-				"const FileInfo typeof System.IO.FileInfo;",
+				"local Path <const> = clr.System.IO.Path;",
+				"local FileInfo <const> = clr.System.IO.FileInfo;",
 				"local fi : FileInfo = FileInfo('c:\\\\b.txt');",
 				"local t = { p = 'a.txt' };",
 				"return Path:Combine(fi.DirectoryName, t.p);"

@@ -1250,7 +1250,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(
 				Lines(
-					"const CO typeof LuaDLR.Test.Expressions.ComparableObject;",
+					"local CO <const> = clr.LuaDLR.Test.Expressions.ComparableObject;",
 					"local a : CO = CO(1);",
 					"local b = 0;",
 					"if a ~= nil then",
@@ -1267,7 +1267,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(
 				Lines(
-					"const CO typeof LuaDLR.Test.Expressions.ComparableObject;",
+					"local CO <const> = clr.LuaDLR.Test.Expressions.ComparableObject;",
 					"local function getCO() : CO",
 					"  return nil;",
 					"end;",

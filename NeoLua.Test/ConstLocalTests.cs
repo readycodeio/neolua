@@ -74,9 +74,9 @@ namespace LuaDLR.Test
 			=> Assert.IsFalse(LuaLexer.IsKeyWord("const"));
 
 		[TestMethod]
-		public void ConstIsAnOrdinaryIdentifierOutsideTypeAliases()
+		public void ConstIsAnOrdinaryIdentifier()
 			=> TestCode("""
-				const SB typeof System.Text.StringBuilder
+				local SB <const> = clr.System.Text.StringBuilder
 				const = 2
 				local const = {const = const}
 				function const.add(const) return const + 1 end

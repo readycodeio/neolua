@@ -20,7 +20,7 @@ local b : System.String = 42; -- declare a string variable and assign the
 
 You can add the full type name (namespace + type ame) or you can use a alias.
 
-Define a type alias with `LuaType.RegisterTypeAlias` in C# or `const name typeof type` in NeoLua.
+Define a type alias with `LuaType.RegisterTypeAlias` in C# or `local SB <const> = clr.System.Text.StringBuilder` in NeoLua.
 
 Another reason to use typed locals is to avoid unboxing and boxing operations (performance!).
 
@@ -118,19 +118,22 @@ Each attribute applies only to the name it follows.
 
 ## CLR type aliases `2026-12-23-clr-aliases`
 
-NeoLua recognizes `const name typeof type` at the start of a statement as a compile-time alias for a .NET type.
-Elsewhere, `const` is an ordinary identifier. You can use a type alias in a type declaration or a `cast`
-expression, call a constructor or access static members.
+A `<const>` local initialized directly from a public .NET type can also serve as a type alias.
+NeoLua resolves the type at compile time so you can use the name in annotations and `cast` expressions.
+Constructors and static methods can bind directly when their argument types are known.
+
+Calls and property reads still run at execution time. A type obtained through a function call or
+a dynamic sandbox filter is a runtime value and cannot serve as a type annotation.
 
 ```Lua
-const StringBuilder typeof System.Text.StringBuilder
+local StringBuilder <const> = clr.System.Text.StringBuilder
 local sb : StringBuilder = StringBuilder()
 sb:Append('Hello')
 ```
 
 ```Lua
-const Env typeof System.Environment;
-return Env:MachineName, Env:GetEnvironmentVariable("PATH");
+local Env <const> = clr.System.Environment;
+return Env.MachineName, Env:GetEnvironmentVariable("PATH");
 ```
 
 ## Keyword `foreach`

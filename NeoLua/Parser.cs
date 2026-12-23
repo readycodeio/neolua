@@ -53,7 +53,8 @@ namespace Neo.IronLua
 			private List<ParameterExpression> variables;
 			private Dictionary<ParameterExpression, Type> structLocals;
 			private HashSet<ParameterExpression> constLocals;
-			private Dictionary<string, Expression> scopeVariables = null; // local variables or CLR type aliases
+			private Dictionary<ParameterExpression, LuaType> typeAliases;
+			private Dictionary<string, Expression> scopeVariables = null; // local variables and parameters
 			private readonly List<Expression> block = new List<Expression>();  // Instructions in the current block
 			private bool isBlockGenerated = false; // Is the block generated
 
@@ -103,8 +104,12 @@ namespace Neo.IronLua
 				return expr;
 			} // proc RegisterVariable
 
-			public void RegisterTypeAlias(string name, LuaType type)
-				=> RegisterBinding(name, Expression.Constant(type));
+			public void RegisterTypeAlias(ParameterExpression local, LuaType type)
+				=> (typeAliases ??= new Dictionary<ParameterExpression, LuaType>()).Add(local, type);
+
+			public LuaType GetTypeAlias(ParameterExpression local)
+				=> typeAliases != null && typeAliases.TryGetValue(local, out var type)
+					? type : parent?.GetTypeAlias(local);
 
 			protected void RegisterBinding(string name, Expression expr)
 			{
@@ -113,7 +118,7 @@ namespace Neo.IronLua
 				scopeVariables[name] = expr;
 			} // proc EnsureVariables
 
-			/// <summary>Looks up the variable/parameter/type alias through the scopes.</summary>
+			/// <summary>Looks up the variable/parameter through the scopes.</summary>
 			/// <param name="name">Name of the variable</param>
 			/// <param name="isLocalOnly"></param>
 			/// <returns>The access-expression for the variable, parameter or <c>null</c>, if it is not registered.</returns>
@@ -676,7 +681,9 @@ namespace Neo.IronLua
 				}
 				else if (Instance != null && Member is null && Indices is null && Arguments is null)
 				{
-					// Nothing to todo, we have already an instance
+					// Preserve the variable itself for assignments, but expose a known type to static calls.
+					if (Instance is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias)
+						Instance = Expression.Constant(alias);
 				}
 				else if (Instance != null && Indices is null && (Arguments != null || MethodMember))
 				{
@@ -959,15 +966,6 @@ namespace Neo.IronLua
 		{
 			switch (code.Current.Typ)
 			{
-				case LuaToken.Identifier when code.Current.Value == "const"
-					&& code.LookAhead.Typ == LuaToken.Identifier
-					&& code.LookAhead2.Typ == LuaToken.Identifier && code.LookAhead2.Value == "typeof":
-					code.Next();
-					var alias = FetchToken(LuaToken.Identifier, code);
-					code.Next();
-					scope.RegisterTypeAlias(alias.Value, ParseType(scope, code, false));
-					return true;
-
 				case LuaToken.Identifier: // Expression
 				case LuaToken.DotDotDot:
 				case LuaToken.BracketOpen:
@@ -1111,6 +1109,23 @@ namespace Neo.IronLua
 					break;
 			}
 
+			Expression BindTypeAlias(int index, Expression value)
+			{
+				if (registerLocals == null || index >= registerLocals.Count || !registerLocals[index].IsConst)
+					return value;
+
+				var local = registerLocals[index].Local;
+				if (local == closeLocal || local.Type != typeof(object) || scope.GetStructType(local) != null)
+					return value;
+
+				var alias = ResolveTypeReference(value);
+				if (alias?.Type?.IsVisible != true)
+					return value;
+
+				scope.RegisterTypeAlias(local, alias);
+				return Expression.Constant(alias, typeof(object));
+			}
+
 			// Optional assign
 			if (code.Current.Typ == LuaToken.Assign)
 			{
@@ -1124,7 +1139,7 @@ namespace Neo.IronLua
 					if (prefixes.Count == 1) // one expression, one variable?
 					{
 						scope.AddExpression(
-							prefixes[0].GenerateSet(scope, expr.Current ?? Expression.Constant(null, typeof(object)))
+							prefixes[0].GenerateSet(scope, BindTypeAlias(0, expr.Current ?? Expression.Constant(null, typeof(object))))
 						);
 					}
 					else if (expr.Current is null) // No expression, assign null
@@ -1159,7 +1174,8 @@ namespace Neo.IronLua
 						expressionVarOffset = assignTempVars.Count;
 						do
 						{
-							ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs, expr.Current);
+							var initializer = BindTypeAlias(assignTempVars.Count - expressionVarOffset, expr.Current);
+							ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs, initializer);
 						} while (expr.MoveNext());
 
 						// Assign the Result to the prefixes
@@ -1904,18 +1920,59 @@ namespace Neo.IronLua
 			return currentType;
 		} // func ParseType
 
+		// Recognize only built-in clr lookups and earlier aliases. Never execute an initializer
+		// to discover its type. Calls, sandbox wrappers and non-type values stay dynamic.
+		private static LuaType ResolveTypeReference(Expression expr)
+		{
+			if (expr is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } conversion && expr.Type == typeof(object))
+				expr = conversion.Operand;
+			// WrapDebugInfo around a member receiver or index.
+			if (expr is BlockExpression block && block.Variables.Count == 1 && block.Expressions.Count == 3
+				&& block.Expressions[0] is BinaryExpression { NodeType: ExpressionType.Assign } assign
+				&& block.Expressions[1] is DebugInfoExpression && assign.Left == block.Variables[0] && block.Expressions[2] == assign.Left)
+				return ResolveTypeReference(assign.Right);
+			if (expr is MemberExpression root && root.Member == Lua.TypeClrPropertyInfo)
+				return LuaType.Clr;
+			if (expr is ConstantExpression { Value: LuaType alias })
+				return alias;
+			if (expr is not DynamicExpression access || access.Binder is not (Lua.LuaGetMemberBinder or Lua.LuaGetIndexBinder))
+				return null;
+
+			var parent = ResolveTypeReference(access.Arguments[0]);
+			if (parent is null)
+				return null;
+			if (access.Binder is Lua.LuaGetMemberBinder member)
+			{
+				if (ReferenceEquals(parent, LuaType.Clr) && member.Name is "exception" or "traceback")
+					return null;
+				return LuaType.GetType(parent.AddType(member.Name, false, null));
+			}
+
+			if (access.Arguments.Count == 1)
+				return parent.MakeArrayLuaType(1, false);
+			var args = new LuaType[access.Arguments.Count - 1];
+			for (var i = 0; i < args.Length; i++)
+			{
+				args[i] = ResolveTypeReference(access.Arguments[i + 1]);
+				if (args[i]?.Type?.IsVisible != true)
+					return null;
+			}
+			try
+			{
+				return parent.MakeGenericLuaType(args, false);
+			}
+			catch (ArgumentException) // A generic constraint can fail at runtime.
+			{
+				return null;
+			}
+		}
+
 		private static LuaType ParseFirstType(Scope scope, ILuaLexer code)
 		{
 			var typeName = FetchToken(LuaToken.Identifier, code).Value;
-			var luaType = LuaType.GetCachedType(typeName);
-			if (luaType is null)
-			{
-				return scope.LookupExpression(typeName, false) is ConstantExpression cexpr && cexpr.Type == typeof(LuaType)
-					? (LuaType)cexpr.Value
-					: LuaType.GetType(LuaType.Clr.AddType(typeName, false, null));
-			}
-			else
-				return luaType;
+			if (scope.LookupExpression(typeName) is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias)
+				return alias;
+			return LuaType.GetCachedType(typeName) ?? LuaType.GetType(LuaType.Clr.AddType(typeName, false, null));
 		} // func ParseFirstType
 
 		#endregion

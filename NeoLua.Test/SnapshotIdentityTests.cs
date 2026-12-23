@@ -454,7 +454,7 @@ namespace LuaDLR.Test
 			var env = lua.CreateEnvironment();
 			env["h"] = new Host();
 			var result = env.DoChunk($$"""
-				const H typeof LuaDLR.Test.SnapshotIdentityTests.Overloads
+				local H <const> = clr.LuaDLR.Test.SnapshotIdentityTests.Overloads
 				local p = h.Position
 				return {{call}}
 				""", "overloads.lua");

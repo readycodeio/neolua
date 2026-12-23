@@ -369,9 +369,9 @@ return InvokeMethod(sb, &quot;ToString&quot;, new object[0]);</pre>
 <p>Same example with strict type:</p>
 
 <pre lang="cs">
-// define a shortcut to a type, this line is only seen by the parser
-const StringBuilder typeof clr.System.Text.StringBuilder;
-// create a new instance of StringBuilder
+-- define a local type alias
+local StringBuilder &lt;const&gt; = clr.System.Text.StringBuilder;
+-- create a new instance of StringBuilder
 local sb : StringBuilder = StringBuilder();
 sb:Append(&#39;Hello &#39;):Append(&#39;World!&#39;);
 return sb:ToString();</pre>

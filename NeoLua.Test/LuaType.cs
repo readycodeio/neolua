@@ -284,7 +284,7 @@ namespace LuaDLR.Test
 			TestCode(Lines(
 			  new string[]
 			  {
-		  "const StringBuilder typeof System.Text.StringBuilder;",
+		  "local StringBuilder <const> = clr.System.Text.StringBuilder;",
 		  "local sb : StringBuilder = StringBuilder();",
 		  "sb:Append('hallo');",
 		  "return sb:ToString();"
@@ -438,7 +438,7 @@ namespace LuaDLR.Test
 		public void EventTest02()
 		{
 			TestCode(Lines(
-			  "const SubClass typeof LuaDLR.Test.LuaTypeTests.SubClass;",
+			  "local SubClass <const> = clr.LuaDLR.Test.LuaTypeTests.SubClass;",
 			  "local c : SubClass = SubClass();",
 			  "c.EventTest:add(function():void print('Fired.'); end);",
 			  "c:Fire();"));
@@ -448,7 +448,7 @@ namespace LuaDLR.Test
 		public void EventTest03()
 		{
 			TestCode(Lines(
-			  "const SubClass typeof LuaDLR.Test.LuaTypeTests.SubClass;",
+			  "local SubClass <const> = clr.LuaDLR.Test.LuaTypeTests.SubClass;",
 			  "local c : SubClass = SubClass();",
 			  "c.EventTest2:add(function(sender : object, e : System.EventArgs):void print('Fired.'); end);",
 			  "c:Fire();"));
@@ -649,7 +649,7 @@ namespace LuaDLR.Test
 		public void OverloadTest09()
 		{
 			TestCode(Lines(
-					"const Version typeof System.Version;",
+					"local Version <const> = clr.System.Version;",
 					"local fvi = { FileMajorPart = 1, FileMinorPart = 31, FileBuildPart = 0, FilePrivatePart = 123};",
 					"return clr.System.Version(fvi.FileMajorPart, fvi.FileMinorPart, fvi.FileBuildPart, fvi.FilePrivatePart);"
 				), new Version(1, 31, 0, 123)
@@ -669,7 +669,7 @@ namespace LuaDLR.Test
 		public void OverloadTest11()
 		{
 			TestCode(Lines(
-				"const IPAddress typeof System.Net.IPAddress;",
+				"local IPAddress <const> = clr.System.Net.IPAddress;",
 				"return clr.System.Net.IPEndPoint(IPAddress:Parse('192.168.1.1'), 8080);"
 			), new IPEndPoint(IPAddress.Parse("192.168.1.1"), 8080));
 		} // proc OverloadTest11
@@ -820,7 +820,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestGeneric()
 		{
-			TestCode(Lines("const testGen typeof LuaDLR.Test.LuaTypeTests.TestGen[System.Object]",
+			TestCode(Lines("local testGen <const> = clr.LuaDLR.Test.LuaTypeTests.TestGen[clr.System.Object]",
 				"return testGen(42).D;"), 42);
 		}
 
