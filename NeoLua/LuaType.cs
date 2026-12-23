@@ -859,7 +859,7 @@ namespace Neo.IronLua
 		#region -- EnumerateMembers ---------------------------------------------------
 
 		private static bool IsCallableMethod(MethodBase methodInfo, bool searchStatic)
-			=> methodInfo.IsPublic && (methodInfo.CallingConvention & CallingConventions.VarArgs) == 0 && methodInfo.IsStatic == searchStatic;
+			=> methodInfo != null && methodInfo.IsPublic && (methodInfo.CallingConvention & CallingConventions.VarArgs) == 0 && methodInfo.IsStatic == searchStatic;
 
 		private static bool IsCallableField(FieldInfo fieldInfo, bool searchStatic)
 			=> fieldInfo.IsPublic && fieldInfo.IsStatic == searchStatic;
@@ -875,7 +875,7 @@ namespace Neo.IronLua
 
 				if (c is MethodBase mi && !IsCallableMethod(mi, searchStatic))
 					continue;
-				else if (c is PropertyInfo pi && !IsCallableMethod(pi.GetMethod, searchStatic))
+				else if (c is PropertyInfo pi && !IsCallableMethod(pi.GetMethod, searchStatic) && !IsCallableMethod(pi.SetMethod, searchStatic))
 					continue;
 				else if (c is FieldInfo fi && !IsCallableField(fi, searchStatic))
 					continue;
@@ -1889,7 +1889,7 @@ namespace Neo.IronLua
 		/// <param name="typeDelegate"></param>
 		/// <returns></returns>
 		public Delegate CreateDelegate(Type typeDelegate)
-			=> method.CreateDelegate(typeDelegate, instance);
+			=> Parser.CreateDelegate(instance, method, typeDelegate);
 
 		/// <summary>Name of the member.</summary>
 		public string Name => method.Name;
@@ -1941,6 +1941,9 @@ namespace Neo.IronLua
 
 		internal static DynamicMetaObject CreateDelegate(Expression methodExpression, ILuaMethod methodValue, Type typeDelegate, MethodInfo miTarget, Type typeReturn)
 		{
+			if (LuaEmit.IsInitOnlySetter(miTarget))
+				return new DynamicMetaObject(Lua.ThrowExpression(LuaEmit.InitOnlyError(miTarget), typeReturn), BindInvokeRestrictions(methodExpression, methodValue));
+
 			if (typeDelegate.GetTypeInfo().BaseType != typeof(MulticastDelegate))
 			{
 				var pis = miTarget.GetParameters();

@@ -2115,6 +2115,18 @@ namespace Neo.IronLua
 				? Expression.Unbox(target, targetType)
 				: Lua.EnsureType(target, targetType);
 
+		// Setter methods can also be called directly or captured as delegates.
+		// Check the selected overload even when no property syntax was used.
+		internal static bool IsInitOnlySetter(MethodInfo method)
+			=> method.IsSpecialName && method.ReturnParameter.GetRequiredCustomModifiers()
+				.Any(t => t.FullName == typeof(IsExternalInit).FullName);
+
+		internal static string InitOnlyError(MethodInfo method)
+			=> LuaEmitException.GetMessageText(LuaEmitException.CanNotWriteMember, method.DeclaringType.Name, method.Name);
+
+		private static bool CanWrite(PropertyInfo property)
+			=> property.SetMethod is { IsPublic: true } setter && !IsInitOnlySetter(setter);
+
 		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
@@ -2174,7 +2186,7 @@ namespace Neo.IronLua
 					}
 					else if (memberInfo is PropertyInfo propertyInfo)
 					{
-						if (!propertyInfo.CanRead)
+						if (propertyInfo.GetMethod?.IsPublic != true || propertyInfo.GetIndexParameters().Length != 0)
 						{
 							result = null;
 							return LuaTryGetMemberReturn.NotReadable;
@@ -2239,7 +2251,7 @@ namespace Neo.IronLua
 				var memberInfo = memberEnum.Current;
 				if (memberInfo is PropertyInfo propertyInfo)
 				{
-					if (!propertyInfo.CanWrite)
+					if (!CanWrite(propertyInfo) || propertyInfo.GetIndexParameters().Length != 0)
 					{
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
@@ -2249,6 +2261,11 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is FieldInfo fieldInfo)
 				{
+					if (fieldInfo.IsInitOnly || fieldInfo.IsLiteral)
+					{
+						result = null;
+						return LuaTrySetMemberReturn.NotWritable;
+					}
 					result = Expression.Assign(Expression.Field(target != null ? GetReceiver(target, targetType) : null, fieldInfo), set(fieldInfo.FieldType));
 					return LuaTrySetMemberReturn.ValidExpression;
 				}
@@ -2297,11 +2314,11 @@ namespace Neo.IronLua
 			}
 
 			// Emit the index set
-			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse);
+			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse, forWrite: true);
 			return Expression.Assign(exprIndexAccess, ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type));
 		} // func SetIndex
 
-		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse)
+		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, bool forWrite = false)
 			where TARG : class
 		{
 			if (typeof(Array).GetTypeInfo().IsAssignableFrom(instanceType.GetTypeInfo())) // type is an array
@@ -2318,7 +2335,7 @@ namespace Neo.IronLua
 				var properties =
 					(
 						from pi in instanceType.GetRuntimeProperties()
-						where pi.GetMethod.IsStatic == (instance == null) && pi.GetIndexParameters().Length > 0
+						where (pi.GetMethod ?? pi.SetMethod).IsStatic == (instance == null) && pi.GetIndexParameters().Length > 0
 						select pi
 					).ToArray();
 
@@ -2327,6 +2344,8 @@ namespace Neo.IronLua
 
 				if (piIndex == null)
 					throw new LuaEmitException(LuaEmitException.IndexNotFound, instanceType.Name);
+				else if (forWrite ? !CanWrite(piIndex) : piIndex.GetMethod?.IsPublic != true)
+					throw new LuaEmitException(forWrite ? LuaEmitException.CanNotWriteMember : LuaEmitException.CanNotReadMember, instanceType.Name, piIndex.Name);
 				else
 				{
 					return BindParameter(runtime,
@@ -3125,7 +3144,7 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is PropertyInfo pi)
 				{
-					if (!pi.CanRead)
+					if (pi.GetMethod?.IsPublic != true)
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
 
 					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
@@ -3183,6 +3202,8 @@ namespace Neo.IronLua
 		{
 			Expression result;
 			Func<Expression[], Expression> emitCall;
+			if (IsInitOnlySetter(methodInfo))
+				return Lua.ThrowExpression(InitOnlyError(methodInfo));
 			if (target != null) // member call
 			{
 				if (methodInfo.IsStatic) // extension method

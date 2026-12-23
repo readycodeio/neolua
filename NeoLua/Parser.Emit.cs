@@ -491,12 +491,15 @@ namespace Neo.IronLua
 			);
 		} // func GetDelegateType
 
-		internal static Delegate CreateDelegate(object firstArgument, MethodInfo mi)
+		internal static Delegate CreateDelegate(object firstArgument, MethodInfo mi, Type delegateType = null)
 		{
+			if (LuaEmit.IsInitOnlySetter(mi))
+				throw new LuaRuntimeException(LuaEmit.InitOnlyError(mi), null);
+
 			if ((mi.CallingConvention & CallingConventions.VarArgs) != 0)
 				throw new ArgumentException("Call of VarArgs not implemented.");
 
-			return mi.CreateDelegate(GetDelegateType(mi), firstArgument);
+			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi), firstArgument);
 		} // func CreateDelegateFromMethodInfo
 
 		private static Type GetExpressionType(Expression e)
