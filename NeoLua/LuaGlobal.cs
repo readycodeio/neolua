@@ -958,7 +958,7 @@ namespace Neo.IronLua
 
 		// Nested metatable calls can still cross a DynamicInvoke boundary. A
 		// TargetInvocationException explicitly thrown by host code is itself the error.
-		private static Exception Unwrap(Exception error)
+		internal static Exception Unwrap(Exception error)
 		{
 			while (error is TargetInvocationException { InnerException: { } inner }
 				&& error.TargetSite?.DeclaringType?.Assembly == typeof(MethodBase).Assembly)
@@ -966,7 +966,7 @@ namespace Neo.IronLua
 			return error;
 		}
 
-		private static object ErrorValue(Exception error)
+		internal static object ErrorValue(Exception error)
 			=> error switch
 			{
 				LuaRuntimeException luaError => luaError.ErrorObject,
