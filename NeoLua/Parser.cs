@@ -786,7 +786,8 @@ namespace Neo.IronLua
 				}
 				else if (Instance != null && Indices is null && (Arguments != null || MethodMember))
 				{
-					Arguments = Arguments ?? new ArgumentsList();
+					if (Arguments is null)
+						throw ParseError(Position, "function arguments expected");
 					if (Arguments.Count > 0)
 					{
 						// First the arguments are pushed on the stack, and later comes the call, so we wrap the last parameter
@@ -1337,7 +1338,7 @@ namespace Neo.IronLua
 			{
 				for (var i = 0; i < prefixes.Count; i++)
 				{
-					if (prefixes[i].Arguments is null) // do not execute getMember
+					if (prefixes[i].Arguments is null && !prefixes[i].MethodMember) // do not execute getMember
 						throw ParseError(prefixes[i].Position, Properties.Resources.rsParseAssignmentExpected);
 
 					scope.AddExpression(prefixes[i].GenerateGet(scope, InvokeResult.None));
