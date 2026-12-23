@@ -16,6 +16,36 @@ namespace LuaDLR.Test
 		#region -- TestMember -------------------------------------------------------------
 
 		[TestMethod]
+		public void CachedCallsPreserveResultsAndUseTheCurrentMember()
+		{
+			var result = new LuaResult("first", null);
+			var table = new LuaTable { ["f"] = (Func<LuaResult>)(() => result) };
+			var first = table.CallMember("f");
+			var second = table.CallMember("f");
+			Assert.AreNotSame(result, first);
+			Assert.AreNotSame(result, second);
+			Assert.AreNotSame(first, second);
+			Assert.AreSame(result.Values, second.Values);
+			Assert.AreEqual(2, second.Count);
+			Assert.AreEqual("first", second[0]);
+			Assert.IsNull(second[1]);
+
+			table["f"] = (Func<LuaResult>)(() => LuaResult.Empty);
+			Assert.AreEqual(0, table.CallMember("f").Count);
+		}
+
+		[TestMethod]
+		public void LengthTracksMetatableChanges()
+		{
+			var table = new LuaTable { [1] = "one" };
+			Assert.AreEqual(1, Lua.RtLength(table));
+			table.MetaTable = new LuaTable { ["__len"] = (Func<LuaTable, int>)(t => t.Length + 1) };
+			Assert.AreEqual(2, Lua.RtLength(table));
+			table.MetaTable = null;
+			Assert.AreEqual(1, Lua.RtLength(table));
+		}
+
+		[TestMethod]
 		public void TestMember01()
 		{
 			LuaTable t = new LuaTable();

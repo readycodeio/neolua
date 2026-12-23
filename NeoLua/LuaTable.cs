@@ -2849,12 +2849,13 @@ namespace Neo.IronLua
 
 		private LuaResult RtInvokeSiteCached(object[] args)
 		{
-			// get cached call site
 			if (callSites.TryGetValue(args.Length, out var site))
+			{
 				args[0] = site;
+				return Lua.RtInvokeSite(null, null, args);
+			}
 
-			// call site
-			return new LuaResult(Lua.RtInvokeSite(GetInvokeBinder, (callInfo, callSite) => callSites[callInfo.ArgumentCount + 1] = callSite, args));
+			return Lua.RtInvokeSite(GetInvokeBinder, (callInfo, callSite) => callSites[callInfo.ArgumentCount + 1] = callSite, args);
 		} // func RtInvokeSiteCached
 
 		#endregion
@@ -3032,7 +3033,7 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		/// <returns></returns>
 		protected virtual int OnLen()
-			=> TryInvokeMetaTableOperator<int>("__len", false, out var l, this) ? l : Length;
+			=> metaTable is not null && TryInvokeMetaTableOperator<int>("__len", false, out var l, this) ? l : Length;
 
 		/// <summary></summary>
 		/// <param name="arg"></param>
