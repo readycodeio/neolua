@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
 
@@ -77,6 +78,89 @@ namespace LuaDLR.Test
 				""", "x");
 
 		[TestMethod]
+		public void ObjectListSelectsOnlyThePublicAdd()
+		{
+			using var lua = new Lua();
+			var result = lua.CreateEnvironment().DoChunk("""
+				local list = clr.System.Collections.Generic.List[clr.object]()
+				local add = list.Add[clr.object]
+				add('x')
+				return add, list.Count, list[0]
+				""", "list.lua");
+			Assert.AreEqual(3, result.Values.Length);
+			var method = (LuaMethod)result[0];
+			Assert.AreEqual(typeof(System.Collections.Generic.List<object>), method.Method.DeclaringType);
+			Assert.AreEqual(typeof(void), method.Method.ReturnType);
+			Assert.AreEqual(1, result[1]);
+			Assert.AreEqual("x", result[2]);
+		}
+
+		[TestMethod]
+		public void ExplicitPropertyAccessorsRequireTheInterface()
+			=> TestCode("""
+				local list = clr.System.Collections.Generic.List[clr.object]()
+				local items : System.Collections.IList = list
+				local getter = pcall(function() list:get_IsReadOnly() end)
+				local property = pcall(function() list:IsFixedSize() end)
+				return getter, property, list.IsReadOnly, items.IsReadOnly, items.IsFixedSize
+				""", false, false, null, false, false);
+
+		[TestMethod]
+		public void ExplicitOnlyMethodsAreAbsentOnConcreteReceivers()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host();
+			TestResult(env.DoChunk("""
+				local call = pcall(function() host:Choice('x') end)
+				local select = pcall(function() return host.Choice[clr.string] end)
+				return call, select, host.Choice
+				""", "concrete.lua"), false, false, null);
+		}
+
+		[TestMethod]
+		public void ExplicitOverloadCannotCompeteWithPublicMethods()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host();
+			TestResult(env.DoChunk("""
+				local pick = host.Pick
+				local ok = pcall(function() return pick[clr.int] end)
+				return host:Pick(1), pick(1), ok
+				""", "concrete.lua"), "object", "object", false);
+		}
+
+		[TestMethod]
+		public void OnlyPublicInterfaceExtensionsParticipateInLookup()
+		{
+			LuaType.RegisterTypeExtension(typeof(ChoiceExtensions));
+			LuaType.RegisterMethodExtension(typeof(ChoiceExtensions).GetMethod("HiddenMethod", BindingFlags.NonPublic | BindingFlags.Static));
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host();
+			TestResult(env.DoChunk("""
+				local select = host.PublicChoice[clr.string]
+				local hidden = pcall(function() host:HiddenChoice('x') end)
+				return host:PublicChoice('x'), select('y'), hidden, host.HiddenChoice, host.HiddenMethod
+				""", "extensions.lua"), "firstx", "firsty", false, null, null);
+		}
+
+		[TestMethod]
+		public void InterfaceReceiversExposeInheritedAndExplicitMethods()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host();
+			TestResult(env.DoChunk("""
+				local first : LuaDLR.Test.ExactOverloadTests.IDerived = host
+				local second : LuaDLR.Test.ExactOverloadTests.ISecond = host
+				local choose = first.Choice
+				return first:Choice('x'), choose('x'), choose[clr.string]('x'), second:Choice('x')
+				""", "interface.lua"), "first", "first", "first", "second");
+		}
+
+		[TestMethod]
 		public void StaticSelectionKeepsTheExactDeclaredSignature()
 			=> TestCode("""
 				local f = clr.System.Math.Max[clr.System.Int32, clr.System.Int32]
@@ -100,9 +184,10 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		[DataRow("host.Pick[clr.int]", "Pick(System.Int32)")]
 		[DataRow("host.Optional[clr.System.String]", "Optional(System.String)")]
 		[DataRow("host.Many[clr.System.String]", "Many(System.String)")]
-		[DataRow("host.Choice[clr.System.String]", "ambiguous")]
+		[DataRow("cast(LuaDLR.Test.ExactOverloadTests.IBoth, host).Choice[clr.System.String]", "ambiguous")]
 		public void MissingAndAmbiguousSignaturesAreRejected(string selection, string detail)
 		{
 			using var lua = new Lua();
@@ -128,15 +213,27 @@ namespace LuaDLR.Test
 		public interface IFirst { string Choice(string value); }
 		public interface ISecond { string Choice(string value); }
 
-		public sealed class Host : IFirst, ISecond
+		public interface IDerived : IFirst { }
+		public interface IBoth : IDerived, ISecond { }
+		public interface IPick { string Pick(int value); }
+
+		public sealed class Host : IBoth, IPick
 		{
 			public string Pick(object value) => "object";
 			public string Pick(string value) => "string";
 			public string Single(string value) => "single";
 			public int Optional(string value, int count = 0) => count;
 			public int Many(params string[] values) => values.Length;
+			string IPick.Pick(int value) => "int";
 			string IFirst.Choice(string value) => "first";
 			string ISecond.Choice(string value) => "second";
 		}
+	}
+
+	public static class ChoiceExtensions
+	{
+		public static string PublicChoice(this ExactOverloadTests.IFirst value, string arg) => value.Choice(arg) + arg;
+		internal static string HiddenChoice(this ExactOverloadTests.IFirst value, string arg) => value.Choice(arg);
+		private static string HiddenMethod(ExactOverloadTests.IFirst value) => value.Choice("");
 	}
 }

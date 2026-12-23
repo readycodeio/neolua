@@ -40,7 +40,7 @@ namespace Neo.IronLua
 		Static,
 		/// <summary>Enumerate only public non-static methods.</summary>
 		Typed,
-		/// <summary>Enumerate public non-static and interface methods.</summary>
+		/// <summary>Enumerate public instance methods and extensions on implemented interfaces.</summary>
 		Dynamic
 	} // enum LuaMethodEnumerate
 
@@ -704,6 +704,9 @@ namespace Neo.IronLua
 
 		private void RegisterExtension(MethodInfo mi, bool checkFirstParameter)
 		{
+			if (!mi.IsPublic)
+				return;
+
 			// check the first argument of the method
 			var parameterInfo = mi.GetParameters();
 			if (checkFirstParameter && parameterInfo.Length == 0)
@@ -913,7 +916,7 @@ namespace Neo.IronLua
 			}
 		} // func EnumerateMembers
 
-		private IEnumerable<T> EnumerateMembers<T>(List<Type> enumeratedTypes, LuaMethodEnumerate searchType, Func<IEnumerable<MemberInfo>, IEnumerable<MemberInfo>> getDeclaredMembers)
+		private IEnumerable<T> EnumerateMembers<T>(List<Type> enumeratedTypes, LuaMethodEnumerate searchType, Func<IEnumerable<MemberInfo>, IEnumerable<MemberInfo>> getDeclaredMembers, bool extensionsOnly = false)
 			where T : MemberInfo
 		{
 			if (type == null || enumeratedTypes.IndexOf(type) >= 0)
@@ -923,7 +926,7 @@ namespace Neo.IronLua
 			enumeratedTypes.Add(type);
 
 			// Enum members, first enumerate public members
-			if (type.IsPublic)
+			if (!extensionsOnly && type.IsPublic)
 			{
 				foreach (var c in EnumerateMembers<T>(searchType == LuaMethodEnumerate.Static, getDeclaredMembers))
 					yield return c;
@@ -962,6 +965,9 @@ namespace Neo.IronLua
 				}
 			}
 
+			if (extensionsOnly)
+				yield break;
+
 			// Enum base members
 			if (baseType is not null)
 			{
@@ -976,12 +982,14 @@ namespace Neo.IronLua
 					yield return c;
 			}
 
-			// Enum interfaces
-			if (searchType == LuaMethodEnumerate.Dynamic && implementedInterfaces != null)
+			// ImplementedInterfaces includes inherited interfaces. Only an
+			// interface receiver can see their declarations as well as extensions.
+			if (implementedInterfaces != null &&
+				(searchType == LuaMethodEnumerate.Dynamic || (type.IsInterface && searchType == LuaMethodEnumerate.Typed)))
 			{
 				foreach (var interfaceType in implementedInterfaces.Value)
 				{
-					foreach (var c in interfaceType.EnumerateMembers<T>(enumeratedTypes, LuaMethodEnumerate.Typed, getDeclaredMembers))
+					foreach (var c in interfaceType.EnumerateMembers<T>(enumeratedTypes, LuaMethodEnumerate.Typed, getDeclaredMembers, extensionsOnly: !type.IsInterface))
 						yield return c;
 				}
 			}

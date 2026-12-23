@@ -43,7 +43,7 @@ namespace LuaDLR.Test
 		[DataRow("c:set_Item(1, 6)", "Item")]
 		[DataRow("c:Increment()", "Increment")]
 		[DataRow("c:GetValue()", "GetValue")]
-		[DataRow("c:Reset()", "Reset")]
+		[DataRow("cast(LuaDLR.Test.StructMemberTests.ICounter, c):Reset()", "Reset")]
 		[DataRow("local f = c.Increment; f()", "Increment")]
 		[DataRow("local f = c.Add; f(1)", "Add")]
 		[DataRow("local f = c.Increment.Delegate; f()", "Increment")]
@@ -195,7 +195,11 @@ namespace LuaDLR.Test
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
 			env["c"] = LuaStruct.Box(new Counter { Value = 6 });
-			Assert.AreEqual(6, env.DoChunk("return c:Read()", "read.lua")[0]);
+			TestHelper.TestResult(env.DoChunk("""
+				local typed : LuaDLR.Test.StructMemberTests.ICounter = c
+				local read = typed.Read[]
+				return c.Read, c.Reset, read()
+				""", "read.lua"), null, null, 6);
 		}
 
 		[TestMethod]
