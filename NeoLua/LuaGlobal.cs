@@ -528,7 +528,13 @@ namespace Neo.IronLua
 			if (value is LuaTable table)
 				value = table.ShallowClone();
 			else if (value is not (null or string or bool) && !LuaEmit.IsLuaNumber(value.GetType()))
-				throw new LuaRuntimeException($"cannot clone a {LuaTypeTest(value)} value", 1, true);
+			{
+				if (!value.GetType().IsValueType)
+					throw new LuaRuntimeException($"cannot clone a {LuaTypeTest(value)} value", 1, true);
+
+				// Copy private fields and references without invoking the provider or a constructor.
+				value = RuntimeHelpers.GetObjectValue(value);
+			}
 
 			return new LuaResult(LuaResult.CopyMode.None, new[] { value });
 		}
