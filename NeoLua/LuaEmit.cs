@@ -2096,11 +2096,12 @@ namespace Neo.IronLua
 				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
 
 			// These Lua entry points need the original operands before the typed
-			// CLR methods would coerce integers (or even strings) to double.
-			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryMath))
+			// CLR methods would coerce the format string or numeric arguments.
+			if (search == LuaMethodEnumerate.Static && (type.Type == typeof(LuaLibraryMath) || type.Type == typeof(LuaLibraryString)))
 			{
 				var flags = BindingFlags.Public | BindingFlags.Static | (ignoreCase ? BindingFlags.IgnoreCase : 0);
-				var method = typeof(LuaLibraryMath.LuaFunctions).GetMethod(name, flags);
+				var handlers = type.Type == typeof(LuaLibraryMath) ? typeof(LuaLibraryMath.LuaFunctions) : typeof(LuaPack);
+				var method = handlers.GetMethod(name, flags);
 				if (method != null)
 					return new[] { method };
 			}
