@@ -5,6 +5,7 @@ using System.Dynamic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Neo.IronLua
 {
@@ -37,7 +38,7 @@ namespace Neo.IronLua
 				needsTypeCheck = isList;
 				source = Expression.Variable(input.Type, "#source");
 				cursor = Expression.Variable(open.ReturnType, "#enumerator");
-				start = Expression.Call(source, open);
+				start = open.IsStatic ? Expression.Call(open, source) : Expression.Call(source, open);
 				moveNext = Expression.Call(cursor, move);
 				Current = Expression.Property(cursor, current);
 				if (close != null)
@@ -52,6 +53,17 @@ namespace Neo.IronLua
 					.Where(m => m.Name == name && !m.IsGenericMethod && m.GetParameters().Length == 0).ToArray();
 				return methods.Length == 1 ? methods[0] : null;
 			}
+
+			// Generated queries can declare the extension beside a component type.
+			private static MethodInfo ExtensionEnumerator(Type type)
+				=> type.GetGenericArguments().Append(type).Select(c => c.Assembly).Distinct()
+					.Where(a => !a.IsDynamic)
+					.SelectMany(c => c.GetExportedTypes())
+					.Where(c => c.IsAbstract && c.IsSealed && c.IsDefined(typeof(ExtensionAttribute), false))
+					.SelectMany(c => c.GetMethods(BindingFlags.Public | BindingFlags.Static))
+					.FirstOrDefault(c => c.Name == "GetEnumerator" && !c.ContainsGenericParameters
+						&& c.IsDefined(typeof(ExtensionAttribute), false)
+						&& c.GetParameters() is var p && p.Length == 1 && p[0].ParameterType == type);
 
 			private static bool Supported(Type type)
 				=> type != null && type.IsVisible && !type.IsByRef && !type.IsPointer && !type.IsFunctionPointer && type != typeof(void);
@@ -72,7 +84,7 @@ namespace Neo.IronLua
 					|| typeof(ILuaMethod).IsAssignableFrom(type)))
 					return null;
 
-				var open = PatternMethod(type, "GetEnumerator");
+				var open = PatternMethod(type, "GetEnumerator") ?? ExtensionEnumerator(type);
 				var cursor = open?.ReturnType;
 				if (!Supported(cursor))
 					return null;

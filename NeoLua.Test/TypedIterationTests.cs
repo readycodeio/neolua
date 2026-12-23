@@ -5,6 +5,12 @@ using Neo.IronLua;
 
 namespace LuaDLR.Test
 {
+	public static class RowExtensions
+	{
+		public static TypedIterationTests.Rows.Cursor GetEnumerator(this TypedIterationTests.Query query)
+			=> query.Rows.GetEnumerator();
+	}
+
 	[TestClass]
 	public class TypedIterationTests
 	{
@@ -69,6 +75,21 @@ namespace LuaDLR.Test
 				end
 				""", "rows", "holder");
 			StringAssert.Contains(Assert.ThrowsExactly<LuaRuntimeException>(() => store(new Rows(), default)).Message, "immutable");
+		}
+
+		public readonly record struct Query(Rows Rows);
+
+		[TestMethod]
+		public void ExtensionEnumeratorPreservesViewsAndDisposes()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Action<Query>>("query.lua",
+				"for row in query do row.Value = 7 break end", "query");
+			var rows = new Rows();
+			run(new Query(rows));
+			CollectionAssert.AreEqual(new[] { 7, 4, 6 }, rows.Values);
+			Assert.AreEqual(1, rows.Starts);
+			Assert.AreEqual(1, rows.Closes);
 		}
 
 		public sealed class Rows
