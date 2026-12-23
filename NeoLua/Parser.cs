@@ -51,6 +51,7 @@ namespace Neo.IronLua
 			private readonly Scope parent;   // Parent-Scope, that is accessable
 			// Shadowing changes lookup, but earlier bindings can still be captured by closures.
 			private List<ParameterExpression> variables;
+			private Dictionary<ParameterExpression, Type> structLocals;
 			private Dictionary<string, Expression> scopeVariables = null; // local declared variables or const definitions
 			private readonly List<Expression> block = new List<Expression>();  // Instructions in the current block
 			private bool isBlockGenerated = false; // Is the block generated
@@ -72,6 +73,22 @@ namespace Neo.IronLua
 			/// <param name="type">Type of the variable</param>
 			/// <param name="sName">Name of the variable</param>
 			/// <returns>The expression that represents the access to the variable.</returns>
+			public ParameterExpression CreateLocal(Type type, string name)
+			{
+				if (!LuaStruct.IsStruct(type))
+					return Expression.Variable(type, name);
+
+				// The same annotation may receive a snapshot or a writable alias.
+				// Check the declared type on assignment without copying a matching box.
+				var local = Expression.Variable(typeof(object), name);
+				(structLocals ??= new Dictionary<ParameterExpression, Type>()).Add(local, type);
+				return local;
+			}
+
+			public Type GetStructType(ParameterExpression local)
+				=> structLocals != null && structLocals.TryGetValue(local, out var type)
+					? type : parent?.GetStructType(local);
+
 			public ParameterExpression RegisterVariable(Type type, string sName)
 				=> RegisterVariable(Expression.Variable(type, sName));
 
@@ -562,8 +579,18 @@ namespace Neo.IronLua
 					return MemberSetExpression(scope.Runtime, Position, Instance, Member, MethodMember, exprToSet);
 				else if (Instance != null && Member is null && Indices is null && Arguments is null && Instance is ParameterExpression)
 				{
-					// Assign the value to a variable
-					expr = Expression.Assign(Instance, ConvertExpression(scope.Runtime, Position, exprToSet, Instance.Type));
+					var declared = scope.GetStructType((ParameterExpression)Instance);
+					if (declared == null)
+						expr = Expression.Assign(Instance, ConvertExpression(scope.Runtime, Position, exprToSet, Instance.Type));
+					else
+					{
+						var value = Expression.Variable(typeof(object));
+						var input = ConvertExpression(scope.Runtime, Position, exprToSet, typeof(object));
+						var converted = Lua.EnsureType(ConvertExpression(scope.Runtime, Position, value, declared), typeof(object));
+						expr = Expression.Block(new[] { value },
+							Expression.Assign(value, input),
+							Expression.Assign(Instance, Expression.Condition(Expression.TypeIs(value, declared), value, converted)));
+					}
 				}
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
@@ -961,7 +988,7 @@ namespace Neo.IronLua
 				{
 					ParseIdentifierAndType(scope, code, out var tVar, out var typeVar);
 
-					var exprVar = Expression.Variable(typeVar, tVar.Value);
+					var exprVar = scope.CreateLocal(typeVar, tVar.Value);
 					(registerLocals ??= new List<ParameterExpression>()).Add(exprVar);
 
 					var prefixMemberInfo = new PrefixMemberInfo(tVar, exprVar, null, null, null);

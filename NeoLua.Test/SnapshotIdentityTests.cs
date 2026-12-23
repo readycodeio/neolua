@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.IronLua;
+
+namespace LuaDLR.Test
+{
+	[TestClass]
+	public class SnapshotIdentityTests
+	{
+		public struct Point
+		{
+			public int X;
+			public override bool Equals(object obj) => obj is Point p && X == p.X;
+			public override int GetHashCode() => X;
+			// Prove that the CLR value contract wins over overloaded operators.
+			public static bool operator ==(Point a, Point b) => false;
+			public static bool operator !=(Point a, Point b) => true;
+		}
+
+		public sealed class Host
+		{
+			public Point Position => new Point { X = 1 };
+			public Point Field = new Point { X = 1 };
+			public Point this[int index] => Position;
+			public Point Read() => Position;
+			public object Box { get; } = new Point { X = 1 };
+			public Point[] Array { get; } = new[] { new Point { X = 1 } };
+		}
+
+		[TestMethod]
+		[DataRow("h.Position")]
+		[DataRow("h.Field")]
+		[DataRow("h[0]")]
+		[DataRow("h:Read()")]
+		[DataRow("h.Array[0]")]
+		public void ValuesKeepTheirKindAcrossLuaSlots(string source)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["h"] = host;
+			var result = env.DoChunk($$"""
+				local function id(...) return ... end
+				local p = {{source}}
+				local t = { value = p }
+				local ok, copy = pcall(id, t.value)
+				assert(ok)
+				return rawequal(copy, h.Position), rawequal(copy, h.Box),
+					rawequal(copy, clone(copy)), rawequal(h.Box, h.Box)
+				""", "values.lua");
+			CollectionAssert.AreEqual(new object[] { true, false, false, true }, result.Values);
+		}
+
+		[TestMethod]
+		public void OrdinaryEqualityUsesEqualsEvenWithOverloadedOperators()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk("""
+				local p, b = h.Position, h.Box
+				local same = p == b and b == p and p == clone(p)
+				b.X = 7
+				return same, p ~= b, b ~= p
+				""", "ordinary.lua");
+			CollectionAssert.AreEqual(new object[] { true, true, true }, result.Values);
+		}
+
+		[TestMethod]
+		public void AnnotatingAnAliasPreservesStorageAcrossReassignment()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["h"] = host;
+			var result = env.DoChunk("""
+				local edit = clone(h.Position)
+				local typed : LuaDLR.Test.SnapshotIdentityTests.Point = edit
+				local function replace() typed = h.Box end
+				local before = typed
+				replace()
+				return edit, before, typed
+				""", "alias.lua");
+			Assert.IsTrue(ReferenceEquals(result[0], result[1]));
+			Assert.IsTrue(ReferenceEquals(host.Box, result[2]));
+		}
+
+		[TestMethod]
+		public void AnnotatedLocalStillChecksTheDeclaredType()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk("""
+				local typed : LuaDLR.Test.SnapshotIdentityTests.Point = h.Position
+				local ok = pcall(function() typed = h end)
+				return ok, typed.X
+				""", "type.lua");
+			CollectionAssert.AreEqual(new object[] { false, 1 }, result.Values);
+		}
+
+		[TestMethod]
+		public void NamedChunkArgumentRetainsHostBox()
+		{
+			using var lua = new Lua();
+			object boxed = new Point { X = 2 };
+			var result = lua.CreateEnvironment().DoChunk("return p", "named.lua",
+				new KeyValuePair<string, object>("p", boxed));
+			Assert.AreSame(boxed, result[0]);
+		}
+
+		[TestMethod]
+		public void ReplacingEqualValuesPreservesTheNewIdentity()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["h"] = host;
+			var result = env.DoChunk("""
+				local t = { value = h.Position }
+				t.value = h.Box
+				local before = t.value
+				t.value = clone(h.Box)
+				return before, t.value
+				""", "slots.lua");
+			Assert.AreSame(host.Box, result[0]);
+			Assert.AreNotSame(host.Box, result[1]);
+		}
+
+		[TestMethod]
+		public void IdentityKeySurvivesMutationRemovalAndNext()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk("""
+				local key, other = h.Box, clone(h.Box)
+				local t = {[key] = 3, [other] = 4, [h.Position] = 5}
+				key.X = 7
+				local v = rawget(t, key)
+				rawset(t, key, nil)
+				local ok = pcall(next, t, key)
+				return v, t[other], t[h.Position], ok, rawget(t, key)
+				""", "keys.lua");
+			CollectionAssert.AreEqual(new object[] { 3, 4, 5, true, null }, result.Values);
+		}
+	}
+}

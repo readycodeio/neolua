@@ -954,6 +954,13 @@ namespace Neo.IronLua
 				return expr;
 			else if (forParse && (IsDynamicType(type1) || IsDynamicType(type2))) // is one of the type a dynamic type, than make a dynamic expression
 				return BinaryOperationDynamicExpression(lua, op, expr1, type1, expr2, type2);
+			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && type1 == type2 && LuaStruct.IsStruct(type1))
+			{
+				// Ordinary equality uses the struct's value contract even for distinct writable boxes.
+				var same = Expression.Call(typeof(object), nameof(object.Equals), null,
+					Expression.Convert(expr1, typeof(object)), Expression.Convert(expr2, typeof(object)));
+				return op == ExpressionType.Equal ? same : Expression.Not(same);
+			}
 			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && DifferentLuaTypes(type1, type2))
 			{
 				// Different reference types can both contain nil.

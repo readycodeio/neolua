@@ -1034,7 +1034,9 @@ namespace Neo.IronLua
 			public bool SetValue(object newValue, bool markAsMethod)
 			{
 				// A table assignment must keep the actual reference even if __eq reports equality.
-				var unchanged = newValue is LuaTable ? ReferenceEquals(newValue, value) : comparerObject.Equals(newValue, value);
+				var unchanged = newValue is LuaTable || (newValue != null && LuaStruct.IsStruct(newValue.GetType()))
+					? ReferenceEquals(newValue, value)
+					: comparerObject.Equals(newValue, value);
 				if (unchanged && markAsMethod == isMethod)
 					return false;
 
@@ -1721,7 +1723,9 @@ namespace Neo.IronLua
 		private static int GetKeyHashCode(object key)
 			=> key is string name
 				? GetMemberHashCode(name)
-				: (key.GetType().IsValueType ? key.GetHashCode() : RuntimeHelpers.GetHashCode(key)) & 0x7FFFFFFF;
+				: (key.GetType().IsValueType && (!LuaStruct.IsStruct(key.GetType()) || LuaStruct.IsSnapshot(key))
+					? key.GetHashCode()
+					: RuntimeHelpers.GetHashCode(key)) & 0x7FFFFFFF;
 
 		/// <summary>Search the key in the list</summary>
 		/// <param name="key">Key of the item</param>

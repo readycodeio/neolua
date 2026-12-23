@@ -103,7 +103,9 @@ namespace Neo.IronLua
 				for (var i = 0; i < args.Length; i++)
 				{
 					callArgs[i] = args[i].Value;
-					callTypes[i] = new KeyValuePair<string, Type>(args[i].Key, args[i].Value == null ? typeof(object) : args[i].Value.GetType());
+					// DoChunk receives objects. Inferring T here would unbox and copy host storage.
+					var type = callArgs[i]?.GetType() ?? typeof(object);
+					callTypes[i] = new KeyValuePair<string, Type>(args[i].Key, LuaStruct.IsStruct(type) ? typeof(object) : type);
 				}
 			}
 			else
@@ -691,6 +693,8 @@ namespace Neo.IronLua
 					return d == (double)b;
 				if (a is float f)
 					return f == (float)b;
+				if (LuaStruct.IsStruct(ta))
+					return ReferenceEquals(a, b) || (LuaStruct.IsSnapshot(a) && LuaStruct.IsSnapshot(b) && Equals(a, b));
 				return ta.IsValueType ? Equals(a, b) : ReferenceEquals(a, b);
 			}
 

@@ -862,6 +862,8 @@ namespace Neo.IronLua
 			// boxing a computed integer. Direct host values retain their own types.
 			else if (returnType == typeof(object) && expr is LuaEmit.WidenedInteger)
 				return Expression.Call(typeof(Lua), nameof(BoxInteger), null, expr);
+			else if (returnType == typeof(object) && LuaStruct.IsStruct(expr.Type))
+				return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Box), new[] { expr.Type }, expr);
 			else if (expr.Type == typeof(void))
 				if (forResult)
 					return Expression.Block(expr, Expression.Property(null, Lua.ResultEmptyPropertyInfo));
