@@ -40,30 +40,13 @@ namespace Neo.IronLua
 	{
 		private static bool translateRegEx = true;
 
-		private static void NormalizeStringArguments(string s, int i, int j, out int offset, out int len)
+		private static ReadOnlySpan<byte> ByteRange(string s, int i, int j)
 		{
-			if (i == 0)
-				i = 1;
-
-			if (i < 0) // Suffix mode
-			{
-				offset = s.Length + i;
-				if (offset < 0)
-					offset = 0;
-				len = (j < 0 ? s.Length + j + 1 : j) - offset;
-			}
-			else // Prefix mode
-			{
-				offset = i - 1;
-				if (j < 0)
-					j = s.Length + j + 1;
-				len = j - offset;
-			}
-
-			// correct the length
-			if (offset + len > s.Length)
-				len = s.Length - offset;
-		} // proc NormalizeStringArguments
+			var bytes = LuaString.Bytes(s);
+			var start = i < 0 ? Math.Max(0, bytes.Length + i) : Math.Max(0, i - 1);
+			var end = j < 0 ? bytes.Length + j + 1 : Math.Min(bytes.Length, j);
+			return start >= end ? ReadOnlySpan<byte>.Empty : bytes[start..end];
+		}
 
 		/// <summary>Implamentation of http://www.lua.org/manual/5.3/manual.html#pdf-string.byte </summary>
 		/// <param name="s"></param>
@@ -72,21 +55,16 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static LuaResult @byte(this string s, int? i = null, int? j = null)
 		{
-			if (!i.HasValue)
-				i = 1;
-			if (!j.HasValue)
-				j = i;
-
-			if (String.IsNullOrEmpty(s) || i == 0)
+			if (String.IsNullOrEmpty(s))
 				return LuaResult.Empty;
 
-			NormalizeStringArguments(s, i.Value, j.Value, out var ofs, out var len);
-			if (len <= 0)
+			var bytes = ByteRange(s, i ?? 1, j ?? i ?? 1);
+			if (bytes.IsEmpty)
 				return LuaResult.Empty;
 
-			var r = new object[len];
-			for (var a = 0; a < len; a++)
-				r[a] = (int)s[ofs + a];
+			var r = new object[bytes.Length];
+			for (var a = 0; a < bytes.Length; a++)
+				r[a] = (int)bytes[a];
 
 			return r;
 		} // func byte
@@ -99,22 +77,22 @@ namespace Neo.IronLua
 			if (chars == null)
 				return String.Empty;
 
-			var sb = new StringBuilder(chars.Length);
+			Span<byte> bytes = chars.Length <= 256 ? stackalloc byte[chars.Length] : new byte[chars.Length];
 			for (int i = 0; i < chars.Length; i++)
-				sb.Append(CheckedByte(chars[i], i + 1));
+				bytes[i] = CheckedByte(chars[i], i + 1);
 
-			return sb.ToString();
+			return LuaString.Decode(bytes);
 		} // func char
 
 		private static LuaRuntimeException CharArgumentError(int position, string reason)
 			=> new LuaRuntimeException($"bad argument #{position} to 'string.char' ({reason})", 1, true);
 
-		private static char CheckedByte(long value, int position)
-			=> value is >= 0 and <= 255 ? (char)value : throw CharArgumentError(position, "value out of range");
+		private static byte CheckedByte(long value, int position)
+			=> value is >= 0 and <= 255 ? (byte)value : throw CharArgumentError(position, "value out of range");
 
 		internal static string LuaChar([LuaArgumentList] params object[] args)
 		{
-			var result = new StringBuilder(args.Length);
+			Span<byte> bytes = args.Length <= 256 ? stackalloc byte[args.Length] : new byte[args.Length];
 			for (var i = 0; i < args.Length; i++)
 			{
 				var number = args[i] is string text ? Lua.RtParseLuaNumber(text, true) : args[i];
@@ -123,9 +101,9 @@ namespace Neo.IronLua
 				if (number is double or float && !LuaEmit.IsExactInteger(Convert.ToDouble(number)) ||
 					number is ulong u && u > long.MaxValue)
 					throw CharArgumentError(i + 1, "number has no integer representation");
-				result.Append(CheckedByte(Convert.ToInt64(number), i + 1));
+				bytes[i] = CheckedByte(Convert.ToInt64(number), i + 1);
 			}
-			return result.ToString();
+			return LuaString.Decode(bytes);
 		}
 
 		/// <summary>Not implemented</summary>
@@ -455,17 +433,27 @@ namespace Neo.IronLua
 		/// <param name="s"></param>
 		/// <returns></returns>
 		public static int len(this string s)
-			=> s == null ? 0 : s.Length;
+			=> s == null ? 0 : LuaString.Length(s);
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.lower </summary>
 		/// <param name="s"></param>
 		/// <returns></returns>
 		public static string lower(this string s)
+			=> ChangeAsciiCase(s, upper: false);
+
+		private static string ChangeAsciiCase(string s, bool upper)
 		{
 			if (String.IsNullOrEmpty(s))
 				return s;
-			return s.ToLower();
-		} // func lower
+
+			// UTF-8 continuation and lead bytes are outside both letter ranges.
+			var bytes = LuaString.Bytes(s).ToArray();
+			var first = upper ? 'a' : 'A';
+			for (var i = 0; i < bytes.Length; i++)
+				if ((uint)(bytes[i] - first) < 26)
+					bytes[i] ^= 0x20;
+			return LuaString.Decode(bytes);
+		}
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.match </summary>
 		/// <param name="s"></param>
@@ -506,9 +494,9 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static string rep(this string s, int n, string sep = "")
 		{
-			if (n == 0)
+			if (n <= 0)
 				return String.Empty;
-			return String.Join(sep, Enumerable.Repeat(s, n));
+			return LuaString.Canonicalize(String.Join(sep, Enumerable.Repeat(s, n)));
 		} // func rep
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.reverse </summary>
@@ -516,12 +504,12 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static string reverse(this string s)
 		{
-			if (String.IsNullOrEmpty(s) || s.Length == 1)
+			if (String.IsNullOrEmpty(s))
 				return s;
 
-			var a = s.ToCharArray();
-			Array.Reverse(a);
-			return new string(a);
+			var bytes = LuaString.Bytes(s).ToArray();
+			Array.Reverse(bytes);
+			return LuaString.Decode(bytes);
 		} // func reverse
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.sub </summary>
@@ -534,23 +522,14 @@ namespace Neo.IronLua
 			if (String.IsNullOrEmpty(s) || j == 0)
 				return String.Empty;
 
-			NormalizeStringArguments(s, i, j, out var ofs, out var len);
-
-			// return the string
-			return len <= 0
-				? String.Empty
-				: s.Substring(ofs, len);
+			return LuaString.Decode(ByteRange(s, i, j));
 		} // func sub
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.upper </summary>
 		/// <param name="s"></param>
 		/// <returns></returns>
 		public static string upper(this string s)
-		{
-			if (String.IsNullOrEmpty(s))
-				return s;
-			return s.ToUpper();
-		} // func lower
+			=> ChangeAsciiCase(s, upper: true);
 
 		/// <summary>Pack values according to a Lua binary format.</summary>
 		public static string pack(this string format, [LuaArgumentList] params object[] args)
@@ -656,7 +635,7 @@ namespace Neo.IronLua
 			private static bool LessThan(object a, object b)
 			{
 				if (a is string left && b is string right)
-					return string.CompareOrdinal(left, right) < 0;
+					return LuaString.Compare(left, right) < 0;
 				if (type(a) != null && type(b) != null)
 				{
 					if (IsInteger(a))

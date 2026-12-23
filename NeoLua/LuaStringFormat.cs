@@ -59,7 +59,7 @@ namespace Neo.IronLua
 					result.Append(ConvertItem(format[start..(i + 1)], args[next++], argument));
 				}
 			}
-			return result.ToString();
+			return LuaString.Canonicalize(result.ToString());
 		}
 
 		private static string ConvertItem(string form, object value, int argument)
@@ -79,15 +79,22 @@ namespace Neo.IronLua
 					if (text.Contains('\0'))
 						throw ArgumentError(argument, "string contains zeros");
 					var (flags, width, precision) = Parse(form, "-");
-					if (precision >= 0 && precision < text.Length)
-						text = text[..precision];
-					return flags.Contains('-') ? text.PadRight(width) : text.PadLeft(width);
+					var length = LuaString.Length(text);
+					if (precision >= 0 && precision < length)
+					{
+						text = LuaString.Decode(LuaString.Bytes(text)[..precision]);
+						length = precision;
+					}
+					if (width <= length)
+						return text;
+					var padding = new string(' ', width - length);
+					return flags.Contains('-') ? text + padding : padding + text;
 				}
 				case 'c' or 'p':
 				{
 					var (flags, width, _) = Parse(form, "-");
 					var text = conversion == 'c'
-						? ((char)(Integer(value, argument) & 255)).ToString()
+						? LuaString.EscapeByte((byte)Integer(value, argument)).ToString()
 						: value is null or bool || LuaEmit.IsLuaNumber(value.GetType())
 							? "(null)" : LuaGlobal.LuaObjectId(value);
 					return flags.Contains('-') ? text.PadRight(width) : text.PadLeft(width);

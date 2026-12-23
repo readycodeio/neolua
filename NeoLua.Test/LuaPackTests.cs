@@ -21,14 +21,14 @@ namespace LuaDLR.Test
 				local function args() return ">i3 <I2 >f <d", -2, "0x1234", 1.5, -2 end
 				local data = f(args())
 				return data, string.unpack(">i3 <I2 >f <d", data)
-				""", "\u00ff\u00ff\u00fe4\u0012\u003f\u00c0\0\0\0\0\0\0\0\0\0\u00c0", -2, 0x1234, 1.5, -2.0, 18);
+				""", "\udcff\udcff\udcfe4\u0012\u003f\udcc0\0\0\0\0\0\0\0\0\0\udcc0", -2, 0x1234, 1.5, -2.0, 18);
 
 		[TestMethod]
 		public void WideIntegersDistinguishSignAndZeroExtension()
 			=> TestCode("""
 				local data = string.pack(">i9 >I9 <i16", -1, -1, math.mininteger)
 				return data, string.unpack(">i9 >I9 <i16", data)
-				""", new string('\u00ff', 9) + "\0" + new string('\u00ff', 8) + new string('\0', 7) + "\u0080" + new string('\u00ff', 8),
+				""", new string('\udcff', 9) + "\0" + new string('\udcff', 8) + new string('\0', 7) + "\udc80" + new string('\udcff', 8),
 				-1, -1, long.MinValue, 35);
 
 		[TestMethod]
@@ -45,7 +45,7 @@ namespace LuaDLR.Test
 				local fmt = ">!4 c2 s2 z I4"
 				local data = string.pack(fmt, "a", "b\0\255", 42, 3)
 				return data, string.unpack(fmt, data)
-				""", "a\0\0\u0003b\0\u00ff42\0\0\0\0\0\0\u0003", "a\0", "b\0\u00ff", "42", 3, 17);
+				""", "a\0\0\u0003b\0\udcff42\0\0\0\0\0\0\u0003", "a\0", "b\0\udcff", "42", 3, 17);
 
 		[TestMethod]
 		public void EmptyFieldsAndClippedPositionsReturnTheNextIndex()
