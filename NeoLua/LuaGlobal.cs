@@ -488,21 +488,25 @@ namespace Neo.IronLua
 			if (t == null)
 				throw new ArgumentNullException("#1");
 
-			var e = ((System.Collections.IEnumerable)t).GetEnumerator(); // todo: possible memory leak if the enumeration does not reach the end
-			return new LuaResult(new Func<object, object, LuaResult>(PairsEnum<object>), e, e);
+			var handler = t.MetaTable?.GetMemberValue("__pairs", rawGet: true);
+			if (handler == null)
+				return new LuaResult(LuaResult.CopyMode.None, new object[] { NextFunction, t, null });
+
+			var result = t.InvokeDirect(handler, new object[] { t });
+			return new LuaResult(LuaResult.CopyMode.None, new object[] { result[0], result[1], result[2] });
 		} // func LuaPairs
 
-		/// <summary></summary>
-		/// <param name="t"></param>
-		/// <param name="next"></param>
-		/// <returns></returns>
+		// Share the actual built-in function with pairs, even if a script rebinds next.
 		[LuaMember("next")]
+		private static Func<LuaTable, object, LuaResult> NextFunction { get; } = LuaNext;
+
 		private static LuaResult LuaNext(LuaTable t, object next)
 		{
 			if (t == null)
-				return null;
-			var n = t.NextKey(next);
-			return new LuaResult(n, t[n]);
+				throw new LuaRuntimeException("bad argument #1 to 'next' (table expected)", 1, true);
+			if (!t.TryNext(next, out var key, out var value))
+				throw new LuaRuntimeException("invalid key to 'next'", 1, true);
+			return key == null ? new LuaResult((object)null) : new LuaResult(LuaResult.CopyMode.None, new[] { key, value });
 		} // func LuaNext
 
 		/// <summary></summary>
