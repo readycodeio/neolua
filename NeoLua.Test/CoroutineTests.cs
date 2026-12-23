@@ -8,6 +8,73 @@ namespace LuaDLR.Test
 	public class CoroutineTests : TestHelper
 	{
 		[TestMethod]
+		public void WrapForwardsSingleNilToLibraryFunction()
+			=> TestCode("local co = coroutine.wrap(table.pack) return co(nil).n", 1);
+
+		[TestMethod]
+		public void WrapRejectsInvalidTargetAtCreation()
+			=> TestCode("""
+				local missing = pcall(coroutine.wrap)
+				local invalid = pcall(coroutine.wrap, nil)
+				local callable = pcall(coroutine.wrap, setmetatable({}, {__call = function() end}))
+				return missing, invalid, callable
+				""", false, false, false);
+
+		[TestMethod]
+		public void WrapReturnsNextMatchWithoutStatus()
+			=> TestCode("""
+				local f = string.gmatch('1 2 3 4 5', '%d+')
+				assert(f() == '1')
+				local co = coroutine.wrap(f)
+				return co()
+				""", "2");
+
+		[TestMethod]
+		public void WrapForwardsArgumentsAndResultsAcrossYield()
+			=> TestCode("""
+				local co = coroutine.wrap(function(...)
+					return coroutine.yield(...)
+				end)
+				local first = table.pack(co(nil, 'start', nil))
+				return first.n, first[1], first[2], first[3], co(false, 'end', nil)
+				""", 3, null, "start", null, false, "end", null);
+
+		[TestMethod]
+		public void WrapPreservesEmptyReturnAndRaisesOnDeadCoroutine()
+			=> TestCode("""
+				local co = coroutine.wrap(function() return end)
+				local count = select('#', co())
+				return count, pcall(co)
+				""", 0, false, "cannot resume dead coroutine");
+
+		[TestMethod]
+		public void WrapRaisesOriginalTableAfterYieldAndPreservesNilErrors()
+			=> TestCode("""
+				local reason = {}
+				local co = coroutine.wrap(function()
+					coroutine.yield()
+					error(reason, 0)
+				end)
+				local count = select('#', co())
+				local ok, problem = pcall(co)
+				return count, ok, rawequal(reason, problem), pcall(coroutine.wrap(function() error(nil, 0) end))
+				""", 0, false, true, false, null);
+
+		[TestMethod]
+		public void WrapDistinguishesHostFailuresFromExplicitExceptionValues()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var reason = new InvalidOperationException("host error");
+			env["reason"] = reason;
+			env["fail"] = new Action(() => throw reason);
+			TestResult(env.DoChunk("""
+				local ok, message = pcall(coroutine.wrap(fail))
+				return ok, message, pcall(coroutine.wrap(function() error(reason, 0) end))
+				""", "test.lua"), false, "host error", false, reason);
+		}
+
+		[TestMethod]
 		public void ReturningWithoutYieldFinishesOnceAndPreservesNilResults()
 		{
 			TestCode("""
