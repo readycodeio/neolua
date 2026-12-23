@@ -1334,7 +1334,7 @@ namespace Neo.IronLua
 
 				// create a call site
 				var callInfo = new CallInfo(args.Length - 1);
-				var site = CallSite.Create(Expression.GetFuncType(signature), createInvokeBinder(callInfo));
+				var site = CallSite.Create(Expression.GetDelegateType(signature), createInvokeBinder(callInfo));
 				args[0] = site;
 				updateCache?.Invoke(callInfo, site);
 			}

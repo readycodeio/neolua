@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
 
@@ -7,6 +8,59 @@ namespace LuaDLR.Test
 	[TestClass]
 	public class CoroutineTests : TestHelper
 	{
+		[TestMethod]
+		public void InvalidEndResumeCannotReleaseOutstandingResume()
+		{
+			using var co = LuaThread.create(new Func<string>(() => "done"));
+			var pending = co.BeginResume(Array.Empty<object>());
+			Assert.ThrowsExactly<LuaRuntimeException>(() => co.EndResume(null));
+			Assert.ThrowsExactly<InvalidOperationException>(() => co.BeginResume(Array.Empty<object>()));
+			TestResult(co.EndResume(pending), true, "done");
+		}
+
+		[TestMethod]
+		public async Task WrapRejectsRunningAndNormalCoroutinesWithoutWaiting()
+		{
+			await Task.Run(() => TestCode("""
+				local f
+				f = coroutine.wrap(function()
+					local running, first = pcall(f)
+					local inner = coroutine.wrap(function() return pcall(f) end)
+					return running, first, inner()
+				end)
+				return f()
+				""", false, "cannot resume non-suspended coroutine", false, "cannot resume non-suspended coroutine"))
+				.WaitAsync(TimeSpan.FromSeconds(5));
+		}
+
+		[TestMethod]
+		public async Task ResumeRejectsRunningCoroutineWithoutWaiting()
+		{
+			await Task.Run(() => TestCode("""
+				local co = coroutine.create(function()
+					local running = coroutine.running()
+					return coroutine.resume(running)
+				end)
+				return coroutine.resume(co)
+				""", true, false, "cannot resume non-suspended coroutine"))
+				.WaitAsync(TimeSpan.FromSeconds(5));
+		}
+
+		[TestMethod]
+		public void WrapForwardsWideInitialArgumentLists()
+			=> TestCode("""
+				local f = coroutine.wrap(function(...) return select('#', ...), select(15, ...) end)
+				return f(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,nil)
+				""", 16, 15, null);
+
+		[TestMethod]
+		public void WrapFromClrRetainsResumeStatus()
+		{
+			var wrapped = LuaThread.wrap(new Func<string>(() => "done"));
+			TestResult(wrapped(Array.Empty<object>()), true, "done");
+			TestResult(wrapped(Array.Empty<object>()), false, "cannot resume dead coroutine");
+		}
+
 		[TestMethod]
 		public void WrapForwardsSingleNilToLibraryFunction()
 			=> TestCode("local co = coroutine.wrap(table.pack) return co(nil).n", 1);
