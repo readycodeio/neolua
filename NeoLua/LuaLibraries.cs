@@ -274,10 +274,32 @@ namespace Neo.IronLua
 
 			var sb = new StringBuilder(chars.Length);
 			for (int i = 0; i < chars.Length; i++)
-				sb.Append((char)chars[i]);
+				sb.Append(CheckedByte(chars[i], i + 1));
 
 			return sb.ToString();
 		} // func char
+
+		private static LuaRuntimeException CharArgumentError(int position, string reason)
+			=> new LuaRuntimeException($"bad argument #{position} to 'string.char' ({reason})", 1, true);
+
+		private static char CheckedByte(long value, int position)
+			=> value is >= 0 and <= 255 ? (char)value : throw CharArgumentError(position, "value out of range");
+
+		internal static string LuaChar([LuaArgumentList] params object[] args)
+		{
+			var result = new StringBuilder(args.Length);
+			for (var i = 0; i < args.Length; i++)
+			{
+				var number = args[i] is string text ? Lua.RtParseLuaNumber(text, true) : args[i];
+				if (number == null || !LuaEmit.IsLuaNumber(number.GetType()))
+					throw CharArgumentError(i + 1, $"number expected, got {LuaGlobal.LuaTypeTest(args[i])}");
+				if (number is double or float && !LuaEmit.IsExactInteger(Convert.ToDouble(number)) ||
+					number is ulong u && u > long.MaxValue)
+					throw CharArgumentError(i + 1, "number has no integer representation");
+				result.Append(CheckedByte(Convert.ToInt64(number), i + 1));
+			}
+			return result.ToString();
+		}
 
 		/// <summary>Not implemented</summary>
 		/// <param name="dlg"></param>
@@ -293,30 +315,26 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static LuaResult find(this string s, string pattern, int init = 1, bool plain = false)
 		{
-			if (String.IsNullOrEmpty(s))
-			{
-				return String.IsNullOrEmpty(pattern) && init == 1
-					? new LuaResult(1)
-					: LuaResult.Empty;
-			}
-			if (String.IsNullOrEmpty(pattern))
+			if (s == null || pattern == null)
 				return LuaResult.Empty;
 
-			// correct the init parameter
 			if (init < 0)
 				init = s.Length + init + 1;
 			if (init <= 0)
 				init = 1;
 
-			if (plain) // plain pattern
+			if (plain)
 			{
-				var index = s.IndexOf(pattern, init - 1);
-				return index == -1 ?
-					null :
-					new LuaResult(index + 1, index + pattern.Length);
+				var index = init - 1 > s.Length ? -1 : s.IndexOf(pattern, init - 1, StringComparison.Ordinal);
+				return index == -1 ? new LuaResult((object)null) : new LuaResult(index + 1, index + pattern.Length);
 			}
 			else
 			{
+				if (s.Length == 0)
+					return pattern.Length == 0 && init == 1 ? new LuaResult(1) : LuaResult.Empty;
+				if (pattern.Length == 0)
+					return LuaResult.Empty;
+
 				// translate the regular expression
 				var tranlatedPattern = TranslateRegularExpression(pattern).Item1;
 
