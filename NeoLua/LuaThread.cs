@@ -20,7 +20,6 @@
 #endregion
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,7 +54,10 @@ namespace Neo.IronLua
 		private const string csDead = "dead";
 		private const string CannotResume = "cannot resume non-suspended coroutine";
 
-		private static List<LuaThread> luaThreads = new List<LuaThread>();
+		// Workers run synchronously. Deferred closers also need the identity of
+		// their owner while executing on the thread that called coroutine.close.
+		[ThreadStatic]
+		private static LuaThread current;
 
 		private readonly object target;
 		private readonly bool isMain;
@@ -68,6 +70,7 @@ namespace Neo.IronLua
 			var main = new LuaThread();
 			return new LuaTable
 			{
+				["close"] = (Func<object[], LuaResult>)LuaCloseThread,
 				[nameof(create)] = (Func<object, LuaThread>)create,
 				[nameof(resume)] = (Func<LuaThread, object[], LuaResult>)resume,
 				[nameof(yield)] = (Func<object[], LuaResult>)yield,
@@ -84,7 +87,10 @@ namespace Neo.IronLua
 		private ManualResetEventSlim evYield = null;
 		private ManualResetEventSlim evResume = null;
 		private Task taskExecute = null;
-		private CancellationTokenSource taskCancelExecute = null;
+		private volatile bool closing;
+		private Exception failure;
+		private List<object> pendingClose;
+		private Exception legacyCatch;
 
 		#region -- Ctor/Dtor ----------------------------------------------------------
 
@@ -95,30 +101,16 @@ namespace Neo.IronLua
 			this.target = target;
 		} // ctor
 
-		/// <summary>Gibt die Daten frei</summary>
+		/// <summary>Close a suspended coroutine and release its wait handles.</summary>
 		public void Dispose()
 		{
-			currentArguments = null;
-			currentArguments = null;
-			if (taskCancelExecute != null)
-			{
-				if (!taskCancelExecute.IsCancellationRequested)
-					taskCancelExecute.Cancel();
-				taskCancelExecute.Dispose();
-				taskCancelExecute = null;
-			}
-			if (evYield != null)
-			{
-				evYield.Dispose();
-				evYield = null;
-			}
-			if (evResume != null)
-			{
-				evResume.Set();
-				evResume.Dispose();
-				evResume = null;
-			}
-		} // proc Dispose
+			if (isMain)
+				return;
+			var previous = failure;
+			var error = CloseThread(dispose: true);
+			if (error != null && error != previous)
+				ExceptionDispatchInfo.Throw(error);
+		}
 
 		/// <summary>Creates a coroutine from an delegate.</summary>
 		/// <param name="target"></param>
@@ -146,18 +138,22 @@ namespace Neo.IronLua
 			try
 			{
 				if (completed)
+				{
+					evYield ??= new ManualResetEventSlim(true);
 					return this;
+				}
 
 				currentArguments = args;
 				if (taskExecute == null)
 				{
 					evYield = new ManualResetEventSlim(false);
-					taskCancelExecute = new CancellationTokenSource();
-					// Publish the task before yield() can look it up by Task.CurrentId.
-					taskExecute = new Task(ExecuteDelegate, taskCancelExecute.Token);
+					evResume = new ManualResetEventSlim(false);
+					// Start on the host's scheduler, but join only this worker on close.
+					// Host children may themselves wait for deferred cleanup.
+					taskExecute = new Task(ExecuteDelegate, TaskCreationOptions.DenyChildAttach);
 					taskExecute.Start();
 				}
-				else if (evResume != null)
+				else
 				{
 					evYield.Reset();
 					evResume.Set();
@@ -183,7 +179,7 @@ namespace Neo.IronLua
 				: new LuaResult(false, error is LuaRuntimeException lua ? lua.ErrorObject : error);
 		}
 
-		private (LuaResult Result, Exception Error) FinishResume(IAsyncResult ar)
+		private (LuaResult Result, Exception Error) FinishResume(IAsyncResult ar, bool wrapped = false)
 		{
 			if (this != ar)
 				throw new LuaRuntimeException(Properties.Resources.rsCoroutineInvalidAR, 2, false);
@@ -201,6 +197,12 @@ namespace Neo.IronLua
 					return (null, new LuaRuntimeException("cannot resume dead coroutine", 1, true));
 				var result = terminal;
 				terminal = default;
+				if (result.Error != null)
+				{
+					failure = result.Error;
+					if (wrapped)
+						result.Error = ClosePending();
+				}
 				return result;
 			}
 			finally
@@ -224,6 +226,142 @@ namespace Neo.IronLua
 		
 		#endregion
 
+		#region -- close --------------------------------------------------------------
+
+		private static LuaResult LuaCloseThread([LuaArgumentList] object[] args)
+		{
+			if (args.Length == 0 || args[0] is not LuaThread thread)
+			{
+				var actual = args.Length == 0 ? "no value" : LuaGlobal.LuaTypeTest(args[0]);
+				throw new LuaRuntimeException($"bad argument #1 to 'coroutine.close' (thread expected, got {actual})", 1, true);
+			}
+
+			var error = thread.CloseThread();
+			return error == null
+				? new LuaResult(true)
+				: new LuaResult(false, LuaGlobal.ErrorValue(LuaGlobal.Unwrap(error)));
+		}
+
+		private Exception CloseThread(bool dispose = false)
+		{
+			if (this == current || (isMain && current == null))
+				throw new LuaRuntimeException("cannot close a running coroutine", 1, true);
+			if (isMain || Monitor.IsEntered(lockResume) || !Monitor.TryEnter(lockResume))
+				throw new LuaRuntimeException("cannot close a normal coroutine", 1, true);
+
+			try
+			{
+				if (!completed && taskExecute != null)
+				{
+					// The resume lock guarantees that the worker is parked in yield.
+					closing = true;
+					evResume.Set();
+				}
+				taskExecute?.GetAwaiter().GetResult();
+				taskExecute = null;
+				// A CLR or legacy finally may have replaced the close signal.
+				failure ??= terminal.Error;
+				terminal = default;
+				// Lua close does not invalidate the last completed BeginResume.
+				if (dispose)
+					Interlocked.Exchange(ref evYield, null)?.Dispose();
+				evResume?.Dispose();
+				evResume = null;
+				completed = true;
+				return ClosePending();
+			}
+			finally
+			{
+				closing = false;
+				Monitor.Exit(lockResume);
+			}
+		}
+
+		// CLR finally blocks must unwind when a coroutine fails, but Lua leaves
+		// unprotected resources open until close. Keep the values in unwind order
+		// so no failed coroutine needs a parked Task or a live CLR stack.
+		internal static bool DeferClose(object value, Exception error)
+		{
+			var thread = current;
+			if (thread == null || thread.completed || error == null)
+				return false;
+			if (!thread.closing && (LuaErrorScope.IsProtected || thread.legacyCatch == error))
+				return false;
+			(thread.pendingClose ??= new List<object>()).Add(value);
+			return true;
+		}
+
+		private Exception ClosePending()
+		{
+			var error = failure;
+			failure = null;
+			if (pendingClose == null)
+				return error;
+
+			var caller = current;
+			current = this;
+			closing = true;
+			using var scope = new LuaErrorScope(null);
+			try
+			{
+				foreach (var value in pendingClose)
+				{
+					try
+					{
+						LuaClose.Close(value, error);
+					}
+					catch (Exception next)
+					{
+						error = LuaGlobal.Unwrap(next);
+					}
+				}
+				return error;
+			}
+			finally
+			{
+				pendingClose = null;
+				closing = false;
+				current = caller;
+			}
+		}
+
+		private sealed class CloseSignal : Exception { }
+
+		// The forced unwind must cross pcall, xpcall and NeoLua's do/catch.
+		internal static bool IsClosing => current is { closing: true, completed: false };
+
+		// A legacy do/catch protects only the matching error and only until
+		// its handler starts. A rethrow can still leave the coroutine failed.
+		internal struct LegacyCatch
+		{
+			private Exception previous;
+			private bool active;
+
+			public bool Accept(Exception error)
+			{
+				if (IsClosing)
+					return false;
+				if (current != null)
+				{
+					active = true;
+					previous = current.legacyCatch;
+					current.legacyCatch = error;
+				}
+				return true;
+			}
+
+			public void Exit()
+			{
+				if (active)
+				{
+					current.legacyCatch = previous;
+					active = false;
+				}
+			}
+		}
+
+		#endregion
+
 		#region -- yield --------------------------------------------------------------
 
 		/// <summary>Sends a result to the main-thread.</summary>
@@ -231,17 +369,11 @@ namespace Neo.IronLua
 		/// <returns>New parameter.</returns>
 		public static LuaResult yield(object[] args)
 		{
-			// xpcall handlers execute in CLR exception filters and cannot suspend.
-			if (LuaErrorScope.Current != null)
+			// Message handlers, load readers and forced cleanup cannot suspend.
+			if (LuaErrorScope.BlocksYield || current?.closing == true)
 				throw new LuaRuntimeException("attempt to yield across a C-call boundary", 1, true);
 
-			// search for the correct thread
-			LuaThread t = null;
-			lock (luaThreads)
-			{
-				if (Task.CurrentId.HasValue)
-					t = luaThreads.Find(c => c.taskExecute != null && c.taskExecute.Id == Task.CurrentId.Value);
-			}
+			var t = current;
 			if (t == null)
 				throw new LuaRuntimeException(Properties.Resources.rsCoroutineWrongThread, 2, false);
 
@@ -252,13 +384,9 @@ namespace Neo.IronLua
 			t.evYield.Set();
 			t.evResume.Wait();
 
-			// return the arguments or stop the background thread
-			if (t.evResume == null)
-				t.taskCancelExecute.Cancel();
-			if (t.currentArguments != null)
-				return new LuaResult(t.currentArguments);
-			else
-				return LuaResult.Empty;
+			if (t.closing)
+				throw new CloseSignal();
+			return t.currentArguments ?? LuaResult.Empty;
 		} // func Yield
 
 		#endregion
@@ -267,40 +395,23 @@ namespace Neo.IronLua
 
 		private void ExecuteDelegate()
 		{
-			evResume = new ManualResetEventSlim(false);
-
-			Task.Yield(); // force background thread
-
-			// add this thread to the thread-pool
-			lock (luaThreads)
-				luaThreads.Add(this);
-
+			current = this;
 			try
 			{
-				// A return completes the body. Only an explicit yield should suspend it.
 				terminal = ((LuaResult)Lua.RtInvoke(target, currentArguments.Values), null);
 			}
 			catch (Exception ex)
 			{
-				// RtInvoke uses DynamicInvoke, which wraps exceptions thrown by the delegate.
-				var cause = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
-				terminal = (null, cause);
+				var cause = LuaGlobal.Unwrap(ex);
+				if (cause is not CloseSignal)
+					terminal = (null, cause);
 			}
 			finally
 			{
-				// remove the thread from the pool
-				lock (luaThreads)
-					luaThreads.Remove(this);
-
-				taskExecute = null;
-				taskCancelExecute.Dispose();
-				taskCancelExecute = null;
-
-				// dispose the events
+				current = null;
+				legacyCatch = null;
 				currentArguments = null;
-				currentYield = LuaResult.Empty;
-				evResume.Dispose();
-				evResume = null;
+				currentYield = null;
 				completed = true;
 				evYield.Set();
 			}
@@ -311,9 +422,9 @@ namespace Neo.IronLua
 		#region -- IAsyncResult members -----------------------------------------------
 
 		object IAsyncResult.AsyncState => this;
-		WaitHandle IAsyncResult.AsyncWaitHandle => evYield.WaitHandle;
+		WaitHandle IAsyncResult.AsyncWaitHandle => evYield?.WaitHandle ?? throw new ObjectDisposedException(nameof(LuaThread));
 		bool IAsyncResult.CompletedSynchronously => evYield == null;
-		bool IAsyncResult.IsCompleted => evYield == null ? true : evYield.IsSet;
+		bool IAsyncResult.IsCompleted => evYield?.IsSet ?? true;
 
 		#endregion
 
@@ -324,18 +435,7 @@ namespace Neo.IronLua
 		public static LuaResult running() => Running(null);
 
 		private static LuaResult Running(LuaThread main)
-		{
-			LuaThread t = null;
-			lock (luaThreads)
-			{
-				if (Task.CurrentId.HasValue)
-					t = luaThreads.Find(c => c.taskExecute != null && c.taskExecute.Id == Task.CurrentId.Value);
-			}
-
-			return t == null
-				? new LuaResult(main, true)
-				: new LuaResult(t, false);
-		} // func running
+			=> current == null ? new LuaResult(main, true) : new LuaResult(current, false);
 
 		/// <summary>Returns the status of the thread.</summary>
 		public LuaThreadStatus Status
@@ -343,28 +443,14 @@ namespace Neo.IronLua
 			get
 			{
 				if (isMain)
-					return (bool)running()[1] ? LuaThreadStatus.Running : LuaThreadStatus.Normal;
+					return current == null ? LuaThreadStatus.Running : LuaThreadStatus.Normal;
+				if (this == current)
+					return LuaThreadStatus.Running;
+				if (closing)
+					return LuaThreadStatus.Normal;
 				if (completed)
 					return LuaThreadStatus.Dead;
-				if (taskExecute is Task activeTask && activeTask.Id == Task.CurrentId)
-					return LuaThreadStatus.Running;
-				else
-				{
-					/*
-					 * "running", if the coroutine is running (that is, it called status); 
-					 * "suspended", if the coroutine is suspended in a call to yield, or if it has not started running yet; 
-					 * "normal" if the coroutine is active but not running (that is, it has resumed another coroutine); and 
-					 * "dead" if the coroutine has finished its body function, or if it has stopped with an error. 
-					 */
-					if (evYield == null) // is the coroutine active
-						return taskExecute == null ? // is the routine started
-							LuaThreadStatus.Suspended : // no, suspended
-							LuaThreadStatus.Dead; // yes, dead
-					else
-						return evYield.IsSet ? // atkive coroutine yields a values
-							LuaThreadStatus.Suspended : // currently in the yield
-							LuaThreadStatus.Normal; // not in the yield, running or waiting?
-				}
+				return evYield?.IsSet == false ? LuaThreadStatus.Normal : LuaThreadStatus.Suspended;
 			}
 		} // prop Status
 
@@ -412,7 +498,7 @@ namespace Neo.IronLua
 			// Rethrow after releasing the resume lock so pcall can distinguish
 			// a host exception from a Lua error carrying that exception as a value.
 			var ar = TryBeginResume(args) ?? throw new LuaRuntimeException(CannotResume, 1, true);
-			var (result, error) = FinishResume(ar);
+			var (result, error) = FinishResume(ar, wrapped: true);
 			if (error != null)
 				ExceptionDispatchInfo.Throw(error);
 			return result;

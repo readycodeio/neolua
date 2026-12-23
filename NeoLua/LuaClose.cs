@@ -30,6 +30,8 @@ namespace Neo.IronLua
 
 		public static void Close(object value, Exception error)
 		{
+			if (LuaThread.DeferClose(value, error))
+				return;
 			if (value is LuaTable table)
 			{
 				// Lua checks presence at declaration, then looks up the current handler at exit.

@@ -25,62 +25,6 @@ using System.Text;
 
 namespace Neo.IronLua
 {
-	#region -- class LuaLinesEnumerator -----------------------------------------------
-
-	internal class LuaLinesEnumerator : System.Collections.IEnumerator
-	{
-		private readonly LuaFile file;
-		private readonly bool closeOnEnd;
-		private readonly object[] args;
-
-		private object[] returns;
-		private int returnIndex;
-
-		public LuaLinesEnumerator(LuaFile file, bool closeOnEnd, object[] args, int startIndex)
-		{
-			this.file = file;
-			this.closeOnEnd = closeOnEnd;
-			this.returns = null;
-			this.returnIndex = 0;
-
-			if (startIndex > 0)
-			{
-				this.args = new object[args.Length - startIndex];
-				if (args.Length > 0)
-					Array.Copy(args, startIndex, this.args, 0, this.args.Length);
-			}
-			else
-				this.args = args;
-		} // ctor
-
-		public bool MoveNext()
-		{
-			if (file.IsClosed)
-			{
-				if (closeOnEnd)
-					file.close();
-				return false;
-			}
-			else
-			{
-				returnIndex++;
-				if (returns == null || returnIndex >= returns.Length) // read returns
-				{
-					returnIndex = 0;
-					returns = file.read(args);
-				}
-				return true;
-			}
-		} // func MoveNext
-
-		public void Reset()
-			=> throw new NotSupportedException();
-		
-		public object Current => returns?[returnIndex];
-	} // class LuaLinesEnumerator
-
-	#endregion
-
 	#region -- class LuaFile ----------------------------------------------------------
 
 	/// <summary>Lua compatible file access.</summary>
@@ -320,11 +264,35 @@ namespace Neo.IronLua
 				return null;
 		} // func ReadFormat
 
-		/// <summary></summary>
-		/// <param name="args"></param>
-		/// <returns></returns>
+		/// <summary>Returns an iterator that borrows this file.</summary>
 		public LuaResult lines(params object[] args)
-			=> Lua.GetEnumIteratorResult(new LuaLinesEnumerator(this, false, args, 0));
+			=> CreateLinesIterator(args, false);
+
+		internal LuaResult CreateLinesIterator(object[] formats, bool closeOnEnd)
+		{
+			if (IsClosed)
+				throw new LuaRuntimeException("attempt to use a closed file", 1, true);
+
+			LuaResult Next(object state, object control)
+			{
+				if (IsClosed)
+					throw new LuaRuntimeException("file is already closed", 1, true);
+
+				var values = read(formats);
+				if (values[0] != null)
+					return values;
+
+				if (closeOnEnd)
+					close();
+				if (values[1] is string message)
+					throw new LuaRuntimeException(message, 1, true);
+				return LuaResult.Empty;
+			}
+
+			// Only io.lines(filename) supplies a fourth value for early loop exits.
+			Func<object, object, LuaResult> iterator = Next;
+			return closeOnEnd ? new LuaResult(iterator, null, null, this) : new LuaResult(iterator);
+		}
 
 		/// <summary></summary>
 		/// <param name="args"></param>
@@ -347,7 +315,11 @@ namespace Neo.IronLua
 						var r = new object[args.Length];
 
 						for (var i = 0; i < args.Length; i++)
+						{
 							r[i] = ReadFormat(args[i]);
+							if (r[i] == null)
+								return new LuaResult(r[..(i + 1)]);
+						}
 
 						return new LuaResult(r);
 					}
