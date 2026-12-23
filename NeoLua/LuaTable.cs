@@ -1036,7 +1036,7 @@ namespace Neo.IronLua
 				// A table assignment must keep the actual reference even if __eq reports equality.
 				var unchanged = newValue is LuaTable || (newValue != null && LuaStruct.IsStruct(newValue.GetType()))
 					? ReferenceEquals(newValue, value)
-					: comparerObject.Equals(newValue, value);
+					: comparerObject.Equals(newValue, LuaStruct.CopySnapshot(value));
 				if (unchanged && markAsMethod == isMethod)
 					return false;
 
@@ -1721,11 +1721,16 @@ namespace Neo.IronLua
 
 		// Match LuaRawEqual after numeric normalization. Only strings compare by value among reference keys.
 		private static int GetKeyHashCode(object key)
-			=> key is string name
-				? GetMemberHashCode(name)
-				: (key.GetType().IsValueType && (!LuaStruct.IsStruct(key.GetType()) || LuaStruct.IsSnapshot(key))
-					? key.GetHashCode()
-					: RuntimeHelpers.GetHashCode(key)) & 0x7FFFFFFF;
+		{
+			if (key is string name)
+				return GetMemberHashCode(name);
+			var type = key.GetType();
+			if (type.IsValueType && !LuaStruct.IsStruct(type))
+				return key.GetHashCode() & 0x7FFFFFFF;
+			return (type.IsValueType && LuaStruct.IsSnapshot(key)
+				? RuntimeHelpers.GetObjectValue(key).GetHashCode()
+				: RuntimeHelpers.GetHashCode(key)) & 0x7FFFFFFF;
+		}
 
 		/// <summary>Search the key in the list</summary>
 		/// <param name="key">Key of the item</param>

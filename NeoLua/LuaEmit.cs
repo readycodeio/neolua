@@ -974,7 +974,7 @@ namespace Neo.IronLua
 			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && type1 == type2 && LuaStruct.IsStruct(type1))
 			{
 				// Ordinary equality uses the struct's value contract even for distinct writable boxes.
-				var same = Expression.Call(typeof(object), nameof(object.Equals), null,
+				var same = Expression.Call(Lua.ObjectEqualsMethodInfo,
 					Expression.Convert(expr1, typeof(object)), Expression.Convert(expr2, typeof(object)));
 				return op == ExpressionType.Equal ? same : Expression.Not(same);
 			}
@@ -1113,10 +1113,15 @@ namespace Neo.IronLua
 				select mi
 			).FirstOrDefault();
 
+			// A conversion to an interface can preserve either operand's original box.
+			static Expression ProtectOperand(Expression value)
+				=> value.Type.IsValueType ? value : Expression.Convert(
+					Expression.Call(typeof(LuaStruct), nameof(LuaStruct.CopySnapshot), null, value), value.Type);
+
 			Expression expr = Expression.Call(
-				ConvertWithRuntime(null, expr1, type1, equalableInterface),
+				ProtectOperand(ConvertWithRuntime(null, expr1, type1, equalableInterface)),
 				equalsMethodInfo,
-				ConvertWithRuntime(lua, expr2, type2, typeParam)
+				ProtectOperand(ConvertWithRuntime(lua, expr2, type2, typeParam))
 			);
 			return op == ExpressionType.NotEqual ? Expression.Not(expr) : expr;
 		} // func BinaryOperationCompareToExpression

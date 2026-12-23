@@ -41,6 +41,13 @@ namespace Neo.IronLua
 		internal static bool IsSnapshot(object value)
 			=> value != null && snapshots.TryGetValue(value, out _);
 
+		// Even implicit CLR calls can mutate the receiver or retain a boxed argument.
+		internal static object CopySnapshot(object value)
+			=> value is ValueType && IsSnapshot(value) ? RuntimeHelpers.GetObjectValue(value) : value;
+
+		internal static bool ValueEquals(object left, object right)
+			=> ReferenceEquals(left, right) || Equals(CopySnapshot(left), CopySnapshot(right));
+
 		internal static object Box<T>(T value)
 		{
 			object box = value;

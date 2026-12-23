@@ -18,14 +18,121 @@ namespace LuaDLR.Test
 			public static bool operator !=(Point a, Point b) => true;
 		}
 
-		public sealed class Host
+		public interface IMutable
 		{
+			void Increment();
+		}
+
+		public struct MutatingValue : IMutable, IEquatable<Point>
+		{
+			public int X;
+			public void Increment() => X++;
+			public bool Equals(Point other)
+			{
+				Increment();
+				return false;
+			}
+
+			public override bool Equals(object obj)
+			{
+				Increment();
+				if (obj is not IMutable other)
+					return false;
+				other.Increment();
+				return true;
+			}
+
+			public override int GetHashCode()
+			{
+				Increment();
+				return 0;
+			}
+
+			public override string ToString()
+			{
+				Increment();
+				return "value";
+			}
+		}
+
+		public sealed class MutatingReference
+		{
+			public override bool Equals(object obj)
+			{
+				if (obj is IMutable other)
+					other.Increment();
+				return ReferenceEquals(this, obj);
+			}
+
+			public override int GetHashCode() => base.GetHashCode();
+		}
+
+		public sealed class Host : IEquatable<IMutable>
+		{
+			public bool Equals(IMutable other)
+			{
+				other.Increment();
+				return false;
+			}
+
+			public MutatingValue Value => new MutatingValue { X = 1 };
 			public Point Position => new Point { X = 1 };
 			public Point Field = new Point { X = 1 };
 			public Point this[int index] => Position;
 			public Point Read() => Position;
 			public object Box { get; } = new Point { X = 1 };
 			public Point[] Array { get; } = new[] { new Point { X = 1 } };
+		}
+
+		[TestMethod]
+		[DataRow("assert(rawequal(a, b))")]
+		[DataRow("assert(a == b)")]
+		[DataRow("assert(a ~= h.Position)")]
+		[DataRow("assert(h ~= a)")]
+		[DataRow("assert(a ~= refValue)")]
+		[DataRow("assert(refValue ~= a)")]
+		[DataRow("local t = { slot = a }; t.slot = refValue")]
+		[DataRow("local t = {[a] = 3}; assert(t[a] == 3 and t[b] == 3)")]
+		[DataRow("assert(tostring(a) == 'value')")]
+		public void ImplicitCallsProtectBothSnapshots(string operation)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			env["refValue"] = new MutatingReference();
+			var result = env.DoChunk($"""
+				local a, b = h.Value, h.Value
+				{operation}
+				return a.X, b.X
+				""", "implicit.lua");
+			CollectionAssert.AreEqual(new object[] { 1, 1 }, result.Values);
+		}
+
+		[TestMethod]
+		public void FormattingAnErrorPreservesTheRaisedSnapshot()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var error = Assert.ThrowsExactly<LuaRuntimeException>(() => env.DoChunk("error(h.Value)", "error.lua"));
+			Assert.AreEqual("value", error.Message);
+			Assert.AreEqual(1, ((MutatingValue)error.ErrorObject).X);
+		}
+
+		[TestMethod]
+		public void ImplicitCallsKeepWritableBoxIdentityAndMutations()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["h"] = new Host();
+			var result = env.DoChunk("""
+				local a, b = clone(h.Value), h.Value
+				local t = {[a] = 3}
+				assert(a == a and not rawequal(a, b))
+				assert(a == b and b == a and tostring(a) == 'value')
+				return t[a], t[b], a.X, b.X
+				""", "implicit-box.lua");
+			CollectionAssert.AreEqual(new object[] { 3, null, 4, 1 }, result.Values);
 		}
 
 		[TestMethod]

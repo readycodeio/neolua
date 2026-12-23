@@ -154,7 +154,7 @@ namespace Neo.IronLua
 			// Only diagnostic consumers need this text.
 			diagnostic = new Lazy<string>(() =>
 			{
-				try { return value?.ToString(); }
+				try { return LuaStruct.CopySnapshot(value)?.ToString(); }
 				catch (Exception) { return null; }
 			});
 		}

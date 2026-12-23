@@ -694,7 +694,8 @@ namespace Neo.IronLua
 				if (a is float f)
 					return f == (float)b;
 				if (LuaStruct.IsStruct(ta))
-					return ReferenceEquals(a, b) || (LuaStruct.IsSnapshot(a) && LuaStruct.IsSnapshot(b) && Equals(a, b));
+					return ReferenceEquals(a, b) || (LuaStruct.IsSnapshot(a) && LuaStruct.IsSnapshot(b)
+						&& Equals(RuntimeHelpers.GetObjectValue(a), RuntimeHelpers.GetObjectValue(b)));
 				return ta.IsValueType ? Equals(a, b) : ReferenceEquals(a, b);
 			}
 
