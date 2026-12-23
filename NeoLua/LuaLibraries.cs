@@ -1185,16 +1185,19 @@ namespace Neo.IronLua
 			}
 		} // func open
 
-		/// <summary></summary>
-		/// <param name="args"></param>
-		/// <returns></returns>
-		public LuaResult lines(object[] args)
+		/// <summary>Returns an iterator over a named file or the current default input.</summary>
+		public LuaResult lines(params object[] args)
 		{
 			if (args == null || args.Length == 0)
-				return DefaultInput.lines(null);
-			else
-				return Lua.GetEnumIteratorResult(new LuaLinesEnumerator(LuaFileStream.OpenFile((string)args[0], "r", defaultEncoding), true, args, 1));
-		} // func lines
+				return DefaultInput.lines();
+
+			var formats = args[1..];
+			if (args[0] == null)
+				return DefaultInput.lines(formats);
+
+			var file = LuaFileStream.OpenFile((string)args[0], "r", defaultEncoding);
+			return file.CreateLinesIterator(formats, true);
+		}
 
 		/// <summary></summary>
 		/// <param name="file"></param>
@@ -1217,7 +1220,14 @@ namespace Neo.IronLua
 		/// <param name="file"></param>
 		/// <returns></returns>
 		public LuaFile input(object file = null)
-			=> InOutOpen(file, defaultEncoding, ref defaultInput);
+		{
+			// Existing iterators can still reference the previous default input.
+			if (file is string fileName)
+				defaultInput = LuaFileStream.OpenFile(fileName, "r", defaultEncoding);
+			else if (file is LuaFile handle)
+				defaultInput = handle;
+			return DefaultInput;
+		}
 
 		/// <summary></summary>
 		/// <param name="file"></param>
