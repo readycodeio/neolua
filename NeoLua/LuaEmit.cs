@@ -2077,6 +2077,10 @@ namespace Neo.IronLua
 				String.Equals(name, nameof(LuaLibraryString.@char), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
 				return new[] { ((Func<object[], string>)LuaLibraryString.LuaChar).Method };
 
+			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryString) &&
+				String.Equals(name, nameof(LuaLibraryString.format), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+				return new[] { ((Func<object[], string>)LuaStringFormat.FromLua).Method };
+
 			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaTable) &&
 				String.Equals(name, nameof(LuaTable.concat), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
 				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
