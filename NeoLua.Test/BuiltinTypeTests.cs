@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
 
@@ -69,6 +70,80 @@ namespace LuaDLR.Test
 				local string = 'local'
 				return keys[clr.System.String], keys[clr.object], keys.string, stringLib.upper('abc'), string
 				""", "text", "any", "member", "ABC", "local");
+
+		[TestMethod]
+		[DataRow("local map = clr.System.Collections.Generic.Dictionary[clr.System.Type, clr.string]()")]
+		[DataRow("local M <const> = clr.System.Collections.Generic.Dictionary[clr.System.Type, clr.string]; local map : M = M()")]
+		public void TypeKeyedDictionariesUseTheirPublicIndexer(string declaration)
+		{
+			using var lua = new Lua();
+			var result = lua.CreateEnvironment().DoChunk($$"""
+				{{declaration}}
+				map[clr.int] = 'number'
+				map[clr.System.String] = 'text'
+				return map, map[clr.System.Int32], map[clr.string]
+				""", "types.lua");
+			Assert.AreEqual(3, result.Count);
+			Assert.AreEqual("number", result[1]);
+			Assert.AreEqual("text", result[2]);
+			var map = (Dictionary<Type, string>)result[0];
+			Assert.AreEqual("number", map[typeof(int)]);
+			Assert.AreEqual("text", map[typeof(string)]);
+		}
+
+		[TestMethod]
+		public void OnlyTypeKeyedDictionariesUnwrapTheType()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var types = new Dictionary<Type, string>();
+			var wrappers = new Dictionary<LuaType, string>();
+			var objects = new Dictionary<object, string>();
+			env["types"] = types;
+			env["wrappers"] = wrappers;
+			env["objects"] = objects;
+			var result = env.DoChunk("""
+				local function roundTrip(map, label)
+					map[clr.string] = label
+					return map[clr.System.String]
+				end
+				return roundTrip(objects, 'object'), roundTrip(types, 'type'), roundTrip(wrappers, 'wrapper')
+				""", "keys.lua");
+			TestResult(result, "object", "type", "wrapper");
+			Assert.AreSame(typeof(string), types.Keys.Single());
+			Assert.AreSame(LuaType.GetType(typeof(string)), objects.Keys.Single());
+			Assert.AreSame(LuaType.GetType(typeof(string)), wrappers.Keys.Single());
+		}
+
+		private interface IPrivateIndexer
+		{
+			string this[object key] { get; set; }
+		}
+
+		private sealed class HiddenIndexer : IPrivateIndexer
+		{
+			public bool Called { get; private set; }
+			string IPrivateIndexer.this[object key]
+			{
+				get { Called = true; return "private"; }
+				set => Called = true;
+			}
+		}
+
+		[TestMethod]
+		public void AnExplicitImplementationAloneDoesNotExposeAnIndexer()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var hidden = new HiddenIndexer();
+			env["hidden"] = hidden;
+			TestResult(env.DoChunk("""
+				local write = pcall(function() hidden[clr.int] = 'x' end)
+				local read = pcall(function() return hidden[clr.int] end)
+				return write, read
+				""", "hidden.lua"), false, false);
+			Assert.IsFalse(hidden.Called);
+		}
 
 		[TestMethod]
 		public void RuntimeArgumentsBuildNestedCollectionsAndArrays()
