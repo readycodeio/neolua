@@ -43,6 +43,20 @@ namespace Neo.IronLua
 		private const string csArgList = "#arglist";
 		private const string csClr = "clr";
 
+		private static Expression GuardViewScope(Expression body)
+			=> Expression.Block(
+				Expression.Call(typeof(LuaThread), nameof(LuaThread.EnterViewScope), null),
+				Expression.TryFinally(body, Expression.Call(typeof(LuaThread), nameof(LuaThread.LeaveViewScope), null)));
+
+		internal static void GuardViewSuffix(List<Expression> block, int start)
+		{
+			if (start == block.Count)
+				return;
+			var body = Expression.Block(block.GetRange(start, block.Count - start));
+			block.RemoveRange(start, block.Count - start);
+			block.Add(GuardViewScope(body));
+		}
+
 		#region -- class Scope --------------------------------------------------------
 
 		/// <summary>Scope, that builds a block.</summary>
@@ -52,6 +66,7 @@ namespace Neo.IronLua
 			// Shadowing changes lookup, but earlier bindings can still be captured by closures.
 			private List<ParameterExpression> variables;
 			private Dictionary<ParameterExpression, Type> structLocals;
+			protected int? viewScopeStart;
 			private HashSet<ParameterExpression> constLocals;
 			private Dictionary<ParameterExpression, LuaType> typeAliases;
 			private Dictionary<string, Expression> scopeVariables = null; // local variables and parameters
@@ -99,6 +114,8 @@ namespace Neo.IronLua
 			/// <returns></returns>
 			public ParameterExpression RegisterVariable(ParameterExpression expr)
 			{
+				if (expr.Type.IsByRefLike)
+					viewScopeStart ??= block.Count;
 				(variables ??= new List<ParameterExpression>()).Add(expr);
 				RegisterBinding(expr.Name, expr);
 				return expr;
@@ -120,17 +137,18 @@ namespace Neo.IronLua
 
 			/// <summary>Looks up the variable/parameter through the scopes.</summary>
 			/// <param name="name">Name of the variable</param>
-			/// <param name="isLocalOnly"></param>
+			/// <param name="token">Use site for capture diagnostics.</param>
 			/// <returns>The access-expression for the variable, parameter or <c>null</c>, if it is not registered.</returns>
-			public virtual Expression LookupExpression(string name, bool isLocalOnly = false)
+			public virtual Expression LookupExpression(string name, Token token)
 			{
 				// Lookup the current scope
 				if (scopeVariables != null && scopeVariables.TryGetValue(name, out var p))
 					return p;
 
-				return parent != null && !isLocalOnly ? // lookup the parent scope
-					parent.LookupExpression(name) :
-					null;
+				var outer = parent?.LookupExpression(name, token);
+				if (this is LambdaScope && outer?.Type.IsByRefLike == true)
+					throw ParseError(token, $"Cannot capture the scoped view '{name}' in a function.");
+				return outer;
 			} // func LookupParameter
 
 			#endregion
@@ -170,6 +188,16 @@ namespace Neo.IronLua
 			{
 				pendingGotos ??= new List<(Token, LabelTarget, int)>();
 				pendingGotos.Add((name, target, variables?.Count ?? 0));
+			}
+
+			// A view ends before cleanup of earlier bindings, but stays live
+			// during later closers. Backward jumps unwind it in the same order.
+			private void CloseViewScope(int firstStatement)
+			{
+				if (viewScopeStart is not int start || start < firstStatement)
+					return;
+				viewScopeStart = null;
+				GuardViewSuffix(block, start);
 			}
 
 			private void MarkBoundary(ParameterExpression close = null)
@@ -218,6 +246,7 @@ namespace Neo.IronLua
 					if (close == null && count == 0)
 						continue;
 
+					CloseViewScope(start);
 					var statements = block.GetRange(start, block.Count - start);
 					block.RemoveRange(start, statements.Count);
 					if (close != null)
@@ -228,6 +257,7 @@ namespace Neo.IronLua
 						variables.RemoveRange(firstLocal, count);
 					}
 				}
+				CloseViewScope(0);
 			}
 
 			public void FinishLabels()
@@ -324,6 +354,9 @@ namespace Neo.IronLua
 
 			public Type ExpressionBlockType { get; set; }
 			public bool ExistExpressions => block.Count > 0;
+
+			public bool IsOuterLocal(ParameterExpression local)
+				=> parent != null && (parent.scopeVariables?.ContainsValue(local) == true || parent.IsOuterLocal(local));
 
 			#endregion
 
@@ -428,6 +461,8 @@ namespace Neo.IronLua
 			/// <returns>Access to the argument</returns>
 			public ParameterExpression RegisterParameter(Type type, string name)
 			{
+				if (type.IsByRefLike)
+					viewScopeStart = 0;
 				var parameter = Expression.Parameter(type, name);
 				RegisterBinding(name, parameter);
 				return parameter;
@@ -548,11 +583,11 @@ namespace Neo.IronLua
 				ExceptionVariable = exceptionVariable;
 			} // ctor
 
-			public override Expression LookupExpression(string name, bool isLocalOnly = false)
+			public override Expression LookupExpression(string name, Token token)
 			{
 				if (name == ExceptionVariable.Name)
 					return ExceptionVariable;
-				return base.LookupExpression(name, isLocalOnly);
+				return base.LookupExpression(name, token);
 			} // func LookupExpression
 
 			public ParameterExpression ExceptionVariable { get; private set; }
@@ -621,6 +656,12 @@ namespace Neo.IronLua
 			public CallInfo CallInfo
 				=> callInfo.Value;
 
+			public void TrackViews(ref TemporaryViews views)
+			{
+				for (var i = 0; i < arguments.Count; i++)
+					arguments[i] = views.Track(arguments[i]);
+			}
+
 			public int Count
 				=> arguments.Count;
 		} // class ArgumentsList
@@ -628,6 +669,34 @@ namespace Neo.IronLua
 		#endregion
 
 		#region -- class PrefixMemberInfo ---------------------------------------------
+
+		// Keep operand evaluation in its original order, including short-circuit
+		// expressions. The first completed temporary starts the guard. A yield
+		// while computing its initializer is still legal.
+		private struct TemporaryViews
+		{
+			private ParameterExpression active;
+
+			public Expression Track(Expression value)
+			{
+				if (value == null || !value.Type.IsByRefLike || value is ParameterExpression)
+					return value;
+				active ??= Expression.Variable(typeof(bool), "#viewActive");
+				var temp = Expression.Variable(value.Type, "#view");
+				return Expression.Block(new[] { temp },
+					Expression.Assign(temp, value),
+					Expression.IfThen(Expression.Not(active), Expression.Block(
+						Expression.Call(typeof(LuaThread), nameof(LuaThread.EnterViewScope), null),
+						Expression.Assign(active, Expression.Constant(true)))),
+					temp);
+			}
+
+			public Expression Guard(Expression body)
+				=> active == null ? body : Expression.Block(new[] { active },
+					Expression.Assign(active, Expression.Constant(false)),
+					Expression.TryFinally(body, Expression.IfThen(active,
+						Expression.Call(typeof(LuaThread), nameof(LuaThread.LeaveViewScope), null))));
+		}
 
 		/// <summary>Mini-Parse-Tree for resolve of prefix expressions</summary>
 		private class PrefixMemberInfo
@@ -641,13 +710,28 @@ namespace Neo.IronLua
 				Arguments = arguments;
 			} // ctor
 
+			// A temporary receiver or argument can survive a yield in a later
+			// argument, or a call back into Lua from the CLR operation itself.
+			private TemporaryViews TrackViews()
+			{
+				var views = new TemporaryViews();
+				if (Member != null || Arguments != null || Indices != null)
+					Instance = views.Track(Instance);
+				Arguments?.TrackViews(ref views);
+				if (Indices != null)
+					for (var i = 0; i < Indices.Length; i++)
+						Indices[i] = views.Track(Indices[i]);
+				return views;
+			}
+
 			public Expression GenerateSet(Scope scope, Expression exprToSet)
 			{
+				var views = TrackViews();
 				Expression expr;
 				if (Instance != null && Member is null && Indices != null && Arguments is null)
 					expr = IndexSetExpression(scope.Runtime, Position, Instance, Indices, exprToSet);
 				else if (Instance != null && Member != null && Indices is null && Arguments is null)
-					return MemberSetExpression(scope.Runtime, Position, Instance, Member, MethodMember, exprToSet);
+					expr = MemberSetExpression(scope.Runtime, Position, Instance, Member, MethodMember, exprToSet);
 				else if (Instance != null && Member is null && Indices is null && Arguments is null && Instance is ParameterExpression)
 				{
 					expr = AssignLocal(scope, Position, (ParameterExpression)Instance, exprToSet);
@@ -655,11 +739,26 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
 
-				return expr;
+				return views.Guard(expr);
 			} // func GenerateSet
 
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
+				var views = TrackViews();
+				var debugOperation = false;
+				void MarkReceiver()
+				{
+					if (!scope.EmitExpressionDebug)
+						return;
+					// Wrapping a receiver in a temporary loses a view variable's
+					// address or hides the type alias used for static binding.
+					if ((Instance is ParameterExpression && Instance.Type.IsByRefLike)
+						|| (Arguments != null && Instance is ConstantExpression { Value: LuaType }))
+						debugOperation = true;
+					else
+						Instance = WrapDebugInfo(true, true, Position, Position, Instance);
+				}
+
 				if (Instance != null && Member is null && Indices != null && Arguments is null)
 				{
 					if (Indices.Length > 0)
@@ -674,7 +773,7 @@ namespace Neo.IronLua
 				else if (Instance != null && Member != null && Indices is null && Arguments is null && !MethodMember)
 				{
 					// Convert the member to an instance
-					Instance = WrapDebugInfo(scope.EmitExpressionDebug, true, Position, Position, Instance);
+					MarkReceiver();
 					Instance = MemberGetExpression(scope, Position, Instance, Member);
 					Member = null;
 					MethodMember = false;
@@ -694,7 +793,7 @@ namespace Neo.IronLua
 						Arguments.WrapArgument(Arguments.Count - 1, scope.EmitExpressionDebug, Position); // Let the type as it is
 					}
 					else
-						Instance = WrapDebugInfo(scope.EmitExpressionDebug, true, Position, Position, Instance);
+						MarkReceiver();
 
 					if (String.IsNullOrEmpty(Member))
 						Instance = InvokeExpression(scope, Position, Instance, result, Arguments, true);
@@ -708,6 +807,9 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNoResult);
 
+				if (debugOperation)
+					Instance = WrapDebugInfo(true, false, Position, Position, Instance);
+				Instance = views.Guard(Instance);
 				return Instance;
 			} // func GenerateGet
 
@@ -768,6 +870,9 @@ namespace Neo.IronLua
 			// Get the first token
 			if (code.Current is null)
 				code.Next();
+
+			if (returnType.IsByRefLike)
+				throw ParseError(code.Current, "Cannot return a scoped view from a Lua function.");
 
 			// Get the name for the chunk and clean it from all unwanted chars
 			var chunkName = CreateNameFromFile(code.Current.Start.FileName);
@@ -1052,6 +1157,8 @@ namespace Neo.IronLua
 		{
 			if (scope.IsConstLocal(local))
 				throw ParseError(token, $"Attempt to assign to const variable '{local.Name}'.");
+			if (local.Type.IsByRefLike && scope.IsOuterLocal(local))
+				throw ParseError(token, $"Cannot store a scoped view in the outer local '{local.Name}'.");
 			return Expression.Assign(local, scope.GetStructType(local) is Type declared
 				? CheckStructType(scope, token, input, declared)
 				: ConvertExpression(scope.Runtime, token, input, local.Type));
@@ -1091,7 +1198,7 @@ namespace Neo.IronLua
 
 					var prefixMemberInfo = new PrefixMemberInfo(tVar, exprVar, null, null, null);
 					prefixes.Add(prefixMemberInfo);
-					if (code.Current.Typ != LuaToken.Assign)
+					if (code.Current.Typ != LuaToken.Assign && !typeVar.IsByRefLike)
 					{
 						scope.AddExpression(prefixMemberInfo.GenerateSet(scope, Expression.Constant(null, typeof(object))));
 					}
@@ -1208,17 +1315,24 @@ namespace Neo.IronLua
 							i++;
 						}
 
-						// add the block
+						// Assignment evaluates all operands into temporaries before the
+						// stores. A view can be live while evaluating later operands.
+						var firstView = assignTempVars.FindIndex(static temp => temp.Type.IsByRefLike);
+						if (firstView >= 0)
+							GuardViewSuffix(assignExprs, firstView + 1);
 						scope.AddExpression(Expression.Block(assignTempVars, assignExprs));
 
 						#endregion
 					}
 
-					// Führe die restlichen Expressions aus
+					// Surplus expressions run after the first assignment but before
+					// the local is registered for subsequent statements.
 					while (expr.MoveNext())
-						scope.AddExpression(expr.Current);
+						scope.AddExpression(registerLocals?[0].Local.Type.IsByRefLike == true ? GuardViewScope(expr.Current) : expr.Current);
 				}
 			}
+			else if (isLocal && registerLocals.Any(p => p.Local.Type.IsByRefLike))
+				throw ParseError(prefixes.First(p => p.Instance.Type.IsByRefLike).Position, "A scoped view needs a typed initializer.");
 			else if (!isLocal)
 			{
 				for (var i = 0; i < prefixes.Count; i++)
@@ -1339,9 +1453,9 @@ namespace Neo.IronLua
 							memberName = t.Value;
 
 						// try find member
-						var p = scope.LookupExpression(memberName);
+						var p = scope.LookupExpression(memberName, t);
 						if (p is null && memberName == "arg") // special case for arg vs ...
-							p = scope.LookupExpression(csArgList);
+							p = scope.LookupExpression(csArgList, t);
 
 						// argument list requested, but there is no one
 						if (t.Typ == LuaToken.DotDotDot && p is null) 
@@ -1349,7 +1463,7 @@ namespace Neo.IronLua
 
 						code.Next();
 						if (p is null) // No local variable found
-							info = new PrefixMemberInfo(tStart, scope.LookupExpression(csEnv), t.Value, null, null);
+							info = new PrefixMemberInfo(tStart, scope.LookupExpression(csEnv, t), t.Value, null, null);
 						else
 							info = new PrefixMemberInfo(tStart, p, null, null, null);
 					}
@@ -1875,6 +1989,7 @@ namespace Neo.IronLua
 			{
 				if (code.Current.Typ == LuaToken.BracketSquareOpen)
 				{
+					var bracket = code.Current;
 					var genericeTypes = new List<LuaType>();
 					code.Next();
 					if (code.Current.Typ != LuaToken.BracketSquareClose)
@@ -1887,6 +2002,9 @@ namespace Neo.IronLua
 						}
 					}
 					FetchToken(LuaToken.BracketSquareClose, code);
+
+					if (currentType.Type?.IsByRefLike == true || genericeTypes.Any(t => t.Type?.IsByRefLike == true))
+						throw ParseError(bracket, "Cannot use a scoped view as an array element or generic argument.");
 
 					if (genericeTypes.Count == 0) // create a array at the end
 					{
@@ -1948,6 +2066,10 @@ namespace Neo.IronLua
 				return LuaType.GetType(parent.AddType(member.Name, false, null));
 			}
 
+			// Leave unsupported view types to the checked runtime operation so
+			// an untaken branch stays harmless and pcall can handle the error.
+			if (parent.Type?.IsByRefLike == true)
+				return null;
 			if (access.Arguments.Count == 1)
 			{
 				try
@@ -1963,7 +2085,7 @@ namespace Neo.IronLua
 			for (var i = 0; i < args.Length; i++)
 			{
 				args[i] = ResolveTypeReference(access.Arguments[i + 1]);
-				if (args[i]?.Type?.IsVisible != true)
+				if (args[i]?.Type?.IsVisible != true || args[i].Type.IsByRefLike)
 					return null;
 			}
 			try
@@ -1978,8 +2100,9 @@ namespace Neo.IronLua
 
 		private static LuaType ParseFirstType(Scope scope, ILuaLexer code)
 		{
-			var typeName = FetchToken(LuaToken.Identifier, code).Value;
-			if (scope.LookupExpression(typeName) is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias)
+			var token = FetchToken(LuaToken.Identifier, code);
+			var typeName = token.Value;
+			if (scope.LookupExpression(typeName, token) is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias)
 				return alias;
 			return LuaType.GetCachedType(typeName) ?? LuaType.GetType(LuaType.Clr.AddType(typeName, false, null));
 		} // func ParseFirstType
@@ -2143,11 +2266,15 @@ namespace Neo.IronLua
 				var loopStart = ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug);
 				FetchToken(LuaToken.Comma, code);
 				var loopEnd = ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug);
+				if (typeLoopVar.IsByRefLike || loopStart.Type.IsByRefLike || loopEnd.Type.IsByRefLike)
+					throw ParseError(tLoopVar, "Cannot use a scoped view as a numeric loop variable or bound.");
 				Expression loopStep;
 				if (code.Current.Typ == LuaToken.Comma)
 				{
 					code.Next();
 					loopStep = ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug);
+					if (loopStep.Type.IsByRefLike)
+						throw ParseError(tLoopVar, "Cannot use a scoped view as a numeric loop step.");
 				}
 				else if (loopStart.Type == typeof(int))
 					loopStep = Expression.Constant(1);
@@ -2407,14 +2534,14 @@ namespace Neo.IronLua
 					if (assignee is null)
 					{
 						// there was no member access, so try to find a local to assign to
-						var local = scope.LookupExpression(memberName);
+						var local = scope.LookupExpression(memberName, tCurrent);
 						if (local is ParameterExpression parameter)
 						{
 							scope.AddExpression(AssignLocal(scope, tCurrent, parameter, ParseLamdaDefinition(scope, code, memberName, false, null)));
 							return;
 						}
 
-						assignee = scope.LookupExpression(csEnv); // create a global function
+						assignee = scope.LookupExpression(csEnv, tCurrent); // create a global function
 					}
 				}
 
@@ -2427,9 +2554,9 @@ namespace Neo.IronLua
 		{
 			if (assignee is null)
 			{
-				var expr = scope.LookupExpression(memberName);
+				var expr = scope.LookupExpression(memberName, tStart);
 				if (expr is null)
-					assignee = ParseFunctionAddChain(scope, tStart, scope.LookupExpression(csEnv), memberName);
+					assignee = ParseFunctionAddChain(scope, tStart, scope.LookupExpression(csEnv, tStart), memberName);
 				else
 					assignee = expr;
 			}
@@ -2485,6 +2612,8 @@ namespace Neo.IronLua
 				var t = code.Current;
 				code.Next();
 				var typeResult = ParseType(scope, code, true);
+				if (typeResult.Type.IsByRefLike)
+					throw ParseError(t, "Cannot return a scoped view from a Lua function.");
 				scope.SetLuaReturnType(typeResult);
 			}
 			else
@@ -2493,11 +2622,7 @@ namespace Neo.IronLua
 			// Preserve the declared CLR delegate signature for host callbacks.
 			var signature = parameters.Select(p => scope.GetStructType(p) ?? p.Type).ToArray();
 			var resultType = scope.StructReturnType ?? scope.ReturnType;
-			var functionType = signature.Length > 16
-				? Expression.GetDelegateType(signature.Append(resultType).ToArray())
-				: resultType == typeof(void)
-					? Expression.GetActionType(signature)
-					: Expression.GetFuncType(signature.Append(resultType).ToArray());
+			var functionType = Expression.GetDelegateType(signature.Append(resultType).ToArray());
 			functionTypeCollected?.Invoke(functionType);
 
 			// Lese den Code-Block

@@ -884,6 +884,15 @@ namespace Neo.IronLua
 		{
 			if (expr.Type == returnType)
 				return expr;
+			else if (expr.Type.IsByRefLike || returnType.IsByRefLike)
+			{
+				// Boxing and unboxing a byref-like type both generate invalid IL.
+				// Evaluate the source once and fail only if this branch is taken.
+				var message = expr.Type.IsByRefLike
+					? $"Cannot convert the scoped view '{expr.Type.Name}'. Pass it to a matching typed parameter."
+					: $"A scoped view '{returnType.Name}' requires a matching typed value.";
+				return Expression.Block(expr, ThrowExpression(message, returnType));
+			}
 			// Widen for arithmetic, then keep the compact CLR representation when
 			// boxing a computed integer. Direct host values retain their own types.
 			else if (returnType == typeof(object) && expr is LuaEmit.WidenedInteger)

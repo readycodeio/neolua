@@ -69,6 +69,7 @@ namespace Neo.IronLua
 		public const int MemberNotFound = -6;
 		public const int MemberNotUnique = -7;
 		public const int IndexNotFound = -8;
+		public const int ManagedReference = -9;
 
 		private readonly int errorCode;
 
@@ -100,6 +101,8 @@ namespace Neo.IronLua
 					return String.Format(Properties.Resources.rsMemberNotUnique, arg0, arg1);
 				case IndexNotFound:
 					return String.Format(Properties.Resources.rsIndexNotFound, arg0);
+				case ManagedReference:
+					return $"Cannot read '{arg0}' through a managed reference.";
 				default:
 					return String.Format("Code={0};Arg0={1};Arg1={2}", errorCode, arg0, arg1);
 			}
@@ -610,6 +613,11 @@ namespace Neo.IronLua
 				result = expr;
 				return true;
 			}
+			else if (fromType.IsByRefLike || toType.IsByRefLike)
+			{
+				result = Lua.EnsureType(expr, toType);
+				return true;
+			}
 			else if (fromType == typeof(LuaResult) || fromType == typeof(LuaVarArg)) // LuaResult,LuaValues -> convert first value
 			{
 				if (toType == typeof(ILuaValues))
@@ -745,6 +753,10 @@ namespace Neo.IronLua
 
 		public static Expression ConvertToSingleResultExpression(Expression expr, Type fromType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder)
 		{
+			// Keep a dynamic source out of a DLR call site returning a view.
+			if (toType.IsByRefLike)
+				return expr;
+
 			// A reference conversion must preserve both the box and its permissions.
 			// Converting to the limit type first would unbox and then rebox the value.
 			if (expr.Type == typeof(object) && fromType?.IsValueType == true)
@@ -2385,6 +2397,8 @@ namespace Neo.IronLua
 
 				if (piIndex == null)
 					throw new LuaEmitException(LuaEmitException.IndexNotFound, instanceType.Name);
+				else if (piIndex.PropertyType.IsByRef)
+					throw new LuaEmitException(LuaEmitException.ManagedReference, piIndex.Name);
 				else if (forWrite ? !CanWrite(piIndex) : piIndex.GetMethod?.IsPublic != true)
 					throw new LuaEmitException(forWrite ? LuaEmitException.CanNotWriteMember : LuaEmitException.CanNotReadMember, instanceType.Name, piIndex.Name);
 				else
@@ -2452,6 +2466,8 @@ namespace Neo.IronLua
 			if (value == null || (target == null && member?.DeclaringType?.Assembly == typeof(Lua).Assembly))
 				return value;
 			var type = value.Type;
+			if (type.IsByRefLike && member is FieldInfo or PropertyInfo)
+				return Expression.Block(value, Lua.ThrowExpression($"Cannot store a scoped view in '{member.Name}'.", type));
 			if (!LuaStruct.CanHoldBox(packed ? type.GetElementType() : type))
 				return value;
 			var checkedValue = Expression.Call(typeof(LuaEmit), packed ? nameof(CheckObjects) : nameof(CheckObject), null,
@@ -2461,6 +2477,20 @@ namespace Neo.IronLua
 
 		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null)
 		{
+			// A default, expanded result list or dynamic value cannot supply the
+			// managed reference inside a view. Require a direct typed argument.
+			for (var i = 0; i < parameterInfo.Length; i++)
+			{
+				var type = parameterInfo[i].ParameterType;
+				if (type.IsByRef && type.GetElementType().IsByRefLike)
+					return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
+				if (type.IsByRefLike && (callInfo.ArgumentNames.Count != 0 || i >= arguments.Length || getType(arguments[i]) != type))
+					return Lua.ThrowExpression($"A scoped view '{type.Name}' requires a matching typed argument.");
+			}
+			for (var i = callInfo.ArgumentNames.Count == 0 ? parameterInfo.Length : 0; i < arguments.Length; i++)
+				if (getType(arguments[i]).IsByRefLike)
+					return Lua.ThrowExpression("A scoped view requires a matching positional argument list.");
+
 			var argumentExpressions = new Expression[parameterInfo.Length]; // argument-array for the call
 			var variablesToReturn = new List<ParameterExpression>(); // variables the are needed for the call
 			var callBlock = new List<Expression>(); // expression of the call block, for the call
@@ -2667,6 +2697,7 @@ namespace Neo.IronLua
 				// argument left
 				if (argumentsLeft)
 				{
+					var firstExtra = callBlock.Count;
 					if (argumentsWorkedWith == null)
 					{
 						for (; argumentsIndex < arguments.Length; argumentsIndex++)
@@ -2680,6 +2711,11 @@ namespace Neo.IronLua
 								callBlock.Add(getExpr(arguments[i]));
 						}
 					}
+
+					// The return value is already live while evaluating surplus
+					// arguments, before the enclosing expression can guard it.
+					if (varReturn?.Type.IsByRefLike == true)
+						Parser.GuardViewSuffix(callBlock, firstExtra);
 				}
 
 				// create the variable definition
@@ -3167,7 +3203,7 @@ namespace Neo.IronLua
 					Infer(parameters[index].ParameterType, getType(arguments[positional + i]));
 			}
 
-			if (inferred.Any(t => t == null))
+			if (inferred.Any(t => t == null || t.IsByRefLike))
 				return null;
 			try
 			{
@@ -3247,6 +3283,11 @@ namespace Neo.IronLua
 
 			if (memberInfo == null) // no member found
 			{
+				if (arguments.Any(a => getType(a).IsByRefLike))
+				{
+					result = Lua.ThrowExpression($"Cannot pass a scoped view to '{memberName}' without a matching typed overload.");
+					return true;
+				}
 				result = null;
 				return false;
 			}
@@ -3261,6 +3302,8 @@ namespace Neo.IronLua
 				{
 					if (pi.GetMethod?.IsPublic != true)
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
+					if (pi.PropertyType.IsByRef)
+						throw new LuaEmitException(LuaEmitException.ManagedReference, memberName);
 
 					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target), pi.GetMethod, getter: true);
 
@@ -3286,6 +3329,8 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is FieldInfo fi)
 				{
+					if (fi.FieldType.IsByRef)
+						throw new LuaEmitException(LuaEmitException.ManagedReference, memberName);
 					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
 					result = Expression.Field(instance, fi);
 					return true;
@@ -3317,6 +3362,8 @@ namespace Neo.IronLua
 		{
 			Expression result;
 			Func<Expression[], Expression> emitCall;
+			if (methodInfo.ReturnType.IsByRef)
+				throw new LuaEmitException(LuaEmitException.ManagedReference, methodInfo.Name);
 			if (IsInitOnlySetter(methodInfo))
 				return Lua.ThrowExpression(InitOnlyError(methodInfo));
 			if (methodInfo.ContainsGenericParameters) // saved single method
@@ -3324,6 +3371,8 @@ namespace Neo.IronLua
 					?? throw new LuaEmitException(LuaEmitException.MemberNotFound, methodInfo.DeclaringType.Name, methodInfo.Name);
 			if (target != null) // member call
 			{
+				if (getType(target).IsByRefLike && !methodInfo.IsStatic && !methodInfo.DeclaringType.IsByRefLike)
+					return Lua.ThrowExpression($"Cannot call '{methodInfo.Name}' through a boxed view.");
 				if (methodInfo.IsStatic) // extension method
 				{
 					arguments = (new TARG[] { target }).Concat(arguments).ToArray();

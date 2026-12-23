@@ -364,6 +364,14 @@ namespace Neo.IronLua
 
 		#region -- yield --------------------------------------------------------------
 
+		// A CLR coroutine keeps its stack on one thread. Do not flow this state
+		// through ExecutionContext to child coroutines running on separate stacks.
+		[ThreadStatic]
+		private static int activeViewScopes;
+
+		internal static void EnterViewScope() => activeViewScopes++;
+		internal static void LeaveViewScope() => activeViewScopes--;
+
 		/// <summary>Sends a result to the main-thread.</summary>
 		/// <param name="args">Result</param>
 		/// <returns>New parameter.</returns>
@@ -372,6 +380,9 @@ namespace Neo.IronLua
 			// Message handlers, load readers and forced cleanup cannot suspend.
 			if (LuaErrorScope.BlocksYield || current?.closing == true)
 				throw new LuaRuntimeException("attempt to yield across a C-call boundary", 1, true);
+
+			if (activeViewScopes != 0)
+				throw new LuaRuntimeException("cannot yield while a view is in scope", 1, true);
 
 			var t = current;
 			if (t == null)
