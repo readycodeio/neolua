@@ -78,7 +78,7 @@ namespace LuaDLR.Test
 				T(LuaToken.KwAnd, "and"),
 				T(LuaToken.KwBreak, "break"),
 				T(LuaToken.KwCast, "cast"),
-				T(LuaToken.KwConst, "const"),
+				T(LuaToken.Identifier, "const"),
 				T(LuaToken.KwDo, "do"),
 				T(LuaToken.KwElse, "else"),
 				T(LuaToken.KwElseif, "elseif"),

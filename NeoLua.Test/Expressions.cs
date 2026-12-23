@@ -887,9 +887,9 @@ namespace LuaDLR.Test
 				l.PrintExpressionTree = Console.Out;
 				var g = l.CreateEnvironment();
 
-				TestResult(g.DoChunk("const a = 20; return a;", "dummy"), 20);
-				TestResult(g.DoChunk("const a = cast(ushort, 20); return a;", "dummy"), (ushort)20);
-				TestResult(g.DoChunk("const a = cast(int, '20'); return a;", "dummy"), 20);
+				TestResult(g.DoChunk("local a <const> = 20; return a;", "dummy"), 20);
+				TestResult(g.DoChunk("local a <const> = cast(ushort, 20); return a;", "dummy"), (ushort)20);
+				TestResult(g.DoChunk("local a <const> = cast(int, '20'); return a;", "dummy"), 20);
 			}
 		}
 
@@ -1250,7 +1250,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(
 				Lines(
-					"const CO typeof LuaDLR.Test.Expressions.ComparableObject;",
+					"local CO <const> = clr.LuaDLR.Test.Expressions.ComparableObject;",
 					"local a : CO = CO(1);",
 					"local b = 0;",
 					"if a ~= nil then",
@@ -1267,7 +1267,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(
 				Lines(
-					"const CO typeof LuaDLR.Test.Expressions.ComparableObject;",
+					"local CO <const> = clr.LuaDLR.Test.Expressions.ComparableObject;",
 					"local function getCO() : CO",
 					"  return nil;",
 					"end;",

@@ -106,24 +106,6 @@ namespace Neo.IronLua.Properties {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to Constant expression could not evaluate ({0})..
-        /// </summary>
-        internal static string rsConstExpressionEvalError {
-            get {
-                return ResourceManager.GetString("rsConstExpressionEvalError", resourceCulture);
-            }
-        }
-        
-        /// <summary>
-        ///   Looks up a localized string similar to Constant expression expected..
-        /// </summary>
-        internal static string rsConstExpressionNeeded {
-            get {
-                return ResourceManager.GetString("rsConstExpressionNeeded", resourceCulture);
-            }
-        }
-        
-        /// <summary>
         ///   Looks up a localized string similar to Argument ar must from the same LuaThread..
         /// </summary>
         internal static string rsCoroutineInvalidAR {

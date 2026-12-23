@@ -1,4 +1,4 @@
-﻿const string typeof System.String;
+﻿local string <const> = clr.System.String;
 
 function F1(a)
   local b = a;

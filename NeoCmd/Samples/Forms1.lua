@@ -1,17 +1,19 @@
-﻿const Application typeof System.Windows.Forms.Application;
-const Form typeof System.Windows.Forms.Form;
-const Button typeof System.Windows.Forms.Button;
-const MessageBox typeof System.Windows.Forms.MessageBox;
-const MessageBoxButtons typeof System.Windows.Forms.MessageBoxButtons;
-const MessageBoxIcon typeof System.Windows.Forms.MessageBoxIcon;
-const String typeof System.String;
-const Brushes typeof System.Drawing.Brushes;
+﻿local Application <const> = clr.System.Windows.Forms.Application;
+local Form <const> = clr.System.Windows.Forms.Form;
+local Button <const> = clr.System.Windows.Forms.Button;
+local MessageBox <const> = clr.System.Windows.Forms.MessageBox;
+local MessageBoxButtons <const> = clr.System.Windows.Forms.MessageBoxButtons;
+local MessageBoxIcon <const> = clr.System.Windows.Forms.MessageBoxIcon;
+local String <const> = clr.System.String;
+local Brushes <const> = clr.System.Drawing.Brushes;
 
 local iClicked : int = 0;
 
 Application:EnableVisualStyles();
 
-do (frm : Form, cmd : Button = Form(), Button())
+do
+	local frm : Form <close> = Form()
+	local cmd : Button <close> = Button()
 	frm.Text = 'Hallo Welt!';
 	cmd.Text = 'Click';
 	cmd.Left = 16;

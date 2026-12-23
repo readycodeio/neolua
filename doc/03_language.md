@@ -20,7 +20,7 @@ local b : System.String = 42; -- declare a string variable and assign the
 
 You can add the full type name (namespace + type ame) or you can use a alias.
 
-Aliases can be define on the `LuaType` class, with the static method `RegisterTypeAlias` or use the `´const´ name ´typeof´ type` .
+Define a type alias with `LuaType.RegisterTypeAlias` in C# or `local SB <const> = clr.System.Text.StringBuilder` in NeoLua.
 
 Another reason to use typed locals is to avoid unboxing and boxing operations (performance!).
 
@@ -101,30 +101,39 @@ The return type of an lua-function is always a multi set of values (`LuaResult`)
 overload for this type, there is only one, who is closed to it (Append(char[])). But a 
 string can not converted to an character value. Without the explicit cast you will result in an cast-exception.
 
-## Keyword `const`
+## Read-only locals `2026-12-23-const-locals`
 
-```
-const ::= `const´ vardecl [ `=´ expr | `typeof´ type ]
-```
-
-With the const keyword it is possible to declare a value, that is not set to the global environment. So, it will not produce any overhead at runtime, and will not accessible to the host program.
+Use Lua 5.4's `<const>` attribute to prevent reassignment of a local variable. Its initializer runs each time
+execution reaches the declaration. You can still update fields and call methods on the object it holds.
 
 ```Lua
-const a = 3 - 2; -- the result of the expression will be assigned to a (int)
-return  a * 2; -- the result will be 2 and not -1, because 1 is included and not 3 - 2
+local box <const> = { value = 2 }
+box.value = box.value + 3
+-- box = {} would be a compile error, even inside a nested function
+return box.value  -- 5
 ```
 
-###### Type shortcuts:
-```Lua
-const StringBuilder typeof System.Test.StringBuilder;
-local sb : StringBuilder = StringBuilder(); -- declare a variable of the type StringBuilder, none dynamic
-sb:Append('Hello'); -- call the method append, none dynamic
-```
-`typeof` declares a constant for the compiler with the `LuaType` object for the clr type. It is possible to use constant in `cast` expressions, type declarations and you can call static methods of the type.
+A declaration can contain several `<const>` locals, ordinary locals and one `<close>` local.
+Each attribute applies only to the name it follows.
+
+## CLR type aliases `2026-12-23-clr-aliases`
+
+A `<const>` local initialized directly from a public .NET type can also serve as a type alias.
+NeoLua resolves the type at compile time so you can use the name in annotations and `cast` expressions.
+Constructors and static methods can bind directly when their argument types are known.
+
+Calls and property reads still run at execution time. A type obtained through a function call or
+a dynamic sandbox filter is a runtime value and cannot serve as a type annotation.
 
 ```Lua
-const Env typeof System.Environment;
-return Env:MachineName, Env:GetEnvironmentVariable("PATH");
+local StringBuilder <const> = clr.System.Text.StringBuilder
+local sb : StringBuilder = StringBuilder()
+sb:Append('Hello')
+```
+
+```Lua
+local Env <const> = clr.System.Environment;
+return Env.MachineName, Env:GetEnvironmentVariable("PATH");
 ```
 
 ## Keyword `foreach`
