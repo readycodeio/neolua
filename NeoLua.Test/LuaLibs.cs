@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
@@ -216,19 +215,13 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		[DataRow("%a", "\\p{L}")]
-		[DataRow("%%", "%")]
-		[DataRow("%_", "_")]
-		[DataRow("%(([%s%a%d%-,=%_]*)", @"\(([\s\p{L}\d\-,=_]*)")]
-		public void CanTranslatesRegularExpression(string from, string to)
-		{
-			var (translatedPattern, _) = LuaLibraryString.TranslateRegularExpression(from);
-			Assert.AreEqual(to, translatedPattern);
-			// ensure it parses
-			var re = new Regex(translatedPattern);
-		}
+		[DataRow("%a", "1a", "a")]
+		[DataRow("%%", "1%", "%")]
+		[DataRow("%_", "1_", "_")]
+		[DataRow("%(([%s%a%d%-,=%_]*)", "f(a_1, b=-2)", "a_1, b=-2")]
+		public void PatternsMatchText(string pattern, string subject, string expected)
+			=> TestResult(subject.match(pattern), expected);
 
-		
 		[TestMethod]
 		[DataRow("kt foobar win64 ", "(kt)%s+(foobar[a-zA-Z]*)%s+([%a%d_]+)%s+", 2, "win64")]
 		[DataRow("kt foobar win64 LKG_AutoPlayer_Tests:Autoplayer_", "(kt)%s+(foobar[a-zA-Z]*)%s+([%a%d_]+)%s+", 2, "win64")]

@@ -306,7 +306,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void RegexTestA()
 		{
-			TestCode(Lines("return string.match('!.?.#', '^(%A{1})%.?(%A{1})%.?(%A{1})$')"), "!", "?", "#");//A
+			TestCode(Lines("return string.match('!.?.#', '^(%A)%.?(%A)%.?(%A)$')"), "!", "?", "#");//A
 		}
 
 		[TestMethod]
@@ -337,13 +337,13 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void RegexTestx()
 		{
-			TestCode(Lines("return string.match('1A.2B.3C', '^(%x{2})%.?(%x{2})%.?(%x{2})$')"), "1A", "2B", "3C");//x
+			TestCode(Lines("return string.match('1A.2B.3C', '^(%x%x)%.?(%x%x)%.?(%x%x)$')"), "1A", "2B", "3C");//x
 		}
 
 		[TestMethod]
 		public void RegexTestX()
 		{
-			TestCode(Lines("return string.match('zz.zz.zz', '^(%X{2})%.?(%X{2})%.?(%X{2})$')"), "zz", "zz", "zz");//X
+			TestCode(Lines("return string.match('zz.zz.zz', '^(%X%X)%.?(%X%X)%.?(%X%X)$')"), "zz", "zz", "zz");//X
 		}
 
 		[TestMethod]
@@ -373,13 +373,13 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void RegexTestw()
 		{
-			TestCode(Lines("return string.match('11.AA.2B', '^(%w{2})%.?(%w{2})%.?(%w{2})$')"), "11", "AA", "2B");//w
+			TestCode(Lines("return string.match('11.AA.2B', '^(%w%w)%.?(%w%w)%.?(%w%w)$')"), "11", "AA", "2B");//w
 		}
 
 		[TestMethod]
 		public void RegexTestW()
 		{
-			TestCode(Lines("return string.match('!.?.#', '^(%W{1})%.?(%W{1})%.?(%W{1})$')"), "!", "?", "#");//W
+			TestCode(Lines("return string.match('!.?.#', '^(%W)%.?(%W)%.?(%W)$')"), "!", "?", "#");//W
 		}
 
 		[TestMethod]
@@ -397,13 +397,13 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void RegexTestb()
 		{
-			TestCode(Lines("return string.match('(123)', '^(%b())$')"), "(123)", "(123)", "");//b
+			TestCode(Lines("return string.match('(123)', '^(%b())$')"), "(123)");//b
 		}
 
 		[TestMethod]
 		public void RegexTest02()
 		{
-			TestCode(Lines("return string.match('HELLO world!? 2C.\x1B.#.1', '^(%u+) (%g+) (%x+)%.?(%c+)%.?(%A{1})%.?(%d{1})$')"), "HELLO", "world!?", "2C", "\x1B", "#", "1");//u, g, x, c, A, d
+			TestCode(Lines("return string.match('HELLO world!? 2C.\x1B.#.1', '^(%u+) (%g+) (%x+)%.?(%c+)%.?(%A)%.?(%d)$')"), "HELLO", "world!?", "2C", "\x1B", "#", "1");//u, g, x, c, A, d
 		}
 
 		[TestMethod]

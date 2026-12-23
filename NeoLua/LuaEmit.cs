@@ -2081,6 +2081,16 @@ namespace Neo.IronLua
 				String.Equals(name, nameof(LuaLibraryString.format), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
 				return new[] { ((Func<object[], string>)LuaStringFormat.FromLua).Method };
 
+			var library = search == LuaMethodEnumerate.Static;
+			if (type.Type == (library ? typeof(LuaLibraryString) : typeof(string)))
+			{
+				var handlers = library ? typeof(LuaPatternFunctions) : typeof(LuaPatternFunctions.Methods);
+				var flags = BindingFlags.Public | BindingFlags.Static | (ignoreCase ? BindingFlags.IgnoreCase : 0);
+				var method = handlers.GetMethod(name, flags);
+				if (method != null)
+					return new[] { method };
+			}
+
 			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaTable) &&
 				String.Equals(name, nameof(LuaTable.concat), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
 				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
@@ -2114,6 +2124,14 @@ namespace Neo.IronLua
 				var methodInfo = memberEnum.Current as MethodInfo; // check for method member
 				if (methodInfo != null)
 				{
+					// Reading s.match returns string.match. Only a colon call supplies s as the subject.
+					if (methodInfo.DeclaringType == typeof(LuaPatternFunctions.Methods))
+					{
+						var function = typeof(LuaPatternFunctions).GetMethod(methodInfo.Name);
+						result = Expression.Block(target, Expression.Constant(new LuaMethod(null, function, false, typeof(LuaLibraryString))));
+						return LuaTryGetMemberReturn.ValidExpression;
+					}
+
 					if (memberEnum.MoveNext()) // more than one overload
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,
