@@ -249,6 +249,15 @@ namespace Neo.IronLua
 			private static bool IsTypeCombatibleType(Type type)
 				=> typeof(Type).GetTypeInfo().IsAssignableFrom(type.GetTypeInfo());
 
+			private const string ScopedTypeError = "Cannot use a scoped view as an array element or generic argument.";
+
+			// A cached rule can receive different LuaType instances on every call.
+			private static LuaType CheckTypeArgument(LuaType type)
+				=> type.Type?.IsByRefLike == true ? throw new LuaRuntimeException(ScopedTypeError, null) : type;
+
+			private static Expression CheckedTypeArgument(DynamicMetaObject mo)
+				=> Expression.Call(typeof(LuaTypeMetaObject), nameof(CheckTypeArgument), null, ConvertToLuaType(mo));
+
 			private static Expression ConvertToLuaType(DynamicMetaObject mo)
 			{
 				if (mo.LimitType == typeof(LuaType))
@@ -264,7 +273,7 @@ namespace Neo.IronLua
 				if (indexes.Length == 0) // [], create an array type rank 1
 				{
 					return new DynamicMetaObject(
-						Expression.Call(Lua.EnsureType(Expression, typeof(LuaType)),
+						Expression.Call(CheckedTypeArgument(this),
 							Lua.TypeMakeArrayLuaTypeMethodInfo,
 							Expression.Constant(1),
 							Expression.Constant(false)
@@ -281,11 +290,11 @@ namespace Neo.IronLua
 					if (indexes.All(c => c.LimitType == typeof(LuaType) || IsTypeCombatibleType(c.LimitType)))
 					{
 						return new DynamicMetaObject(
-							Expression.Call(Lua.EnsureType(Expression, typeof(LuaType)),
+							Expression.Call(CheckedTypeArgument(this),
 								Lua.TypeMakeGenericLuaTypeMethodInfo,
 								Expression.NewArrayInit(typeof(LuaType),
 									from c in indexes
-									select ConvertToLuaType(c)
+									select CheckedTypeArgument(c)
 								),
 								Expression.Constant(false)
 							),
@@ -295,7 +304,7 @@ namespace Neo.IronLua
 					else // create an array instance
 					{
 						return new DynamicMetaObject(
-							Expression.NewArrayBounds(luaType.Type,
+							luaType.Type?.IsByRefLike == true ? Lua.ThrowExpression(ScopedTypeError) : Expression.NewArrayBounds(luaType.Type,
 								from c in indexes
 								select LuaEmit.ConvertWithRuntime(Lua.GetRuntime(binder), c.Expression, c.LimitType, typeof(int))
 							),

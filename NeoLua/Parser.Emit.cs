@@ -132,14 +132,17 @@ namespace Neo.IronLua
 		{
 			if (op != ExpressionType.ArrayLength)
 				expr = ConvertObjectExpression(runtime, tStart, expr);
-			return SafeExpression(() => LuaEmit.UnaryOperationExpression(runtime, op, expr, expr.Type, true), tStart);
+			var views = new TemporaryViews();
+			expr = views.Track(expr);
+			return views.Guard(SafeExpression(() => LuaEmit.UnaryOperationExpression(runtime, op, expr, expr.Type, true), tStart));
 		} // func UnaryOperationExpression
 
 		private static Expression BinaryOperationExpression(Lua runtime, Token tStart, ExpressionType op, Expression expr1, Expression expr2)
 		{
-			expr1 = ConvertObjectExpression(runtime, tStart, expr1);
-			expr2 = ConvertObjectExpression(runtime, tStart, expr2);
-			return SafeExpression(() => LuaEmit.BinaryOperationExpression(runtime, op, expr1, expr1.Type, expr2, expr2.Type, true), tStart);
+			var views = new TemporaryViews();
+			expr1 = views.Track(ConvertObjectExpression(runtime, tStart, expr1));
+			expr2 = views.Track(ConvertObjectExpression(runtime, tStart, expr2));
+			return views.Guard(SafeExpression(() => LuaEmit.BinaryOperationExpression(runtime, op, expr1, expr1.Type, expr2, expr2.Type, true), tStart));
 		} // func BinaryOperationExpression
 
 		private static Expression ConcatOperationExpression(Lua runtime, Token tStart, Expression[] args)
@@ -183,6 +186,8 @@ namespace Neo.IronLua
 					case LuaTryGetMemberReturn.NotReadable:
 						throw ParseError(tokenStart, LuaEmitException.GetMessageText(LuaEmitException.CanNotReadMember, instance.Type.Name, memberName));
 					case LuaTryGetMemberReturn.ValidExpression:
+						if (result.Type.IsByRef)
+							throw ParseError(tokenStart, LuaEmitException.GetMessageText(LuaEmitException.ManagedReference, memberName));
 						return result;
 					default:
 						throw new ArgumentException("Internal return type of TryGetMember");
@@ -354,18 +359,25 @@ namespace Neo.IronLua
 
 		private static Expression InvokeExpression(Scope scope, Token tStart, Expression instance, InvokeResult result, ArgumentsList arguments, bool lParse)
 		{
-			MethodInfo mi;
+			var invoke = typeof(Delegate).IsAssignableFrom(instance.Type) ? instance.Type.GetMethod("Invoke") : null;
+			var hasStructSignature = LuaStruct.HasStructSignature(instance.Type);
 			ConstantExpression constInstance = instance as ConstantExpression;
 			LuaType t;
 			if (constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null
-				&& !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type))) // known argument types
+				&& (t.Type.IsByRefLike || !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type)))) // known argument types
 			{
 				var type = t.Type;
 				var typeInfo = type.GetTypeInfo();
 				var ci =
 					typeInfo.IsValueType && arguments.Count == 0 ?
-						null :
+						(type.IsByRefLike ? type.GetConstructor(Type.EmptyTypes) : null) :
 						LuaEmit.FindMember(typeInfo.DeclaredConstructors.Where(c => c.IsPublic), arguments.CallInfo, arguments.Expressions, getExpressionTypeFunction, false);
+
+				// A zero-initialized view can contain a null managed reference.
+				// Only explicit constructors with supplied, by-value inputs are safe.
+				if (type.IsByRefLike && (ci == null || ci.GetParameters().Any(p => p.ParameterType.IsByRef
+					|| (p.Position >= arguments.Count && !p.IsOptional))))
+					return Lua.ThrowExpression($"A scoped view '{type.Name}' requires a matching explicit constructor.", type);
 
 				if (ci == null && !typeInfo.IsValueType)
 					throw ParseError(tStart, String.Format(Properties.Resources.rsMemberNotResolved, type.Name, "ctor"));
@@ -377,7 +389,8 @@ namespace Neo.IronLua
 					arguments.Expressions,
 					getExpressionFunction, getExpressionTypeFunction, true), tStart);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType || LuaStruct.HasStructSignature(instance.Type))
+			else if (LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType
+				|| (hasStructSignature && !invoke.GetParameters().Any(p => p.ParameterType.IsByRefLike)))
 			{
 				// fallback is a dynamic call
 				return EnsureInvokeResult(scope, tStart,
@@ -390,19 +403,35 @@ namespace Neo.IronLua
 					result, instance, null
 				);
 			}
-			else if (typeof(Delegate).GetTypeInfo().IsAssignableFrom(instance.Type.GetTypeInfo()) &&  // test if the type is assignable from delegate
-				(mi = instance.Type.GetRuntimeMethods().Where(c => !c.IsStatic && c.IsPublic && c.Name == "Invoke").FirstOrDefault()) is not null) // Search the Invoke method for the arguments
+			else if (invoke != null)
 			{
 				// The guard and the call must see the same delegate, even for
 				// expressions such as a property with a side-effecting getter.
 				var target = Expression.Variable(instance.Type, "#delegate");
-				var call = SafeExpression(() => LuaEmit.BindParameter<Expression>(
-					scope.Runtime,
-					args => Expression.Invoke(target, args),
-					mi.GetParameters(),
-					arguments.CallInfo,
-					arguments.Expressions,
-					getExpressionFunction, getExpressionTypeFunction, true, target), tStart);
+				Expression Bind(Expression callable, MethodInfo invoke)
+					=> SafeExpression(() => LuaEmit.BindParameter<Expression>(
+						scope.Runtime,
+						args => Expression.Invoke(callable, args),
+						invoke.GetParameters(),
+						arguments.CallInfo,
+						arguments.Expressions,
+						getExpressionFunction, getExpressionTypeFunction, true, callable), tStart);
+
+				var call = Bind(target, invoke);
+				if (hasStructSignature)
+				{
+					// A mixed signature cannot use the dynamic binder: its view must
+					// stay typed even when ordinary Lua struct aliases use the body.
+					Type BodyType(Type type) => LuaStruct.IsStruct(type) ? typeof(object) : type;
+					var signature = invoke.GetParameters().Select(p => BodyType(p.ParameterType)).Append(BodyType(invoke.ReturnType));
+					var bodyType = Expression.GetDelegateType(signature.ToArray());
+					var body = Expression.Variable(bodyType, "#body");
+					var lookup = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Body), null, target);
+					var luaCall = Bind(body, bodyType.GetMethod("Invoke"));
+					call = Expression.Block(new[] { body }, Expression.Assign(body, Expression.TypeAs(lookup, bodyType)),
+						Expression.Condition(Expression.NotEqual(body, Expression.Constant(null, bodyType)),
+							luaCall, Lua.EnsureType(call, luaCall.Type)));
+				}
 				return EnsureInvokeResult(scope, tStart,
 					Expression.Block(new[] { target }, Expression.Assign(target, instance), call),
 					result, instance, null);
@@ -413,36 +442,36 @@ namespace Neo.IronLua
 
 		private static Expression InvokeMemberExpression(Scope scope, Token tStart, Expression instance, string memberName, InvokeResult result, ArgumentsList arguments)
 		{
-			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType)  && luaType.Type != null
-				&& !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type))) // static invoke on LuaType
+			// A typed receiver can bind the view parameter directly, even when
+			// another argument (such as a captured number) needs conversion.
+			var args = arguments.Expressions;
+			var dynamicArgs = !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
+				&& args.Any(c => LuaEmit.IsDynamicType(c.Type));
+			if (instance is ConstantExpression constant && constant.Value is LuaType luaType && memberName != nameof(Object.GetType) && luaType.Type != null
+				&& !dynamicArgs) // static invoke on LuaType
 			{
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() =>
 					{
-						if (!LuaEmit.TryInvokeMember(scope.Runtime, luaType, null, arguments.CallInfo, arguments.Expressions, memberName, false, GetExpression, GetExpressionType, true, out Expression expr))
+						if (!LuaEmit.TryInvokeMember(scope.Runtime, luaType, null, arguments.CallInfo, args, memberName, false, GetExpression, GetExpressionType, true, out Expression expr))
 							throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type, memberName);
 						return expr;
 					}, tStart), result, null, memberName
 				);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type) || arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type)))
+			else if (LuaEmit.IsDynamicType(instance.Type) || dynamicArgs)
 			{
 				var dynamicArguments = new Expression[arguments.Count + 1];
 
 				// first argument is the instance
 				dynamicArguments[0] = ConvertObjectExpression(scope.Runtime, tStart, instance, false);
 
-				if (arguments.Count > 0)
+				for (var i = 0; i < args.Length; i++)
 				{
-					// single object
-					for (var i = 0; i < arguments.Count - 1; i++)
-						dynamicArguments[i + 1] = ConvertObjectExpression(scope.Runtime, tStart, arguments.Expressions[i], false);
-
-					// last argument is different
-					if (arguments.CallInfo.ArgumentNames.Count > 0)
-						dynamicArguments[dynamicArguments.Length - 1] = ConvertObjectExpression(scope.Runtime, tStart, arguments.Expressions[arguments.Count - 1], false);
-					else
-						dynamicArguments[dynamicArguments.Length - 1] = Lua.EnsureType(arguments.Expressions[arguments.Count - 1], typeof(object));
+					// Only the final positional argument may expand to multiple values.
+					dynamicArguments[i + 1] = i == args.Length - 1 && arguments.CallInfo.ArgumentNames.Count == 0
+						? Lua.EnsureType(args[i], typeof(object))
+						: ConvertObjectExpression(scope.Runtime, tStart, args[i], args[i].Type.IsByRefLike);
 				}
 
 				return EnsureInvokeResult(scope, tStart,
@@ -455,7 +484,7 @@ namespace Neo.IronLua
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() =>
 					{
-						if (!LuaEmit.TryInvokeMember(scope.Runtime, LuaType.GetType(instance.Type), instance, arguments.CallInfo, arguments.Expressions, memberName, false, GetExpression, GetExpressionType, true, out Expression expr))
+						if (!LuaEmit.TryInvokeMember(scope.Runtime, LuaType.GetType(instance.Type), instance, arguments.CallInfo, args, memberName, false, GetExpression, GetExpressionType, true, out Expression expr))
 							throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type, memberName);
 						return expr;
 					}, tStart), result, instance, memberName
