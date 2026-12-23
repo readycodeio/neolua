@@ -152,7 +152,9 @@ namespace Neo.IronLua
 			else
 			{
 				return SafeExpression(() => Expression.Call(Lua.StringConcatMethodInfo, Expression.NewArrayInit(typeof(string),
-					from e in args select ConvertExpression(runtime, tStart, e, typeof(string)))), tStart);
+					from e in args select LuaEmit.IsLuaNumber(e.Type)
+						? Expression.Call(typeof(LuaTable), nameof(LuaTable.ConcatString), null, Expression.Convert(e, typeof(object)))
+						: ConvertExpression(runtime, tStart, e, typeof(string)))), tStart);
 			}
 		} // func ConcatOperationExpression
 

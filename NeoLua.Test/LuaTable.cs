@@ -1514,9 +1514,9 @@ namespace LuaDLR.Test
 		[DataRow("lhs .. '-abc'", "table-abc")]
 		[DataRow("'abc' .. rhs_cc", "metaconcat-abc-rhs with concat")]
 		[DataRow("lhs_cc .. 'abc'", "metaconcat-lhs with concat-abc")]
-		[DataRow("lhs_cc .. rhs", "metaconcat-lhs with concat-table")]
-		[DataRow("lhs .. rhs_cc", "metaconcat-table-rhs with concat")]
-		public void CallsConcatMetaMethodOnTable(string concatTest, string expected)
+		[DataRow("(lhs_cc .. rhs) == 'metaconcat-lhs with concat-' .. tostring(rhs)", true)]
+		[DataRow("(lhs .. rhs_cc) == 'metaconcat-' .. tostring(lhs) .. '-rhs with concat'", true)]
+		public void CallsConcatMetaMethodOnTable(string concatTest, object expected)
 		{
 			var script = $@"
 

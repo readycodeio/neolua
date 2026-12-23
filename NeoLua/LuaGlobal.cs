@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 
 namespace Neo.IronLua
 {
@@ -544,13 +545,8 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		/// <param name="args"></param>
 		[LuaMember("print")]
-		private void LuaPrint(params object[] args)
-		{
-			if (args == null)
-				return;
-
-			OnPrint(String.Join(" ", (from a in args select a == null ? String.Empty : a.ToString())));
-		} // proc LuaPrint
+		private void LuaPrint([LuaArgumentList] params object[] args)
+			=> OnPrint(String.Join("\t", args.Select(LuaToString)));
 
 		/// <summary></summary>
 		/// <param name="a"></param>
@@ -736,9 +732,35 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		[LuaMember("tostring")]
 		public static string LuaToString(object v)
-			=> v == null
-				? "nil"
-				: (string)Lua.RtConvertValue(v, typeof(string));
+		{
+			if (v is null)
+				return "nil";
+			if (v is LuaTable table)
+			{
+				var meta = table.MetaTable;
+				if (meta?.GetMemberValue("__tostring", rawGet: true) is object handler)
+				{
+					var result = table.InvokeDirect(handler, new object[] { table })[0];
+					// lua_isstring accepts numbers, but no other implicit conversions.
+					return ConcatString(result)
+						?? throw new LuaRuntimeException("'__tostring' must return a string", 1, true);
+				}
+
+				var name = meta?.GetMemberValue("__name", rawGet: true) as string ?? "table";
+				return $"{name}: {LuaObjectId(table)}";
+			}
+			if (v is Delegate or ILuaMethod or LuaThread)
+				return $"{LuaTypeTest(v)}: {LuaObjectId(v)}";
+
+			return ConcatString(v) ?? (string)Lua.RtConvertValue(v, typeof(string));
+		}
+
+		// Opaque identities survive moving GC without retaining the objects or exposing addresses.
+		private static readonly ConditionalWeakTable<object, string> objectIds = new();
+		private static long nextObjectId;
+
+		internal static string LuaObjectId(object value)
+			=> objectIds.GetValue(value, static _ => $"0x{Interlocked.Increment(ref nextObjectId):x}");
 
 		/// <summary></summary>
 		/// <param name="v"></param>

@@ -1377,6 +1377,9 @@ namespace Neo.IronLua
 				return false;
 			} // func HasConcatMetaMethod
 
+			static string ConcatText(object value)
+				=> LuaTable.ConcatString(value) ?? (string)RtConvertValue(value, typeof(string));
+
 			static string ConcatString(string[] strings, int count)
 			{
 				return count == strings.Length
@@ -1404,7 +1407,7 @@ namespace Neo.IronLua
 					}
 					
 					// add normal string
-					strings[j++] = (string)RtConvertValue(o, typeof(string));
+					strings[j++] = ConcatText(o);
 				}
 
 				return ConcatString(strings, j);
@@ -1418,7 +1421,7 @@ namespace Neo.IronLua
 				else if (HasConcatMetaMethod(args[1], out var tableRhs))
 					return tableRhs.InternConcat(args[0], tableRhs);
 				else
-					return String.Concat((string)RtConvertValue(args[0], typeof(string)), (string)RtConvertValue(args[1], typeof(string)));
+					return String.Concat(ConcatText(args[0]), ConcatText(args[1]));
 			}
 			else // all other versions
 				return ConcatPart(args, 0);

@@ -3667,7 +3667,7 @@ namespace Neo.IronLua
 				: $"number expected, got {LuaGlobal.LuaTypeTest(value)}");
 		}
 
-		private static string ConcatString(object value)
+		internal static string ConcatString(object value)
 		{
 			if (value is string text)
 				return text;
