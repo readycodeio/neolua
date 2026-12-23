@@ -57,6 +57,41 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		[DataRow("string")]
+		[DataRow("math")]
+		[DataRow("table")]
+		[DataRow("os")]
+		[DataRow("io")]
+		[DataRow("package")]
+		[DataRow("debug")]
+		[DataRow("bit32")]
+		public void BuiltInLibrariesUseTableText(string library)
+			=> TestCode($$"""
+				local lib = {{library}}
+				local id = string.format("%p", lib)
+				return tostring(lib) == "table: " .. id, string.format("%s", lib) == "table: " .. id
+				""", true, true);
+
+		[TestMethod]
+		public void BuiltInFunctionsKeepTheirIdentityAcrossLookups()
+			=> TestCode("""
+				local id = string.format("%p", string.format)
+				return string.format("%p %p", string.format, string.format) == id .. " " .. id,
+				       tostring(string.format) == "function: " .. id,
+				       tostring(string.format) ~= tostring(string.sub),
+				       tostring(math.abs) == tostring(math.abs),
+				       tostring(table.insert) == tostring(table.insert),
+				       tostring(io.open) == tostring(io.open)
+				""", true, true, true, true, true, true);
+
+		[TestMethod]
+		public void ToStringRequiresAnArgumentButAcceptsNil()
+			=> TestCode("""
+				local ok, message = pcall(tostring)
+				return ok, message, pcall(tostring, nil)
+				""", false, "bad argument #1 to 'tostring' (value expected)", true, "nil");
+
+		[TestMethod]
 		public void RawMetafieldsControlTextAndKeepTableIdentity()
 		{
 			TestCode("""

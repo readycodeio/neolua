@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Dynamic;
@@ -727,10 +728,12 @@ namespace Neo.IronLua
 			}
 		} // func LuaToNumber
 
-		/// <summary></summary>
-		/// <param name="v"></param>
-		/// <returns></returns>
 		[LuaMember("tostring")]
+		private static string LuaToStringResult([LuaArgumentList] params object[] args)
+			=> args.Length > 0 ? LuaToString(args[0])
+				: throw new LuaRuntimeException("bad argument #1 to 'tostring' (value expected)", 1, true);
+
+		/// <summary>Convert a value to its Lua string representation.</summary>
 		public static string LuaToString(object v)
 		{
 			if (v is null)
@@ -749,18 +752,39 @@ namespace Neo.IronLua
 				var name = meta?.GetMemberValue("__name", rawGet: true) as string ?? "table";
 				return $"{name}: {LuaObjectId(table)}";
 			}
+			if (v is LuaFilePackage or LuaLibraryPackage
+				|| v is LuaType { IsNamespace: false } library && IsStaticLibrary(library.Type))
+				return $"table: {LuaObjectId(v)}";
 			if (v is Delegate or ILuaMethod or LuaThread)
 				return $"{LuaTypeTest(v)}: {LuaObjectId(v)}";
 
 			return ConcatString(v) ?? (string)Lua.RtConvertValue(v, typeof(string));
 		}
 
+		private static bool IsStaticLibrary(Type type)
+			=> type == typeof(LuaLibraryString) || type == typeof(LuaLibraryMath) || type == typeof(LuaTable)
+				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug) || type == typeof(LuaLibraryBit32);
+
 		// Opaque identities survive moving GC without retaining the objects or exposing addresses.
 		private static readonly ConditionalWeakTable<object, string> objectIds = new();
+		private static readonly ConditionalWeakTable<object, ConcurrentDictionary<string, string>> libraryFunctionIds = new();
 		private static long nextObjectId;
 
+		private static string NewObjectId(object _)
+			=> $"0x{Interlocked.Increment(ref nextObjectId):x}";
+
 		internal static string LuaObjectId(object value)
-			=> objectIds.GetValue(value, static _ => $"0x{Interlocked.Increment(ref nextObjectId):x}");
+		{
+			// Each lookup wraps the method again. Key by the library owner and function name instead.
+			if (value is LuaMethod or LuaOverloadedMethod)
+			{
+				var method = (ILuaMethod)value;
+				if (method.Instance is LuaFilePackage or LuaLibraryPackage || method.Instance == null && IsStaticLibrary(method.Type))
+					return libraryFunctionIds.GetOrCreateValue(method.Instance ?? method.Type).GetOrAdd(method.Name, NewObjectId);
+			}
+
+			return objectIds.GetValue(value, NewObjectId);
+		}
 
 		/// <summary></summary>
 		/// <param name="v"></param>
