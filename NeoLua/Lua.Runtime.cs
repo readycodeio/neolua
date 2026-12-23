@@ -191,7 +191,7 @@ namespace Neo.IronLua
 			TableGetValueKeyStringMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetMemberValue), ReflectionFlag.None, typeof(string), typeof(bool), typeof(bool));
 			TableSetValueKeyIntMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetArrayValue), ReflectionFlag.None, typeof(int), typeof(object), typeof(bool));
 			TableGetValueKeyIntMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetArrayValue), ReflectionFlag.None, typeof(int), typeof(bool));
-			TableSetValueKeyObjectMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetValue), ReflectionFlag.None, typeof(object), typeof(object), typeof(bool));
+			TableSetValueKeyObjectMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetValueCore), ReflectionFlag.None, typeof(object), typeof(object), typeof(bool));
 			TableGetValueKeyObjectMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetValue), ReflectionFlag.None, typeof(object), typeof(bool));
 			TableSetValueKeyListMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetValue), ReflectionFlag.None, typeof(object[]), typeof(object), typeof(bool));
 			TableGetValueKeyListMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetValue), ReflectionFlag.None, typeof(object[]), typeof(bool));
