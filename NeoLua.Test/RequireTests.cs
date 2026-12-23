@@ -1,4 +1,6 @@
+using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
 
@@ -7,6 +9,68 @@ namespace LuaDLR.Test
 	[TestClass]
 	public class RequireTests : TestHelper
 	{
+		[TestMethod]
+		public void RecursivePreloadRaisesACatchableStackError()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			// Even without require's guard, stop on the next call after entering
+			// the runtime's stack reserve. Leave room for require to check first.
+			var inReserve = false;
+			env["stop"] = (Func<bool>)(() =>
+			{
+				if (inReserve)
+					return true;
+				inReserve = !RuntimeHelpers.TryEnsureSufficientExecutionStack();
+				return false;
+			});
+			TestResult(env.DoChunk("""
+				package.preload.loop = function(name)
+					if stop() then return 'unguarded' end
+					return require(name)
+				end
+				local ok, message = pcall(require, 'loop')
+				return ok, message, package.loaded.loop
+				""", "recursive.lua"), false, "C stack overflow", null);
+		}
+
+		[TestMethod]
+		public void RecursiveRequireSeesThePublishedModule()
+			=> TestCode("""
+				local module = {}
+				package.preload.self = function(name)
+					package.preload[name] = nil
+					package.loaded[name] = module
+					return require(name)
+				end
+				local result, data = require('self')
+				return result == module, data, package.loaded.self == module
+				""", true, ":preload:", true);
+
+		[TestMethod]
+		public void ExistingLibrariesStartLoadedAndReturnExactlyOneValue()
+			=> TestCode("""
+				for _, name in ipairs({'_G', 'package', 'coroutine', 'table', 'io',
+						'os', 'string', 'math', 'debug', 'bit32'}) do
+					local original = _G[name]
+					assert(original ~= nil and rawget(package.loaded, name) == original, name)
+					local result = table.pack(require(name))
+					assert(result.n == 1 and result[1] == original, name)
+				end
+				return true
+				""", true);
+
+		[TestMethod]
+		public void ReplacingAGlobalDoesNotReplaceItsLoadedModule()
+			=> TestCode("""
+				local original = math
+				math = {}
+				local cached = require('math')
+				package.loaded.math = nil
+				package.preload.math = function() return 'replacement' end
+				return cached == original, require('math')
+				""", true, "replacement", ":preload:");
+
 		[TestMethod]
 		public void PreloadPassesNameAndDataAndCachesOnlyTheFirstResult()
 			=> TestCode("""

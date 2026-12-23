@@ -370,7 +370,20 @@ namespace Neo.IronLua
 		#region -- LuaRequire ---------------------------------------------------------
 
 		private LuaTable loadedModules;
-		internal LuaTable LoadedModules => loadedModules ??= new LuaTable();
+		// Seed on first package access. Later writes to globals and package.loaded
+		// are independent, just as they are after luaL_openlibs.
+		internal LuaTable LoadedModules => loadedModules ??= new LuaTable
+		{
+			["_G"] = this,
+			["coroutine"] = (object)LuaLibraryCoroutine,
+			["table"] = (object)LuaLibraryTable,
+			["io"] = (object)LuaLibraryIO,
+			["os"] = LuaLibraryOS,
+			["string"] = (object)LuaLibraryString,
+			["math"] = (object)LuaLibraryMath,
+			["debug"] = (object)LuaLibraryDebug,
+			["bit32"] = (object)LuaLibraryBit32
+		};
 
 		[LuaMember("require")]
 		private LuaResult LuaRequire([LuaArgumentList] params object[] args)
@@ -386,6 +399,9 @@ namespace Neo.IronLua
 			var module = library.loaded[name];
 			if (module is not (null or false))
 				return new LuaResult(new[] { module });
+
+			if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+				throw new LuaRuntimeException("C stack overflow", 1, true);
 
 			var loader = library.preload[name];
 			string data;
@@ -962,7 +978,10 @@ namespace Neo.IronLua
 			get
 			{
 				if (package == null)
+				{
 					package = new LuaLibraryPackage(this);
+					package.loaded["package"] = package;
+				}
 				return package;
 			}
 		} // prop LuaPackage
