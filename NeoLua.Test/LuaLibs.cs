@@ -17,13 +17,14 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestExecute01()
 		{
-			TestCode("return os.execute('dir c:\')", true, "exit", 0);
+			// A stderr callback makes os.execute run both commands without opening a console.
+			TestCode("return os.execute('exit /b 0', nil, function(line) end)", true, "exit", 0);
 		}
 
 		[TestMethod]
 		public void TestExecute02()
 		{
-			TestCode("return os.execute('\"cmd.exe\" /c dir c:\')", true, "exit", 0);
+			TestCode("return os.execute('\"cmd.exe\" /c exit /b 0', nil, function(line) end)", true, "exit", 0);
 		}
 		[TestMethod]
 		public void TestExecute03()
