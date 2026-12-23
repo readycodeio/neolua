@@ -2014,6 +2014,7 @@ namespace Neo.IronLua
 			// check for catch blocks
 			var exprFinallyBlock = (Expression)null;
 			var exprCatch = new List<CatchBlock>();
+			var legacyCatch = Expression.Variable(typeof(LuaThread.LegacyCatch));
 			if (code.Current.Typ == LuaToken.BracketOpen)
 			{
 				code.Next();
@@ -2045,7 +2046,8 @@ namespace Neo.IronLua
 						var exceptionScope = new CatchScope(scope, Expression.Parameter(exceptionType, exceptionName.Value));
 						ParseBlock(exceptionScope, code);
 
-						exprCatch.Add(Expression.MakeCatchBlock(exceptionType, exceptionScope.ExceptionVariable, exceptionScope.ExpressionBlock, null));
+						var filter = Expression.Call(legacyCatch, nameof(LuaThread.LegacyCatch.Accept), null, exceptionScope.ExceptionVariable);
+						exprCatch.Add(Expression.MakeCatchBlock(exceptionType, exceptionScope.ExceptionVariable, exceptionScope.ExpressionBlock, filter));
 					}
 					else
 					{
@@ -2062,9 +2064,15 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.BracketClose, code);
 			}
 
-			scope.AddExpression(exprFinallyBlock != null || exprCatch.Count > 0
-				? Expression.MakeTry(typeof(void), body.ExpressionBlock, exprFinallyBlock, null, exprCatch)
-				: body.ExpressionBlock);
+			if (exprCatch.Count > 0)
+			{
+				var exit = Expression.Call(legacyCatch, nameof(LuaThread.LegacyCatch.Exit), null);
+				var block = Expression.TryFinally(body.ExpressionBlock, exit);
+				scope.AddExpression(Expression.Block(new[] { legacyCatch },
+					Expression.MakeTry(typeof(void), block, exprFinallyBlock, null, exprCatch)));
+			}
+			else
+				scope.AddExpression(exprFinallyBlock == null ? body.ExpressionBlock : Expression.TryFinally(body.ExpressionBlock, exprFinallyBlock));
 		} // ParseDoBlock
 
 		private static void ParseWhileLoop(Scope scope, ILuaLexer code)

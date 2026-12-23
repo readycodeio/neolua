@@ -10,16 +10,23 @@ namespace Neo.IronLua
 		private static Exception current;
 		[ThreadStatic]
 		private static (Exception Error, object Value) handled;
+		[ThreadStatic]
+		private static bool isProtected;
+		private readonly bool previousProtected;
 		private readonly Exception previous;
 		private readonly (Exception Error, object Value) previousHandled;
 
 		internal LuaErrorScope(Exception error)
 		{
+			previousProtected = isProtected;
+			isProtected = true;
 			previous = current;
 			current = error;
 			previousHandled = handled;
 			handled = default;
 		}
+
+		internal static bool IsProtected => isProtected;
 
 		internal static Exception Current => current;
 
@@ -40,6 +47,7 @@ namespace Neo.IronLua
 
 		public void Dispose()
 		{
+			isProtected = previousProtected;
 			current = previous;
 			handled = previousHandled;
 		}

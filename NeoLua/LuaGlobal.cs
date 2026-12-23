@@ -981,11 +981,11 @@ namespace Neo.IronLua
 			{
 				return new LuaResult(true, InvokeDirect(target, args));
 			}
-			catch (Exception error) when (handler != null && LuaErrorScope.RecordHandled(error, HandleError(handler, error)))
+			catch (Exception error) when (!LuaThread.IsClosing && handler != null && LuaErrorScope.RecordHandled(error, HandleError(handler, error)))
 			{
 				return new LuaResult(false, LuaErrorScope.UnwindValue(error));
 			}
-			catch (Exception error)
+			catch (Exception error) when (!LuaThread.IsClosing)
 			{
 				return new LuaResult(false, ErrorValue(Unwrap(error)));
 			}
