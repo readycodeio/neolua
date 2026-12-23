@@ -10,12 +10,17 @@ namespace LuaDLR.Test
 	{
 		public ref struct View
 		{
-			private readonly ref int value;
-			public View(ref int value) => this.value = ref value;
-			public int Value { get => value; set => this.value = value; }
-			public int Read() => value;
-			public ref int Reference => ref value;
-			public ref int GetReference() => ref value;
+			public readonly ref int Slot;
+			public View(ref int value) => Slot = ref value;
+			public int Value { get => Slot; set => Slot = value; }
+			public int Read() => Slot;
+			public ref int Reference => ref Slot;
+			public ref int GetReference() => ref Slot;
+			public int Local;
+			public void Increment() => Local++;
+			public void Add(int amount) => Local += amount;
+			public int Next => ++Local;
+			public int this[int index] => Local += index;
 		}
 
 		[TestMethod]
@@ -68,17 +73,20 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void ExplicitConstructorsCanInitializeViews()
+		[DataRow(false)]
+		[DataRow(true)]
+		public void ExplicitConstructorsCanInitializeViews(bool debug)
 		{
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
-			var result = env.DoChunk("""
+			var chunk = lua.CompileChunk("""
 				local V <const> = clr.LuaDLR.Test.NativeViewTests.Initialized
 				local first : V = V()
 				local seed = 7
 				local second : V = V(seed)
 				return first.Value, second.Value
-				""", "construct.lua");
+				""", "construct.lua", debug ? new LuaCompileOptions { DebugEngine = new ExpressionDebugger() } : null);
+			var result = env.DoChunk(chunk);
 			Assert.AreEqual(2, result.Count);
 			Assert.AreEqual(5, result[0]);
 			Assert.AreEqual(7, result[1]);
@@ -87,6 +95,9 @@ namespace LuaDLR.Test
 		[TestMethod]
 		[DataRow("M:AsSpan('abc')[0]")]
 		[DataRow("v.Reference")]
+		[DataRow("v:Reference()")]
+		[DataRow("v.Slot")]
+		[DataRow("v:Slot()")]
 		[DataRow("v:GetReference()")]
 		public void RefReturnsAreDiagnosedAtTheScriptLocation(string expression)
 		{
@@ -291,6 +302,7 @@ namespace LuaDLR.Test
 		public delegate int Apply(View view);
 		public sealed class Host
 		{
+			public int Visit(Apply apply) => apply(Current);
 			public void Add(View view, int delta) => view.Value += delta;
 			private int value;
 			public View Current => new View(ref value);
@@ -301,6 +313,43 @@ namespace LuaDLR.Test
 			public object[] Slots { get; } = new object[1];
 			public object Echo(object value) => value;
 			public T Generic<T>(T value) => value;
+		}
+
+		private sealed class ExpressionDebugger : ILuaDebug
+		{
+			public LuaDebugLevel Level => LuaDebugLevel.Expression;
+			public LuaChunk CreateChunk(Lua lua, LambdaExpression expr)
+				=> LuaExceptionDebugger.Default.CreateChunk(lua, expr);
+		}
+
+		[TestMethod]
+		[DataRow(false, "v:Increment()")]
+		[DataRow(true, "v:Increment()")]
+		[DataRow(true, "(v):Increment()")]
+		[DataRow(true, "v:Add(1)")]
+		[DataRow(true, "local copy : V = v; copy:Increment(); v = copy")]
+		[DataRow(true, "local n = v.Next")]
+		[DataRow(true, "local n = v[1]")]
+		public void HostCallbackMutatesTheOriginalViewParameter(bool debug, string operation)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["source"] = host;
+			var chunk = lua.CompileChunk($$"""
+				local host : LuaDLR.Test.NativeViewTests.Host = source
+				local V <const> = clr.LuaDLR.Test.NativeViewTests.View
+				local delta = 2
+				return host:Visit(function(v : V) : int
+					v.Value = v.Value + delta;
+					{{operation}}
+					return v.Local
+				end)
+				""", "visit.lua", debug ? new LuaCompileOptions { DebugEngine = new ExpressionDebugger() } : null);
+			var result = env.DoChunk(chunk);
+			Assert.AreEqual(1, result.Count);
+			Assert.AreEqual(1, result[0]);
+			Assert.AreEqual(2, host.Current.Value);
 		}
 
 		[TestMethod]

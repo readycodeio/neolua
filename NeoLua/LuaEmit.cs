@@ -3302,6 +3302,8 @@ namespace Neo.IronLua
 				{
 					if (pi.GetMethod?.IsPublic != true)
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
+					if (pi.PropertyType.IsByRef)
+						throw new LuaEmitException(LuaEmitException.ManagedReference, memberName);
 
 					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target), pi.GetMethod, getter: true);
 
@@ -3327,6 +3329,8 @@ namespace Neo.IronLua
 				}
 				else if (memberInfo is FieldInfo fi)
 				{
+					if (fi.FieldType.IsByRef)
+						throw new LuaEmitException(LuaEmitException.ManagedReference, memberName);
 					var instance = target == null ? null : GetReceiver(getExpr(target), getType(target));
 					result = Expression.Field(instance, fi);
 					return true;

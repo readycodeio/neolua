@@ -745,6 +745,20 @@ namespace Neo.IronLua
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
 				var views = TrackViews();
+				var debugOperation = false;
+				void MarkReceiver()
+				{
+					if (!scope.EmitExpressionDebug)
+						return;
+					// Wrapping a receiver in a temporary loses a view variable's
+					// address or hides the type alias used for static binding.
+					if ((Instance is ParameterExpression && Instance.Type.IsByRefLike)
+						|| (Arguments != null && Instance is ConstantExpression { Value: LuaType }))
+						debugOperation = true;
+					else
+						Instance = WrapDebugInfo(true, true, Position, Position, Instance);
+				}
+
 				if (Instance != null && Member is null && Indices != null && Arguments is null)
 				{
 					if (Indices.Length > 0)
@@ -759,7 +773,7 @@ namespace Neo.IronLua
 				else if (Instance != null && Member != null && Indices is null && Arguments is null && !MethodMember)
 				{
 					// Convert the member to an instance
-					Instance = WrapDebugInfo(scope.EmitExpressionDebug, true, Position, Position, Instance);
+					MarkReceiver();
 					Instance = MemberGetExpression(scope, Position, Instance, Member);
 					Member = null;
 					MethodMember = false;
@@ -779,7 +793,7 @@ namespace Neo.IronLua
 						Arguments.WrapArgument(Arguments.Count - 1, scope.EmitExpressionDebug, Position); // Let the type as it is
 					}
 					else
-						Instance = WrapDebugInfo(scope.EmitExpressionDebug, true, Position, Position, Instance);
+						MarkReceiver();
 
 					if (String.IsNullOrEmpty(Member))
 						Instance = InvokeExpression(scope, Position, Instance, result, Arguments, true);
@@ -793,6 +807,8 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNoResult);
 
+				if (debugOperation)
+					Instance = WrapDebugInfo(true, false, Position, Position, Instance);
 				Instance = views.Guard(Instance);
 				return Instance;
 			} // func GenerateGet
