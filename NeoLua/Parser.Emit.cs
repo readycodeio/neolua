@@ -474,10 +474,7 @@ namespace Neo.IronLua
 						: ConvertObjectExpression(scope.Runtime, tStart, args[i], args[i].Type.IsByRefLike);
 				}
 
-				return EnsureInvokeResult(scope, tStart,
-					DynamicExpression.Dynamic(scope.Runtime.GetInvokeMemberBinder(memberName, arguments.CallInfo), typeof(object), dynamicArguments),
-					result, instance, memberName
-				);
+				return DynamicMemberCall(scope, tStart, memberName, arguments.CallInfo, dynamicArguments, result, instance);
 			}
 			else
 			{
@@ -492,6 +489,36 @@ namespace Neo.IronLua
 			}
 		} // func InvokeMemberExpression
 		
+		private static Expression DynamicMemberCall(Scope scope, Token token, string name, CallInfo callInfo, Expression[] args, InvokeResult result, Expression instance)
+		{
+			// Result conversion recognizes the dynamic call node, not an enclosing block.
+			Expression Finish(Expression call) => EnsureInvokeResult(scope, token, call, result, instance, name);
+
+			var memberBinder = scope.Runtime.GetInvokeMemberBinder(name, callInfo);
+			var type = args[0].Type;
+			if (type != typeof(object) && !type.IsInterface && !typeof(LuaTable).IsAssignableFrom(type))
+				return Finish(Expression.Dynamic(memberBinder, typeof(object), args));
+
+			// A table call t:f(x) reads t.f before evaluating x and calls it with t as self.
+			// Store each expression once so nested calls do not duplicate their argument trees.
+			var values = args.Select(a => Expression.Variable(a.Type)).ToArray();
+			var receiver = values[0];
+			var isTable = Expression.TypeIs(receiver, typeof(LuaTable));
+			var method = Expression.Variable(typeof(object), "method");
+			var body = new Expression[args.Length + 2];
+			body[0] = Expression.Assign(receiver, args[0]);
+			body[1] = Expression.IfThen(isTable, Expression.Assign(method,
+				MemberGetExpression(scope, token, Lua.EnsureType(receiver, typeof(object)), name)));
+			for (var i = 1; i < args.Length; i++)
+				body[i + 1] = Expression.Assign(values[i], args[i]);
+
+			var tableCall = new CallInfo(callInfo.ArgumentCount + 1, callInfo.ArgumentNames);
+			body[^1] = Expression.Condition(isTable,
+				Finish(Expression.Dynamic(scope.Runtime.GetInvokeBinder(tableCall), typeof(object), values.Prepend(method))),
+				Finish(Expression.Dynamic(memberBinder, typeof(object), values)));
+			return Expression.Block(values.Append(method), body);
+		}
+
 		private static Expression EnsureInvokeResult(Scope scope, Token tStart, Expression expr, InvokeResult result, Expression instance, string memberName)
 		{
 			switch (result)

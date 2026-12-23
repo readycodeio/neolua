@@ -786,7 +786,8 @@ namespace Neo.IronLua
 				}
 				else if (Instance != null && Indices is null && (Arguments != null || MethodMember))
 				{
-					Arguments = Arguments ?? new ArgumentsList();
+					if (Arguments is null)
+						throw ParseError(Position, "function arguments expected");
 					if (Arguments.Count > 0)
 					{
 						// First the arguments are pushed on the stack, and later comes the call, so we wrap the last parameter
@@ -1337,7 +1338,7 @@ namespace Neo.IronLua
 			{
 				for (var i = 0; i < prefixes.Count; i++)
 				{
-					if (prefixes[i].Arguments is null) // do not execute getMember
+					if (prefixes[i].Arguments is null && !prefixes[i].MethodMember) // do not execute getMember
 						throw ParseError(prefixes[i].Position, Properties.Resources.rsParseAssignmentExpected);
 
 					scope.AddExpression(prefixes[i].GenerateGet(scope, InvokeResult.None));
@@ -1424,8 +1425,12 @@ namespace Neo.IronLua
 				case LuaToken.BracketOpen: // Parse eine Expression
 					{
 						code.Next();
+						var singleVarArg = code.Current.Typ == LuaToken.DotDotDot && code.LookAhead.Typ == LuaToken.BracketClose;
 						var expr = ConvertObjectExpression(scope.Runtime, tStart, ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug));
 						FetchToken(LuaToken.BracketClose, code);
+						// (...) selects one value (nil for an empty list) before any suffix or call.
+						if (singleVarArg)
+							expr = GetResultExpression(scope.Runtime, tStart, expr, 0);
 
 						info = new PrefixMemberInfo(tStart, expr, null, null, null);
 					}
