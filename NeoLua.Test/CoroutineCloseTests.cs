@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
 
@@ -7,6 +8,49 @@ namespace LuaDLR.Test
 	[TestClass]
 	public class CoroutineCloseTests : TestHelper
 	{
+		[TestMethod]
+		public void LuaCloseLeavesTheCompletedAsyncResultUsableUntilDispose()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			using var thread = LuaThread.create(new Action(() => LuaThread.yield(Array.Empty<object>())));
+			env["co"] = thread;
+			var result = thread.BeginResume(Array.Empty<object>());
+			var handle = result.AsyncWaitHandle;
+			TestResult(thread.EndResume(result), true);
+			TestResult(env.DoChunk("return coroutine.close(co)", "close.lua"), true);
+			Assert.AreEqual(LuaThreadStatus.Dead, thread.Status);
+			Assert.IsTrue(result.IsCompleted);
+			Assert.AreSame(handle, result.AsyncWaitHandle);
+			Assert.IsTrue(handle.WaitOne(0));
+			thread.Dispose();
+			Assert.IsTrue(result.IsCompleted);
+			Assert.ThrowsExactly<ObjectDisposedException>(() => _ = result.AsyncWaitHandle);
+		}
+
+		[TestMethod]
+		public async Task FaultedHostChildCannotPreventCoroutineCleanup()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			Task child = null;
+			env["spawn"] = new Action(() => child = Task.Factory.StartNew(
+				() => throw new InvalidOperationException("child failure"), TaskCreationOptions.AttachedToParent));
+			var result = env.DoChunk("""
+				local cleaned = false
+				local co = coroutine.create(function()
+					local a <close> = setmetatable({}, {__close = function() cleaned = true end})
+					spawn()
+					coroutine.yield()
+				end)
+				assert(coroutine.resume(co))
+				local ok, done = pcall(coroutine.close, co)
+				return ok, done, cleaned, coroutine.status(co)
+				""", "close.lua");
+			await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => child);
+			TestResult(result, true, true, true, "dead");
+		}
+
 		[TestMethod]
 		public void CloseReportsHostCleanupErrorsAsLuaMessages()
 		{

@@ -107,7 +107,7 @@ namespace Neo.IronLua
 			if (isMain)
 				return;
 			var previous = failure;
-			var error = CloseThread();
+			var error = CloseThread(dispose: true);
 			if (error != null && error != previous)
 				ExceptionDispatchInfo.Throw(error);
 		}
@@ -148,8 +148,9 @@ namespace Neo.IronLua
 				{
 					evYield = new ManualResetEventSlim(false);
 					evResume = new ManualResetEventSlim(false);
-					// Keep the CLR host's current task scheduler.
-					taskExecute = new Task(ExecuteDelegate);
+					// Start on the host's scheduler, but join only this worker on close.
+					// Host children may themselves wait for deferred cleanup.
+					taskExecute = new Task(ExecuteDelegate, TaskCreationOptions.DenyChildAttach);
 					taskExecute.Start();
 				}
 				else
@@ -241,7 +242,7 @@ namespace Neo.IronLua
 				: new LuaResult(false, LuaGlobal.ErrorValue(LuaGlobal.Unwrap(error)));
 		}
 
-		private Exception CloseThread()
+		private Exception CloseThread(bool dispose = false)
 		{
 			if (this == current || (isMain && current == null))
 				throw new LuaRuntimeException("cannot close a running coroutine", 1, true);
@@ -254,7 +255,6 @@ namespace Neo.IronLua
 				{
 					// The resume lock guarantees that the worker is parked in yield.
 					closing = true;
-					evYield.Reset();
 					evResume.Set();
 				}
 				taskExecute?.GetAwaiter().GetResult();
@@ -262,8 +262,9 @@ namespace Neo.IronLua
 				// A CLR or legacy finally may have replaced the close signal.
 				failure ??= terminal.Error;
 				terminal = default;
-				evYield?.Dispose();
-				evYield = null;
+				// Lua close does not invalidate the last completed BeginResume.
+				if (dispose)
+					Interlocked.Exchange(ref evYield, null)?.Dispose();
 				evResume?.Dispose();
 				evResume = null;
 				completed = true;
@@ -421,9 +422,9 @@ namespace Neo.IronLua
 		#region -- IAsyncResult members -----------------------------------------------
 
 		object IAsyncResult.AsyncState => this;
-		WaitHandle IAsyncResult.AsyncWaitHandle => evYield.WaitHandle;
+		WaitHandle IAsyncResult.AsyncWaitHandle => evYield?.WaitHandle ?? throw new ObjectDisposedException(nameof(LuaThread));
 		bool IAsyncResult.CompletedSynchronously => evYield == null;
-		bool IAsyncResult.IsCompleted => evYield == null ? true : evYield.IsSet;
+		bool IAsyncResult.IsCompleted => evYield?.IsSet ?? true;
 
 		#endregion
 
@@ -449,7 +450,7 @@ namespace Neo.IronLua
 					return LuaThreadStatus.Normal;
 				if (completed)
 					return LuaThreadStatus.Dead;
-				return evYield == null || evYield.IsSet ? LuaThreadStatus.Suspended : LuaThreadStatus.Normal;
+				return evYield?.IsSet == false ? LuaThreadStatus.Normal : LuaThreadStatus.Suspended;
 			}
 		} // prop Status
 
