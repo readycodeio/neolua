@@ -372,7 +372,16 @@ namespace Neo.IronLua
 					if (digits.IsEmpty)
 						return null;
 					if (digits.ContainsAnyExceptInRange('0', '9'))
-						return RtParseNumber(number, useDouble, false, keepFloat: true);
+					{
+						// Parse decimal fractions once, with correct rounding even after %.99f.
+						// Restrict the alphabet first: TryParse also accepts NaN, infinity and trailing NULs.
+						if (digits.ContainsAnyExcept("0123456789.eE+-".AsSpan()))
+							return null;
+						const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+						if (useDouble)
+							return double.TryParse(text, style, CultureInfo.InvariantCulture, out var d) ? d : null;
+						return float.TryParse(text, style, CultureInfo.InvariantCulture, out var f) ? f : null;
+					}
 
 					// Only implicit decimal integers fall back to floating point on overflow.
 					if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
@@ -1377,6 +1386,9 @@ namespace Neo.IronLua
 				return false;
 			} // func HasConcatMetaMethod
 
+			static string ConcatText(object value)
+				=> LuaTable.ConcatString(value) ?? (string)RtConvertValue(value, typeof(string));
+
 			static string ConcatString(string[] strings, int count)
 			{
 				return count == strings.Length
@@ -1404,7 +1416,7 @@ namespace Neo.IronLua
 					}
 					
 					// add normal string
-					strings[j++] = (string)RtConvertValue(o, typeof(string));
+					strings[j++] = ConcatText(o);
 				}
 
 				return ConcatString(strings, j);
@@ -1418,7 +1430,7 @@ namespace Neo.IronLua
 				else if (HasConcatMetaMethod(args[1], out var tableRhs))
 					return tableRhs.InternConcat(args[0], tableRhs);
 				else
-					return String.Concat((string)RtConvertValue(args[0], typeof(string)), (string)RtConvertValue(args[1], typeof(string)));
+					return String.Concat(ConcatText(args[0]), ConcatText(args[1]));
 			}
 			else // all other versions
 				return ConcatPart(args, 0);

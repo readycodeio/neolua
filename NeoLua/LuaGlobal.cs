@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Dynamic;
@@ -8,6 +9,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 
 namespace Neo.IronLua
 {
@@ -544,13 +546,8 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		/// <param name="args"></param>
 		[LuaMember("print")]
-		private void LuaPrint(params object[] args)
-		{
-			if (args == null)
-				return;
-
-			OnPrint(String.Join(" ", (from a in args select a == null ? String.Empty : a.ToString())));
-		} // proc LuaPrint
+		private void LuaPrint([LuaArgumentList] params object[] args)
+			=> OnPrint(String.Join("\t", args.Select(LuaToString)));
 
 		/// <summary></summary>
 		/// <param name="a"></param>
@@ -604,9 +601,13 @@ namespace Neo.IronLua
 		/// <param name="t"></param>
 		/// <param name="index"></param>
 		/// <returns></returns>
-		[LuaMember("rawget")]
 		public static object LuaRawGet(LuaTable t, object index)
 			=> t.GetValue(index, true);
+
+		// In the final argument position a missing field contributes one nil, even to varargs.
+		[LuaMember("rawget")]
+		private static LuaResult LuaRawGetResult(LuaTable t, object index)
+			=> new LuaResult(LuaResult.CopyMode.None, new[] { LuaRawGet(t, index) });
 
 		/// <summary></summary>
 		/// <param name="v"></param>
@@ -731,14 +732,63 @@ namespace Neo.IronLua
 			}
 		} // func LuaToNumber
 
-		/// <summary></summary>
-		/// <param name="v"></param>
-		/// <returns></returns>
 		[LuaMember("tostring")]
+		private static string LuaToStringResult([LuaArgumentList] params object[] args)
+			=> args.Length > 0 ? LuaToString(args[0])
+				: throw new LuaRuntimeException("bad argument #1 to 'tostring' (value expected)", 1, true);
+
+		/// <summary>Convert a value to its Lua string representation.</summary>
 		public static string LuaToString(object v)
-			=> v == null
-				? "nil"
-				: (string)Lua.RtConvertValue(v, typeof(string));
+		{
+			if (v is null)
+				return "nil";
+			if (v is LuaTable table)
+			{
+				var meta = table.MetaTable;
+				if (meta?.GetMemberValue("__tostring", rawGet: true) is object handler)
+				{
+					var result = table.InvokeDirect(handler, new object[] { table })[0];
+					// lua_isstring accepts numbers, but no other implicit conversions.
+					return ConcatString(result)
+						?? throw new LuaRuntimeException("'__tostring' must return a string", 1, true);
+				}
+
+				var name = meta?.GetMemberValue("__name", rawGet: true) as string ?? "table";
+				return $"{name}: {LuaObjectId(table)}";
+			}
+			if (v is LuaFilePackage or LuaLibraryPackage
+				|| v is LuaType { IsNamespace: false } library && IsStaticLibrary(library.Type))
+				return $"table: {LuaObjectId(v)}";
+			if (v is Delegate or ILuaMethod or LuaThread)
+				return $"{LuaTypeTest(v)}: {LuaObjectId(v)}";
+
+			return ConcatString(v) ?? (string)Lua.RtConvertValue(v, typeof(string));
+		}
+
+		private static bool IsStaticLibrary(Type type)
+			=> type == typeof(LuaLibraryString) || type == typeof(LuaLibraryMath) || type == typeof(LuaTable)
+				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug) || type == typeof(LuaLibraryBit32);
+
+		// Opaque identities survive moving GC without retaining the objects or exposing addresses.
+		private static readonly ConditionalWeakTable<object, string> objectIds = new();
+		private static readonly ConditionalWeakTable<object, ConcurrentDictionary<string, string>> libraryFunctionIds = new();
+		private static long nextObjectId;
+
+		private static string NewObjectId(object _)
+			=> $"0x{Interlocked.Increment(ref nextObjectId):x}";
+
+		internal static string LuaObjectId(object value)
+		{
+			// Each lookup wraps the method again. Key by the library owner and function name instead.
+			if (value is LuaMethod or LuaOverloadedMethod)
+			{
+				var method = (ILuaMethod)value;
+				if (method.Instance is LuaFilePackage or LuaLibraryPackage || method.Instance == null && IsStaticLibrary(method.Type))
+					return libraryFunctionIds.GetOrCreateValue(method.Instance ?? method.Type).GetOrAdd(method.Name, NewObjectId);
+			}
+
+			return objectIds.GetValue(value, NewObjectId);
+		}
 
 		/// <summary></summary>
 		/// <param name="v"></param>
@@ -846,8 +896,10 @@ namespace Neo.IronLua
 		private LuaFilePackage io = null;
 		private LuaLibraryPackage package = null;
 
+		private LuaTable coroutine;
+
 		[LuaMember("coroutine")]
-		private static dynamic LuaLibraryCoroutine => LuaType.GetType(typeof(LuaThread));
+		private LuaTable LuaLibraryCoroutine => coroutine ??= LuaThread.CreateLibrary();
 
 		[LuaMember("bit32")]
 		private static dynamic LuaLibraryBit32 => LuaType.GetType(typeof(LuaLibraryBit32));

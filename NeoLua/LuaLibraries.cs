@@ -363,8 +363,8 @@ namespace Neo.IronLua
 		/// <param name="formatstring"></param>
 		/// <param name="args"></param>
 		/// <returns></returns>
-		public static string format(this string formatstring, params object[] args)
-			=> AT.MIN.Tools.sprintf(formatstring, args);
+		public static string format(this string formatstring, [LuaArgumentList] params object[] args)
+			=> LuaStringFormat.Format(formatstring, args);
 
 		private static LuaResult MatchEnum(object s, object current)
 		{
