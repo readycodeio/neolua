@@ -82,7 +82,7 @@ namespace LuaDLR.Test
 		[DataRow("local v : LuaDLR.Test.ViewSuspensionTests.View = host:OpenAfter(1, host:Pause()); return v:Read()")]
 		[DataRow("return host:Open():ReadAfter(host:Pause())")]
 		[DataRow("return host:ReadAfter(host:Open(), host:Pause())")]
-		[DataRow("local M <const> = clr.System.MemoryExtensions return M:AsSpan('abc'):Slice(1) == M:AsSpan('abc', host:Pause())")]
+		[DataRow("local M <const> = clr.System.MemoryExtensions return M.AsSpan('abc'):Slice(1) == M.AsSpan('abc', host:Pause())")]
 		public void ADirectYieldWithALiveViewFailsWithoutSuspending(string operation)
 		{
 			using var lua = new Lua();

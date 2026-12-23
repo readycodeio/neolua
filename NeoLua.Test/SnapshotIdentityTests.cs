@@ -445,8 +445,8 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		[DataRow("H:Accept(p)", "point")]
-		[DataRow("H:Infer(p)", "Point")]
+		[DataRow("H.Accept(p)", "point")]
+		[DataRow("H.Infer(p)", "Point")]
 		[DataRow("H(p).Selection", "point")]
 		public void ConstantTypeCallsUseActualStructArgument(string call, string expected)
 		{

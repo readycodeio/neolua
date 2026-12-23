@@ -38,8 +38,8 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void Generics02()
 		{
-			TestCode("return clr.LuaDLR.Test.ComplexTestClass:GenericSimple(3)", 3);
-			TestCode("return clr.LuaDLR.Test.ComplexTestClass:GenericSimple('3')", "3");
+			TestCode("return clr.LuaDLR.Test.ComplexTestClass.GenericSimple(3)", 3);
+			TestCode("return clr.LuaDLR.Test.ComplexTestClass.GenericSimple('3')", "3");
 		} // proc Generics02
 
 		private delegate string TestDelegate(int value);
@@ -85,9 +85,9 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		[DataRow("return clr.System.String:Format(\"{0}\", values[0]);", "1.1")]
-		[DataRow("return clr.System.String:Format(\"{0}; {1}; {2}; {3}\", values);", "1.1; 2.2; 3.3; 4.4")]
-		[DataRow("return clr.System.String:Format(clr.System.Globalization.CultureInfo.InvariantCulture, \"{0}; {1}; {2}; {3}\", values);", "1.1; 2.2; 3.3; 4.4")]
+		[DataRow("return clr.System.String.Format(\"{0}\", values[0]);", "1.1")]
+		[DataRow("return clr.System.String.Format(\"{0}; {1}; {2}; {3}\", values);", "1.1; 2.2; 3.3; 4.4")]
+		[DataRow("return clr.System.String.Format(clr.System.Globalization.CultureInfo.InvariantCulture, \"{0}; {1}; {2}; {3}\", values);", "1.1; 2.2; 3.3; 4.4")]
 		public void StringFormat01(string code, string expectedResult)
 		{
 			object[] values = { 1.1, 2.2, 3.3, 4.4 };

@@ -10,7 +10,7 @@ namespace LuaDLR.Test
 		[DataRow("const SB typeof System.Text.StringBuilder")]
 		[DataRow("local SB <const> = clr.System.Text.StringBuilder; SB = nil")]
 		[DataRow("local SB <const> = clr.System.Text.StringBuilder; function SB() end")]
-		[DataRow("local SB <const> = clr.System.Text.StringBuilder; return SB:MissingMethod(1)")]
+		[DataRow("local SB <const> = clr.System.Text.StringBuilder; return SB.MissingMethod(1)")]
 		[DataRow("local SB <const> = clr.System.Text.StringBuilder; local SB = {}; local b : SB")]
 		[DataRow("local SB = clr.System.Text.StringBuilder; local b : SB")]
 		public void InvalidAliasUsageIsRejectedAtCompileTime(string code)

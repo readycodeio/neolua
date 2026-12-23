@@ -302,7 +302,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TypeTest07()
 		{
-			TestCode("return clr.LuaDLR.Test.LuaTypeTests:GreenColor(clr.System.Drawing.Color.Green);", true);
+			TestCode("return clr.LuaDLR.Test.LuaTypeTests.GreenColor(clr.System.Drawing.Color.Green);", true);
 		}
 
 		[TestMethod]
@@ -551,7 +551,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void OverloadTest01()
 		{
-			TestCode("return clr.LuaDLR.Test.LuaTypeTests:OverloadMethod(1), clr.LuaDLR.Test.LuaTypeTests:OverloadMethod(1.2);", 1, 1.2f);
+			TestCode("local T <const> = clr.LuaDLR.Test.LuaTypeTests; return T.OverloadMethod(1), T.OverloadMethod(1.2);", 1, 1.2f);
 			TestCode("return clr.LuaDLR.Test.LuaTypeTests.OverloadMethod(1), clr.LuaDLR.Test.LuaTypeTests.OverloadMethod(1.2);", 1, 1.2f);
 		}
 
@@ -610,7 +610,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"line = clr.System.String[]('Hallo', 'Welt', '!!!');",
-				"return clr.System.String:Join(' ', line);"), "Hallo Welt !!!");
+				"return clr.System.String.Join(' ', line);"), "Hallo Welt !!!");
 		}
 
 		[TestMethod]
@@ -618,7 +618,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local function line() return 'Hallo', 'Welt', '!!!'; end;",
-				"return clr.System.String:Join(' ', line());"), "Hallo Welt !!!");
+				"return clr.System.String.Join(' ', line());"), "Hallo Welt !!!");
 		}
 
 		[TestMethod]
@@ -626,7 +626,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local function line() return 'Hallo', 'Welt', '!!!'; end;",
-				"return clr.System.String:Format('{0} {1} {2}', line());"), "Hallo Welt !!!");
+				"return clr.System.String.Format('{0} {1} {2}', line());"), "Hallo Welt !!!");
 		}
 
 		[TestMethod]
@@ -670,7 +670,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local IPAddress <const> = clr.System.Net.IPAddress;",
-				"return clr.System.Net.IPEndPoint(IPAddress:Parse('192.168.1.1'), 8080);"
+				"return clr.System.Net.IPEndPoint(IPAddress.Parse('192.168.1.1'), 8080);"
 			), new IPEndPoint(IPAddress.Parse("192.168.1.1"), 8080));
 		} // proc OverloadTest11
 		

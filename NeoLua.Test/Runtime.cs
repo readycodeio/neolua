@@ -52,7 +52,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestRuntimeClrMethod01()
 		{
-			TestCode("return clr.System.Convert:ToInt32(cast(short, 2));", 2);
+			TestCode("return clr.System.Convert.ToInt32(cast(short, 2));", 2);
 		} // proc TestRuntimeClrMethod
 
 		[TestMethod]
@@ -62,7 +62,7 @@ namespace LuaDLR.Test
 			  "function a()",
 			  "  return 'Hallo ', 'Welt', '!';",
 			  "end;",
-			  "return clr.System.String:Concat(a());"),
+			  "return clr.System.String.Concat(a());"),
 			  "Hallo Welt!");
 		} // proc TestRuntimeClrMethod
 
@@ -73,7 +73,7 @@ namespace LuaDLR.Test
 			  "function a()",
 			  "  return 'Hallo ', 'Welt', '!';",
 			  "end;",
-			  "return clr.System.String:Concat('Text', ': ', a());"),
+			  "return clr.System.String.Concat('Text', ': ', a());"),
 			  "Text: Hallo Welt!");
 		} // proc TestRuntimeClrMethod
 
@@ -196,7 +196,7 @@ namespace LuaDLR.Test
 				var g = l.CreateEnvironment();
 				l.PrintExpressionTree = Console.Out;
 				g.RegisterPackage("debug", typeof(System.Diagnostics.Debug));
-				g.DoChunk("debug:Print('Hallo World!');", "test.lua");
+				g.DoChunk("debug.Print('Hallo World!');", "test.lua");
 			}
 		} // proc TestRuntimeLua13
 

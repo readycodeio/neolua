@@ -364,6 +364,13 @@ namespace Neo.IronLua
 
 					return new DynamicMetaObject(expr, restrictions);
 				}
+				else if (binder is Lua.LuaInvokeMemberBinder && !LuaGlobal.IsStaticLibrary(type) && binder.Name != "ctor")
+				{
+					// Lua colon syntax passes the receiver. Only instance members of
+					// the type object itself qualify, never the represented type's statics.
+					return binder.FallbackInvokeMember(this, args, new DynamicMetaObject(
+						Lua.ThrowExpression($"Use '.' to call static member '{luaType.FullName}.{binder.Name}'.", binder.ReturnType), restrictions));
+				}
 				else // type existing
 				{
 					restrictions = restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args, matchResults: true));

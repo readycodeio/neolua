@@ -421,7 +421,7 @@ using (Lua l = new Lua())
 <pre lang="cs">
 using (Lua l = new Lua())
 {
-  var f = l.CreateLambda&lt;Func&lt;double, double&gt;&gt;(&quot;f&quot;, &quot;return clr.System.Math:Abs(x) * 2&quot;, &quot;x&quot;);
+  var f = l.CreateLambda&lt;Func&lt;double, double&gt;&gt;(&quot;f&quot;, &quot;return clr.System.Math.Abs(x) * 2&quot;, &quot;x&quot;);
   Console.WriteLine(&quot;f({0}) = {1}&quot;, 2, f(2));
   Console.WriteLine(&quot;f({0}) = {1}&quot;, 2, f(-2));
 }</pre>
@@ -436,17 +436,19 @@ using (Lua l = new Lua())
 function a()
   return &#39;Hello &#39;, &#39;World&#39;, &#39;!&#39;;
 end;
-return clr.System.String:Concat(a());</pre>
+return clr.System.String.Concat(a());</pre>
 
 <p>Behind <code>clr</code> is the class <code>LuaType</code>, that tries to give access to classes, interfaces, methods, events and members in the most efficient way.</p>
 
 <pre lang="cs">
 -- Load Forms
-clr.System.Reflection.Assembly:Load(&quot;System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089&quot;);
+clr.System.Reflection.Assembly.Load(&quot;System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089&quot;);
 local Forms = clr.System.Windows.Forms; -- create a local variable with a namespace
 local iClicked : int = 0;
-Forms.Application:EnableVisualStyles(); -- call a static method
-do (frm, cmd = Forms.Form(), Forms.Button()) -- create a from and button in a using block
+Forms.Application.EnableVisualStyles(); -- call a static method
+do
+    local frm &lt;close&gt; = Forms.Form()
+    local cmd &lt;close&gt; = Forms.Button()
     frm.Text = &#39;Hallo Welt!&#39;;
     cmd.Text = &#39;Click&#39;;
     cmd.Left = 16;
@@ -454,10 +456,10 @@ do (frm, cmd = Forms.Form(), Forms.Button()) -- create a from and button in a us
     cmd.Click:add( -- add a event the counter part is &#39;remove&#39;
         function (sender, e) : void
           iClicked = iClicked + 1;
-      Forms.MessageBox:Show(frm, clr.System.String:Format(&#39;Clicked {0:N0} times!&#39;, iClicked), &#39;Lua&#39;, Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Information);
+      Forms.MessageBox.Show(frm, clr.System.String.Format(&#39;Clicked {0:N0} times!&#39;, iClicked), &#39;Lua&#39;, Forms.MessageBoxButtons.OK, Forms.MessageBoxIcon.Information);
         end);
     frm.Controls:Add(cmd);
-    Forms.Application:Run(frm);
+    Forms.Application.Run(frm);
 end;</pre>
 
 <p>A nice example of what is possible:</p>
@@ -468,7 +470,7 @@ writeLine(&#39;Calc:&#39;);
 writeLine(&#39;{0} + {1} = {2}&#39;, 2, 4, 6);
 writeLine();</pre>
 
-<p>But it is more efficient to use the member call <code>clr.System.Console:WriteLine()</code>. That&#39;s because NeoLua creates an instance of the <code>LuaOverloadedMethod</code>-Class to manage the methods behind in the example above.</p>
+<p>Call a static method directly with a dot, for example <code>clr.System.Console.WriteLine()</code>.</p>
 
 <p>This is a point you should always have in mind when you use <code>getmember (.) </code>on none .NET members. Classes, interfaces return <code>LuaType</code>. Methods/functions return <code>LuaOverloadedMethod</code> or <code>LuaMethod</code>. And events return <code>LuaEvent</code>.</p>
 

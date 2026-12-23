@@ -1663,8 +1663,8 @@ namespace LuaDLR.Test
 		//public void DynamicComCompatibility01()
 		//{
 		//	TestCode(Lines(
-		//		"local t = clr.System.Type:GetTypeFromProgID('WScript.Shell')",
-		//		"local w = clr.System.Activator:CreateInstance(t);",
+		//		"local t = clr.System.Type.GetTypeFromProgID('WScript.Shell')",
+		//		"local w = clr.System.Activator.CreateInstance(t);",
 		//		"return w.CurrentDirectory;"),
 		//		Environment.CurrentDirectory);
 		//}
