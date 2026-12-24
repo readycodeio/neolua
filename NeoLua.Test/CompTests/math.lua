@@ -61,7 +61,7 @@ assert(tonumber('-012') == -010-2)
 assert(tonumber('-1.2e2') == - - -120.0)
 
 assert(tonumber("0xffffffffffff") == 2^(4*12) - 1)
-assert(tonumber("0x"..string.rep("f", 150)) == 2^(4*150) - 1)
+assert(tonumber("0x"..string.rep("f", 150)) == -1)  -- Lua 5.3+ keeps the low 64 bits of hex integers.
 assert(tonumber('0x3.' .. string.rep('0', 100)) == 3)
 assert(tonumber('0x0.' .. string.rep('0', 150).."1") == 2^(-4*151))
 
