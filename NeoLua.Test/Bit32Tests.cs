@@ -87,6 +87,13 @@ namespace LuaDLR.Test
 				""", 0, 0, 0, 1, 1, false, false);
 
 		[TestMethod]
+		public void ExplicitClrMethodKeepsItsTextIdentityAcrossLookups()
+			=> TestCode("""
+				local t = clr.Neo.IronLua.LuaLibraryBit32
+				return tostring(t.bor) == tostring(t.bor)
+				""", true);
+
+		[TestMethod]
 		public void ClrMethodsHandleExtremeDisplacementsAndFields()
 		{
 			Assert.AreEqual(0U, LuaLibraryBit32.arshift(-1, int.MinValue));

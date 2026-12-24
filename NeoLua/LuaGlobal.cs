@@ -913,7 +913,7 @@ namespace Neo.IronLua
 
 		internal static bool IsStaticLibrary(Type type)
 			=> type == typeof(LuaLibraryString) || type == typeof(LuaLibraryMath) || type == typeof(LuaTable)
-				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug);
+				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug) || type == typeof(LuaLibraryBit32);
 
 		// Opaque identities survive moving GC without retaining the objects or exposing addresses.
 		private static readonly ConditionalWeakTable<object, string> objectIds = new();
