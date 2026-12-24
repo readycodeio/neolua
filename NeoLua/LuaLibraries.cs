@@ -106,11 +106,6 @@ namespace Neo.IronLua
 			return LuaString.Decode(bytes);
 		}
 
-		/// <summary>Not implemented</summary>
-		/// <param name="dlg"></param>
-		/// <returns></returns>
-		public static string dump(Delegate dlg)
-			=> throw new NotImplementedException();
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.3/manual.html#pdf-string.find </summary>
 		/// <param name="s"></param>

@@ -15,7 +15,7 @@ namespace Neo.IronLua
 		internal CallSiteBinder Binder { get; }
 		public override System.Type ReturnType => Binder is ConvertBinder convert ? convert.Type : typeof(object);
 
-		private LuaModuleBinder(CallSiteBinder binder)
+		internal LuaModuleBinder(CallSiteBinder binder)
 			=> Binder = binder;
 
 		internal static DynamicExpression Dynamic(Expression module, CallSiteBinder binder, IEnumerable<Expression> args)

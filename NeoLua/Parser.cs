@@ -2759,7 +2759,9 @@ namespace Neo.IronLua
 				scope.ExpressionBlock,
 				(parent.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods ? Lua.RegisterUniqueName(name) : name,
 				parameters);
-			var registered = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda);
+			var registered = parent.Runtime.AllowsDump(parent.Options)
+				? Expression.Call(Expression.Constant(parent.Runtime), nameof(Lua.RegisterDumpFunction), new[] { lambda.Type }, lambda)
+				: Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda);
 			if (functionType == lambda.Type)
 				return registered;
 
