@@ -26,6 +26,7 @@ This library contains the desktop parts of the lua implementation.</PackageRelea
         <None Remove="NeoLua.snk" />
   </ItemGroup>
     <ItemGroup>
+    <ProjectReference Include="../readym-emit/src/ReadyM.Emit/ReadyM.Emit.csproj" />
     <EmbeddedResource Include="NeoLua.snk" />
   </ItemGroup>
 </Project>

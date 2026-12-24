@@ -3,6 +3,16 @@ NeoLua
 
 A Lua implementation for the Dynamic Language Runtime (DLR).
 
+## Building this fork
+
+Use the .NET 10 SDK. Run `git submodule update --init --recursive` before
+building to fetch the pinned [ReadyM.Emit](https://github.com/readycodeio/readym-emit)
+library. The relative submodule URL resolves against this repository's remote.
+
+```sh
+dotnet test NeoLua.Test/NeoLua.Test.csproj -c Release
+```
+
 ## Introduction
 
 NeoLua is an implementation of the Lua language. Currently, the implementation is on 

@@ -114,56 +114,8 @@ namespace Neo.IronLua
 		/// <summary>Returns the declaration of the compiled chunk.</summary>
 		public MethodInfo Method => chunk?.GetMethodInfo();
 
-		/// <summary>Get the IL-Size</summary>
-		public virtual int Size
-		{
-			get
-			{
-				if (chunk == null)
-					return 0;
-
-				// Determine how to measure the method's IL size.
-				var miChunk = chunk.GetMethodInfo();
-				var typeMethod = miChunk.GetType();
-				if (typeMethod == RuntimeMethodInfoType)
-				{
-					dynamic methodBody = ((dynamic)miChunk).GetMethodBody();
-					return methodBody.GetILAsByteArray().Length;
-				}
-				else if (typeMethod == RtDynamicMethodType)
-				{
-					dynamic dynamicMethod = RtDynamicMethodOwnerFieldInfo.GetValue(miChunk);
-					if (dynamicMethod == null)
-						return -1;
-					return dynamicMethod.GetILGenerator().ILOffset;
-				}
-				else
-					return -1;
-			}
-		} // prop Size
-
-		// -- Static --------------------------------------------------------------
-
-#pragma warning disable IDE1006 // Naming Styles
-		private static readonly Type RuntimeMethodInfoType = Type.GetType("System.Reflection.RuntimeMethodInfo");
-		private static readonly Type DynamicMethodType = Type.GetType("System.Reflection.Emit.DynamicMethod");
-		private static readonly Type RtDynamicMethodType = Type.GetType("System.Reflection.Emit.DynamicMethod+RTDynamicMethod");
-		private static readonly FieldInfo RtDynamicMethodOwnerFieldInfo;
-#pragma warning restore IDE1006 // Naming Styles
-
-		static LuaChunk()
-		{
-			if (RtDynamicMethodType != null)
-			{
-				RtDynamicMethodOwnerFieldInfo = RtDynamicMethodType.GetTypeInfo().FindDeclaredField("m_owner", ReflectionFlag.NonPublic);
-				if (RtDynamicMethodOwnerFieldInfo == null)
-					throw new InvalidOperationException("RTDynamicMethod:m_owner not found");
-			}
-			else
-			{
-				RtDynamicMethodOwnerFieldInfo = null;
-			}
-		} // sctor
+		/// <summary>Size in IL bytes, 0 for an empty chunk, or -1 if unavailable.</summary>
+		public virtual int Size => chunk == null ? 0 : ReadyM.Emit.ILMethod.GetCodeSize(chunk.Method);
 	} // class LuaChunk
 
 	#endregion

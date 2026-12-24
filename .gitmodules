@@ -1,0 +1,3 @@
+[submodule "readym-emit"]
+	path = readym-emit
+	url = ../readym-emit.git
