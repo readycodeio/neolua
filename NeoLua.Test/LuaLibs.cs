@@ -69,9 +69,9 @@ namespace LuaDLR.Test
 				"      break;",
 				"    end;",
 				"  end;",
-				"  return f:close(), s",
+				"  return s, f:close()",
 				"end;"
-			), 0, "\n" + echoOutput);
+			), "\n" + echoOutput, true, "exit", 0);
 		}
 
 		[TestMethod]
@@ -83,9 +83,39 @@ namespace LuaDLR.Test
 				"  for l in f:lines() do",
 				"    s = s .. '\\n' .. l;",
 				"  end;",
-				"  return f:close(), s",
+				"  return s, f:close()",
 				"end;"
-			), 0, "\n" + echoOutput);
+			), "\n" + echoOutput, true, "exit", 0);
+		}
+
+		[TestMethod]
+		public void TestIoCloseAfterOutputEof()
+		{
+			// On Unix, close stdout before the shell exits to exercise the EOF race.
+			var command = OperatingSystem.IsWindows()
+				? "echo hello& exit /b 7"
+				: "echo hello; exec 1>&-; sleep 0.2; exit 7";
+			TestCode(Lines(
+				$"local f = io.popen([[{command}]])",
+				"local line = f:read()",
+				"local eof = f:read()",
+				"return line, eof, io.close(f)"
+			), "hello", null, null, "exit", 7);
+		}
+
+		[TestMethod]
+		public void TestPipeCloseWaitsForInputEof()
+		{
+			// The shell cannot exit until closing the write pipe signals EOF.
+			var command = OperatingSystem.IsWindows() ? "set /p value= & exit /b 23" : "read value; exit 23";
+			TestCode($"local f = io.popen([[{command}]], 'w'); return f:close()", null, "exit", 23);
+		}
+
+		[TestMethod]
+		public void TestExecuteNonzeroExit()
+		{
+			var command = OperatingSystem.IsWindows() ? "exit /b 23" : "exit 23";
+			TestCode($"return os.execute([[{command}]], nil, function(line) end)", null, "exit", 23);
 		}
 
 		[TestMethod]

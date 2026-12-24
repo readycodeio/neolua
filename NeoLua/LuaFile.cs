@@ -613,7 +613,7 @@ namespace Neo.IronLua
 	internal sealed class LuaFileProcess : LuaFile
 	{
 		private readonly Process process;
-		private int? exitCode = null;
+		private LuaResult exitResult = LuaResult.Empty;
 
 		internal LuaFileProcess(Process process, bool doStandardOutputRedirected, bool doStandardInputRedirected)
 			: base(doStandardOutputRedirected ? process.StandardOutput : null, doStandardInputRedirected ? process.StandardInput : null)
@@ -623,26 +623,27 @@ namespace Neo.IronLua
 
 		protected override void Dispose(bool disposing)
 		{
-			try
+			if (!disposing)
 			{
-				base.Dispose(disposing);
+				base.Dispose(false);
+				return;
 			}
-			finally
-			{
-				if (disposing)
-				{
-					if (!exitCode.HasValue && process.HasExited)
-						exitCode = process.ExitCode;
 
-					process.Dispose();
-				}
+			if (IsClosed)
+				return;
+
+			using (process)
+			{
+				// Close the pipes first so a child waiting for stdin can finish.
+				base.Dispose(true);
+				exitResult = LuaLibraryOS.WaitForExit(process);
 			}
 		} // proc Dispose
 
 		public override LuaResult close()
 		{
-			base.close(); // call dispose only once
-			return exitCode.HasValue ? new LuaResult(exitCode) : LuaResult.Empty;
+			base.close();
+			return exitResult;
 		} // func close
 	} // class LuaFileProcess
 
