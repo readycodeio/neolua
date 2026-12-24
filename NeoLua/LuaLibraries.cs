@@ -1641,6 +1641,13 @@ namespace Neo.IronLua
 			return new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", command } };
 		}
 
+		internal static LuaResult WaitForExit(Process process)
+		{
+			process.WaitForExit();
+			var code = process.ExitCode;
+			return new LuaResult(code == 0 ? true : null, "exit", code);
+		}
+
 		public static LuaResult execute(string command, Func<string, LuaResult> output, Func<string, LuaResult> error)
 		{
 			if (command == null)
@@ -1660,8 +1667,7 @@ namespace Neo.IronLua
 					p.ErrorDataReceived += (sender, e) => error.Invoke(e.Data);
 					p.EnableRaisingEvents = true;
 
-					p.WaitForExit();
-					return new LuaResult(true, "exit", p.ExitCode);
+					return WaitForExit(p);
 				}
 			}
 			catch (Exception e)
