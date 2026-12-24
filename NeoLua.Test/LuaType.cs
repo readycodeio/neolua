@@ -339,15 +339,15 @@ namespace LuaDLR.Test
 				g.dochunk("console.WriteLine('Hallo!');", "test");
 				dynamic wl = g.console.WriteLine;
 				Assert.IsTrue(wl.GetType() == typeof(LuaOverloadedMethod));
-				int iCount = wl.Count;
-				Assert.IsTrue(iCount == 18);
-				for (int i = 0; i < wl.Count; i++)
-				{
-					if (i == 17)
-						Console.WriteLine("VarArgs NotImplemented.");
-					else
-						Console.WriteLine("{0}: {1}", i, wl[i].GetType().Name);
-				}
+
+				var expected = typeof(Console).GetMethods(BindingFlags.Public | BindingFlags.Static)
+					.Where(method => method.Name == nameof(Console.WriteLine))
+					.ToArray();
+				var actual = new MethodInfo[wl.Count];
+				for (int i = 0; i < actual.Length; i++)
+					actual[i] = ((LuaMethod)wl[i]).Method;
+
+				CollectionAssert.AreEquivalent(expected, actual);
 			}
 		}
 
