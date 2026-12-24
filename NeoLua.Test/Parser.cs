@@ -61,6 +61,24 @@ namespace LuaDLR.Test
 		#region -- Basic Token Test ---------------------------------------------------
 
 		[TestMethod]
+		public void ForEachIsAnIdentifier()
+		{
+			LuaTokenTest("for foreach for_each foreach2",
+				T(LuaToken.KwFor, "for"),
+				T(LuaToken.Identifier, "foreach"),
+				T(LuaToken.Identifier, "for_each"),
+				T(LuaToken.Identifier, "foreach2"));
+			TestCode("local foreach = 42 local t = {foreach = foreach} return t.foreach", 42);
+		}
+
+		[TestMethod]
+		public void ForEachLoopSyntaxIsRejected()
+		{
+			using var lua = new Lua();
+			Assert.ThrowsExactly<LuaParseException>(() => lua.CompileChunk("foreach x in items do end", "test.lua", null));
+		}
+
+		[TestMethod]
 		public void TokenTest()
 		{
 			LuaTokenTest("°", T(LuaToken.InvalidChar, "°"));
@@ -85,7 +103,7 @@ namespace LuaDLR.Test
 				T(LuaToken.KwEnd, "end"),
 				T(LuaToken.KwFalse, "false"),
 				T(LuaToken.KwFor, "for"),
-				T(LuaToken.KwForEach, "foreach"),
+				T(LuaToken.Identifier, "foreach"),
 				T(LuaToken.KwFunction, "function"),
 				T(LuaToken.KwGoto, "goto"),
 				T(LuaToken.KwIf, "if"),

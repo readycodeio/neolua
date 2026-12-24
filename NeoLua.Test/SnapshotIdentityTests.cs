@@ -289,7 +289,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		[DataRow("for i, v : LuaDLR.Test.SnapshotIdentityTests.Point in ipairs({edit}) do")]
 		[DataRow("for v : LuaDLR.Test.SnapshotIdentityTests.Point in pairs({[edit]=true}) do")]
-		[DataRow("foreach v : LuaDLR.Test.SnapshotIdentityTests.Point in items do")]
+		[DataRow("for v : LuaDLR.Test.SnapshotIdentityTests.Point in items do")]
 		public void AnnotatingALoopVariablePreservesAliases(string loop)
 		{
 			using var lua = new Lua();
@@ -351,7 +351,7 @@ namespace LuaDLR.Test
 			env["items"] = list ? new List<Point>(host.Array) : host.Array;
 			env["h"] = host;
 			var result = env.DoChunk("""
-				foreach p : LuaDLR.Test.SnapshotIdentityTests.Point in items do
+				for p : LuaDLR.Test.SnapshotIdentityTests.Point in items do
 					local ok = pcall(function() p.X = 7 end)
 					return ok, p.X, rawequal(p, h.Position)
 				end
@@ -380,7 +380,7 @@ namespace LuaDLR.Test
 			env["items"] = items;
 			var result = env.DoChunk("""
 				local count = 0
-				foreach p in items do
+				for p in items do
 					count = count + 1
 					assert(not rawequal(p, items.Box))
 				end
