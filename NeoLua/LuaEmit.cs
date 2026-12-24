@@ -379,19 +379,21 @@ namespace Neo.IronLua
 		internal static bool IsParamArray(this ParameterInfo parameterInfo)
 			=> parameterInfo.ParameterType.IsArray && parameterInfo.GetCustomAttribute<ParamArrayAttribute>() is not null;
 
-		internal static MethodInfo FindConvertOperator(Type fromType, Type toType)
+		internal static MethodInfo FindConvertOperator(Type fromType, Type toType, LuaMemberAccess module = null)
 		{
 			var implicitMethod = false;
 			var isExactFrom = false;
 			var isExactTo = false;
-			return FindConvertOperator(fromType, toType, null, ref implicitMethod, ref isExactFrom, ref isExactTo);
+			return FindConvertOperator(fromType, toType, null, ref implicitMethod, ref isExactFrom, ref isExactTo, module);
 		} // func FindConvertOperator
 
-		private static MethodInfo FindConvertOperator(Type fromType, Type toType, MethodInfo currentMethodInfo, ref bool implicitMethod, ref bool isExactFrom, ref bool isExactTo)
+		private static MethodInfo FindConvertOperator(Type fromType, Type toType, MethodInfo currentMethodInfo, ref bool implicitMethod, ref bool isExactFrom, ref bool isExactTo, LuaMemberAccess module = null)
 		{
-			foreach (var mi in LuaType.GetType(fromType).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static)
-				.Concat(LuaType.GetType(toType).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static))
-			)
+			IEnumerable<MethodInfo> Operators(Type type)
+				=> LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static,
+					members => members.Where(m => m.Name == csImplicit || m.Name == csExplicit), module);
+
+			foreach (var mi in Operators(fromType).Concat(Operators(toType)))
 			{
 				var parameters = mi.GetParameters();
 
@@ -484,13 +486,16 @@ namespace Neo.IronLua
 			return currentMethodInfo;
 		} // func FindConvertOperator
 
-		private static MethodInfo FindParseMethod(Type toType, out bool withCultureInfo)
+		private static MethodInfo FindParseMethod(Type toType, LuaMemberAccess module, out bool withCultureInfo)
 		{
 			MethodInfo currentMethodInfo = null;
 			withCultureInfo = false;
 
-			foreach (var mi in toType.GetRuntimeMethods().Where(c => c.IsPublic && c.IsStatic && c.Name == csParse))
+			foreach (var mi in toType.GetRuntimeMethods())
 			{
+				if (!mi.IsStatic || mi.Name != csParse || mi.ContainsGenericParameters || mi.IsAbstract
+					|| !toType.IsAssignableFrom(mi.ReturnType) || !LuaMemberAccess.CanAccess(mi, module))
+					continue;
 				var parameters = mi.GetParameters();
 				if (parameters.Length == 1 && parameters[0].ParameterType == typeof(string))
 					currentMethodInfo = mi;
@@ -606,7 +611,7 @@ namespace Neo.IronLua
 
 		#region -- TryConvertCore -----------------------------------------------------
 
-		private static bool TryConvertCore(Expression expr, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result)
+		private static bool TryConvertCore(Expression expr, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result, LuaMemberAccess module = null)
 		{
 			var fromType = expr.Type;
 
@@ -629,7 +634,7 @@ namespace Neo.IronLua
 					return true;
 				}
 				else
-					return TryConvertCore(GetResultExpression(expr, 0), toType, getDynamicConvertBinder, out result);
+					return TryConvertCore(GetResultExpression(expr, 0), toType, getDynamicConvertBinder, out result, module);
 			}
 			else if (toType == typeof(LuaResult)) // type to LuaResult
 			{
@@ -673,7 +678,7 @@ namespace Neo.IronLua
 				else
 				{
 					// try find a conversion (implicit or explicit)
-					if (TryConvertWithOperator(expr, fromType, toType, getDynamicConvertBinder, out result))
+					if (TryConvertWithOperator(expr, fromType, toType, getDynamicConvertBinder, out result, module))
 						return true;
 
 					// just call to string or specialized to string
@@ -702,16 +707,13 @@ namespace Neo.IronLua
 					);
 					return true;
 				}
-				else // find parse method,
+				else if (FindParseMethod(toType, module, out var withCultureInfo) is MethodInfo methodInfo)
 				{
-					var methodInfo = FindParseMethod(toType, out var withCultureInfo);
-
-					result = withCultureInfo ?
-						(Expression)Expression.Call(methodInfo, expr, Expression.Property(null, Lua.CultureInvariantPropertyInfo)) :
-						(Expression)Expression.Convert(expr, toType, methodInfo);
+					result = withCultureInfo
+						? Expression.Call(methodInfo, expr, Expression.Property(null, Lua.CultureInvariantPropertyInfo))
+						: Expression.Call(methodInfo, expr);
 					return true;
 				}
-				// fallback to default
 			}
 			else if (toTypeInfo.BaseType == typeof(MulticastDelegate) && toTypeInfo.BaseType == fromTypeInfo.BaseType)
 			{
@@ -737,19 +739,25 @@ namespace Neo.IronLua
 			}
 
 			// -- default fallback --
-			if (TryConvertWithOperator(expr, fromType, toType, getDynamicConvertBinder, out result))
+			if (TryConvertWithOperator(expr, fromType, toType, getDynamicConvertBinder, out result, module))
 				return true;
 
 			try
 			{
-				result = Expression.Convert(expr, toType);
-				return true;
+				// Expression.Convert can discover an operator even if lookup rejected it.
+				var conversion = Expression.Convert(expr, toType);
+				if (conversion.Method == null || LuaMemberAccess.CanAccess(conversion.Method, module))
+				{
+					result = conversion;
+					return true;
+				}
 			}
-			catch
+			catch (InvalidOperationException)
 			{
-				result = new LuaEmitException(LuaEmitException.ConversationNotDefined, fromType.Name, toType.Name);
-				return false;
+				// The expression API reports a missing built-in conversion by throwing.
 			}
+			result = new LuaEmitException(LuaEmitException.ConversationNotDefined, fromType.Name, toType.Name);
+			return false;
 		} // func TryConvertCore
 
 		#endregion
@@ -795,7 +803,7 @@ namespace Neo.IronLua
 				else if (expr.Type == typeof(object) && expr.NodeType == ExpressionType.Dynamic) // wrap dynamic Invokes
 				{
 					var exprDynamic = (DynamicExpression)expr;
-					if (exprDynamic.Binder is InvokeBinder || exprDynamic.Binder is InvokeMemberBinder) // convert the result of a invoke to object
+					if (exprDynamic.Binder is InvokeBinder or InvokeMemberBinder or LuaModuleBinder { Binder: InvokeBinder or InvokeMemberBinder }) // convert the result of a invoke to object
 						return ConvertToSingleResultExpression(DynamicExpression.Dynamic(getDynamicConvertBinder(toType), toType, expr), null, toType, getDynamicConvertBinder);
 					else if (exprDynamic.Binder is ConvertBinder && exprDynamic.Type != toType)
 						return ConvertToSingleResultExpression(DynamicExpression.Dynamic(getDynamicConvertBinder(toType), toType, exprDynamic.Arguments.First()), null, toType, getDynamicConvertBinder);
@@ -807,44 +815,49 @@ namespace Neo.IronLua
 			return expr;
 		} // func ConvertToSingleResultExpression
 
-		public static bool TryConvert(Expression expr, Type fromType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result)
-			=> TryConvertCore(ConvertToSingleResultExpression(expr, fromType, toType, getDynamicConvertBinder), toType, getDynamicConvertBinder, out result);
+		public static bool TryConvert(Expression expr, Type fromType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result, LuaMemberAccess module = null)
+			=> TryConvertCore(ConvertToSingleResultExpression(expr, fromType, toType, getDynamicConvertBinder), toType, getDynamicConvertBinder, out result, module);
 
 		public static Expression Convert(Expression expr, Type fromType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder)
 			=> TryConvertCore(ConvertToSingleResultExpression(expr, fromType, toType, getDynamicConvertBinder), toType, getDynamicConvertBinder, out var result)
 				? (Expression)result
 				: throw (LuaEmitException)result;
 
-		public static Expression ConvertWithRuntime(Lua lua, Expression expr, Type fromType, Type toType)
+		public static Expression ConvertWithRuntime(Lua lua, Expression expr, Type fromType, Type toType, LuaMemberAccess module = null)
 		{
 			var getDynamicConvertBinder = lua == null ? null : new Func<Type, ConvertBinder>(lua.GetConvertBinder);
-			return TryConvertCore(ConvertToSingleResultExpression(expr, fromType, toType, getDynamicConvertBinder), toType, getDynamicConvertBinder, out var result)
-				? (Expression)result
-				: throw (LuaEmitException)result;
+			if (!TryConvert(expr, fromType, toType, getDynamicConvertBinder, out var result, module))
+				throw (LuaEmitException)result;
+
+			// Single-result conversion may have already emitted the final dynamic cast.
+			return result is DynamicExpression { Binder: Lua.LuaConvertBinder binder } call
+				&& toType != typeof(object) && toType != typeof(LuaResult) && module?.Module is Expression identity
+				? LuaModuleBinder.Dynamic(identity, binder, call.Arguments)
+				: (Expression)result;
 		} // func ConvertWithRuntime
 
-		private static bool TryConvertWithOperator(Expression target, Type targetType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result)
+		private static bool TryConvertWithOperator(Expression target, Type targetType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result, LuaMemberAccess module = null)
 		{
-			var convertTo = FindConvertOperator(targetType, toType);
+			var convertTo = FindConvertOperator(targetType, toType, module);
 			if (convertTo != null)
 			{
 				// convert the parameter
 				var argParameterType = convertTo.GetParameters()[0].ParameterType;
-				if (!TryConvertCore(Lua.EnsureType(target, targetType), argParameterType, getDynamicConvertBinder, out result))
+				if (!TryConvertCore(Lua.EnsureType(target, targetType), argParameterType, getDynamicConvertBinder, out result, module))
 					return false;
 
 				// convert
 				var expr = Expression.Convert((Expression)result, convertTo.ReturnType, convertTo);
-				return TryConvertCore(expr, toType, getDynamicConvertBinder, out result);
+				return TryConvertCore(expr, toType, getDynamicConvertBinder, out result, module);
 			}
 			result = null;
 			return false;
 		} // func TryConvertWithOperator
 
-		private static bool TryConvertWithRuntime(Lua lua, ref Expression expr, ref Type fromType, Type toType)
+		private static bool TryConvertWithRuntime(Lua lua, ref Expression expr, ref Type fromType, Type toType, LuaMemberAccess module = null)
 		{
 			var getDynamicConvertBinder = lua == null ? null : new Func<Type, ConvertBinder>(lua.GetConvertBinder);
-			if (TryConvertCore(ConvertToSingleResultExpression(expr, fromType, toType, getDynamicConvertBinder), toType, getDynamicConvertBinder, out var result))
+			if (TryConvertCore(ConvertToSingleResultExpression(expr, fromType, toType, getDynamicConvertBinder), toType, getDynamicConvertBinder, out var result, module))
 			{
 				expr = (Expression)result;
 				fromType = toType;
@@ -868,7 +881,7 @@ namespace Neo.IronLua
 		private static object GetArgument(ILuaValues values, int index)
 			=> values[values is LuaVarArg ? index + 1 : index];
 
-		public static Expression GetResultExpression(Lua lua, Expression target, int index, Type returnType, Expression defaultReturn)
+		public static Expression GetResultExpression(Lua lua, Expression target, int index, Type returnType, Expression defaultReturn, LuaMemberAccess module = null)
 		{
 			Expression getExpression = Expression.Call(typeof(LuaEmit), nameof(GetArgument), null, target, Expression.Constant(index));
 
@@ -877,14 +890,14 @@ namespace Neo.IronLua
 				getExpression = Expression.Coalesce(getExpression, defaultReturn);
 
 			// convert to return type
-			return ConvertWithRuntime(lua, getExpression, getExpression.Type, returnType);
+			return ConvertWithRuntime(lua, getExpression, getExpression.Type, returnType, module);
 		} // func GetResultExpression
 
 		#endregion
 
 		#region -- Emit Unary Operation -----------------------------------------------
 
-		public static Expression UnaryOperationExpression(Lua lua, ExpressionType op, Expression expr, Type type, bool forParse)
+		public static Expression UnaryOperationExpression(Lua lua, ExpressionType op, Expression expr, Type type, bool forParse, Expression module = null, LuaMemberAccess access = null)
 		{
 			if (op == ExpressionType.Not)
 			{
@@ -894,18 +907,18 @@ namespace Neo.IronLua
 			{
 				return type.IsArray
 					? (Expression)Expression.ArrayLength(Lua.EnsureType(expr, type))
-					: Expression.Call(Lua.RuntimeLengthMethodInfo, Lua.EnsureType(expr, typeof(object)));
+					: Expression.Call(Lua.RuntimeLengthMethodInfo, Lua.EnsureType(expr, typeof(object)), module ?? Expression.Default(typeof(Assembly)));
 			}
 			else if (forParse && IsDynamicType(type))
-				return DynamicExpression.Dynamic(lua.GetUnaryOperationBinary(op), typeof(object), ConvertWithRuntime(lua, expr, type, typeof(object)));
+				return LuaModuleBinder.Dynamic(module, lua.GetUnaryOperationBinary(op), new[] { ConvertWithRuntime(lua, expr, type, typeof(object)) });
 			else
 			{
 				switch (op)
 				{
 					case ExpressionType.OnesComplement:
-						return UnaryOperationComplementExpression(lua, expr, type);
+						return UnaryOperationComplementExpression(lua, expr, type, access);
 					case ExpressionType.Negate:
-						return UnaryOperationArithmeticExpression(lua, op, expr, type);
+						return UnaryOperationArithmeticExpression(lua, op, expr, type, access);
 					default:
 						return Expression.MakeUnary(op, Lua.EnsureType(expr, type), type);
 				}
@@ -937,14 +950,14 @@ namespace Neo.IronLua
 		internal static bool DifferentLuaTypes(Type left, Type right)
 			=> left != right && LuaEqualityType(left) is Type a && LuaEqualityType(right) is Type b && a != b;
 
-		public static Expression BinaryOperationExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, bool forParse)
+		public static Expression BinaryOperationExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, bool forParse, Expression module = null, LuaMemberAccess access = null)
 		{
 			if (op == ExpressionType.OrElse || op == ExpressionType.AndAlso) // and, or are conditions no operations
 				return BinaryOperationConditionExpression(lua, op, expr1, type1, expr2, type2);
 			else if (TryBinaryOperationNullCompareExpression(op, expr1, type1, expr2, type2, out var expr)) // null compares
 				return expr;
 			else if (forParse && (IsDynamicType(type1) || IsDynamicType(type2))) // is one of the type a dynamic type, than make a dynamic expression
-				return BinaryOperationDynamicExpression(lua, op, expr1, type1, expr2, type2);
+				return BinaryOperationDynamicExpression(lua, op, expr1, type1, expr2, type2, module);
 			else if (op is ExpressionType.Equal or ExpressionType.NotEqual && type1 == type2 && LuaStruct.IsStruct(type1))
 			{
 				// Ordinary equality uses the struct's value contract even for distinct writable boxes.
@@ -966,27 +979,28 @@ namespace Neo.IronLua
 			}
 			else if (op == ExpressionType.Power)
 			{
-				if (!TryConvertWithRuntime(lua, ref expr1, ref type1, typeof(double)))
+				if (!TryConvertWithRuntime(lua, ref expr1, ref type1, typeof(double), access))
 					throw new LuaEmitException(LuaEmitException.ConversationNotDefined, type1.Name, typeof(double).Name);
-				else if (!TryConvertWithRuntime(lua, ref expr2, ref type2, typeof(double)))
+				else if (!TryConvertWithRuntime(lua, ref expr2, ref type2, typeof(double), access))
 					throw new LuaEmitException(LuaEmitException.ConversationNotDefined, type2.Name, typeof(double).Name);
 				else
 					return Expression.MakeBinary(op, expr1, expr2);
 			}
 			else
-				return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1, type2);
+				return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1, type2, access);
 		} // func BinaryOperationExpression
 
 		#endregion
 
 		#region -- BinaryOperationDynamicExpression -----------------------------------
 
-		private static Expression BinaryOperationDynamicExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2)
+		private static Expression BinaryOperationDynamicExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, Expression module)
 		{
-			return DynamicExpression.Dynamic(lua.GetBinaryOperationBinder(op), typeof(object),
+			return LuaModuleBinder.Dynamic(module, lua.GetBinaryOperationBinder(op), new[]
+			{
 				ConvertWithRuntime(lua, expr1, type1, typeof(object)),
 				ConvertWithRuntime(lua, expr2, type2, typeof(object))
-			);
+			});
 		} // func BinaryOperationDynamicExpression
 
 		#endregion
@@ -1154,7 +1168,7 @@ namespace Neo.IronLua
 
 		#region -- Emit Arithmetic Expression -----------------------------------------
 
-		private static Expression UnaryOperationComplementExpression(Lua lua, Expression expr, Type type)
+		private static Expression UnaryOperationComplementExpression(Lua lua, Expression expr, Type type, LuaMemberAccess access)
 		{
 			var tc = GetTypeCode(type);
 			var isArithmetic = IsArithmeticType(tc);
@@ -1192,14 +1206,14 @@ namespace Neo.IronLua
 			#region -- find operator --
 
 			var operatorMethodInfo = FindMethod(
-					LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(ExpressionType.OnesComplement), false),
+					LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(ExpressionType.OnesComplement), false, access),
 					new CallInfo(1),
 					null,
 					new Type[] { type },
 					t => t, false
 			);
 			if (operatorMethodInfo != null)
-				return Expression.OnesComplement(ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType), operatorMethodInfo);
+				return Expression.OnesComplement(ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType, access), operatorMethodInfo);
 
 			#endregion
 
@@ -1212,15 +1226,15 @@ namespace Neo.IronLua
 
 			#region -- try convert to integer --
 
-			if (TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type)))
-				return UnaryOperationComplementExpression(lua, expr, type);
+			if (TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type), access))
+				return UnaryOperationComplementExpression(lua, expr, type, access);
 
 			#endregion
 
 			throw new LuaEmitException(LuaEmitException.OperatorNotDefined, ExpressionType.OnesComplement, String.Empty, type.Name);
 		} // func UnaryOperationComplementExpression
 
-		private static Expression UnaryOperationNegateExpression(Lua lua, Expression expr, Type type)
+		private static Expression UnaryOperationNegateExpression(Lua lua, Expression expr, Type type, LuaMemberAccess access)
 		{
 			var tc = GetTypeCode(type);
 			var isArithmetic = IsArithmeticType(tc);
@@ -1249,14 +1263,14 @@ namespace Neo.IronLua
 			#region -- find operator --
 
 			var operatorMethodInfo = FindMethod(
-					LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(ExpressionType.Negate), false),
+					LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(ExpressionType.Negate), false, access),
 					new CallInfo(1),
 					null,
 					new Type[] { type },
 					t => t, false
 			);
 			if (operatorMethodInfo != null)
-				return Expression.Negate(ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType), operatorMethodInfo);
+				return Expression.Negate(ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType, access), operatorMethodInfo);
 
 			#endregion
 
@@ -1269,15 +1283,15 @@ namespace Neo.IronLua
 
 			#region -- try convert to integer --
 
-			if (TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type)))
-				return UnaryOperationNegateExpression(lua, expr, type);
+			if (TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type), access))
+				return UnaryOperationNegateExpression(lua, expr, type, access);
 
 			#endregion
 
 			throw new LuaEmitException(LuaEmitException.OperatorNotDefined, ExpressionType.Negate, String.Empty, type.Name);
 		} // func UnaryOperationNegateExpression
 
-		private static Expression UnaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr, Type type)
+		private static Expression UnaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr, Type type, LuaMemberAccess access)
 		{
 			var isArithmetic = IsArithmeticType(type);
 			if (isArithmetic)
@@ -1348,7 +1362,7 @@ namespace Neo.IronLua
 			#region -- find operator --
 
 			// try to find a exact match for the operation
-			operatorMethodInfo = FindMethod(LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, methodName, false), new CallInfo(1), null, new Type[] { type }, t => t, false);
+			operatorMethodInfo = FindMethod(LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, methodName, false, access), new CallInfo(1), null, new Type[] { type }, t => t, false);
 
 			// can we inject a string conversation --> create a dynamic operation, that results in a simple arithmetic operation
 			if (lua != null && operatorMethodInfo == null && type == typeof(string))
@@ -1366,8 +1380,8 @@ namespace Neo.IronLua
 			// try convert the type to an arithmetic type
 			if (operatorMethodInfo == null)
 			{
-				if (op == ExpressionType.OnesComplement && TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type)))
-					return UnaryOperationArithmeticExpression(lua, op, expr, type);
+				if (op == ExpressionType.OnesComplement && TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type), access))
+					return UnaryOperationArithmeticExpression(lua, op, expr, type, access);
 				else if (op == ExpressionType.Negate)
 				{
 					// is there a integer conversion
@@ -1375,15 +1389,15 @@ namespace Neo.IronLua
 					var isExactFrom = false;
 					var isExactTo = false;
 					var typeInt = LiftIntegerType(lua, type);
-					var convertMethodInfo = FindConvertOperator(type, typeInt, null, ref implicitMethod, ref isExactFrom, ref isExactTo);
+					var convertMethodInfo = FindConvertOperator(type, typeInt, null, ref implicitMethod, ref isExactFrom, ref isExactTo, access);
 					if (isExactTo)
 					{
 						if (expr.Type != type)
 							expr = Expression.Convert(expr, type);
-						return UnaryOperationArithmeticExpression(lua, op, Expression.Convert(expr, typeInt), typeInt);
+						return UnaryOperationArithmeticExpression(lua, op, Expression.Convert(expr, typeInt), typeInt, access);
 					}
-					else if (TryConvertWithRuntime(lua, ref expr, ref type, lua == null ? typeof(double) : Lua.GetFloatType(lua.NumberType)))
-						return UnaryOperationArithmeticExpression(lua, op, expr, type);
+					else if (TryConvertWithRuntime(lua, ref expr, ref type, lua == null ? typeof(double) : Lua.GetFloatType(lua.NumberType), access))
+						return UnaryOperationArithmeticExpression(lua, op, expr, type, access);
 				}
 			}
 
@@ -1392,7 +1406,7 @@ namespace Neo.IronLua
 			if (operatorMethodInfo != null)
 			{
 				return Expression.MakeUnary(op,
-					ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType),
+					ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType, access),
 					null,
 					operatorMethodInfo
 				);
@@ -1558,7 +1572,7 @@ namespace Neo.IronLua
 		private static Type EqualityOperandType(LuaEmitTypeCode type)
 			=> IsFloatType(type) ? typeof(double) : type == LuaEmitTypeCode.UInt64 ? typeof(ulong) : typeof(long);
 
-		private static Expression BinaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, Type type1org, Type type2org)
+		private static Expression BinaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, Type type1org, Type type2org, LuaMemberAccess access)
 		{
 			var liftAllowed = true;
 			var tc1 = GetTypeCode(type1);
@@ -1726,7 +1740,7 @@ namespace Neo.IronLua
 			if (!String.IsNullOrEmpty(operationName))
 			{
 				// create a list of all operators
-				var members = LuaType.GetType(type1).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, operationName, false);
+				var members = LuaType.GetType(type1).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, operationName, false, access);
 				var operatorMethodInfo = FindMethod(members, new CallInfo(2), null, new Type[] { type1, type2 }, t => t, false);
 
 				if (operatorMethodInfo != null)
@@ -1749,8 +1763,8 @@ namespace Neo.IronLua
 						var exprOperatorArgument2 = expr2;
 						var typeOperatorArgument2 = type2;
 
-						if (TryConvertWithRuntime(lua, ref exprOperatorArgument1, ref typeOperatorArgument1, parameters[0].ParameterType) &&
-							TryConvertWithRuntime(lua, ref exprOperatorArgument2, ref typeOperatorArgument2, parameters[1].ParameterType))
+						if (TryConvertWithRuntime(lua, ref exprOperatorArgument1, ref typeOperatorArgument1, parameters[0].ParameterType, access) &&
+							TryConvertWithRuntime(lua, ref exprOperatorArgument2, ref typeOperatorArgument2, parameters[1].ParameterType, access))
 						{
 							return Expression.MakeBinary(op,
 								exprOperatorArgument1,
@@ -1896,12 +1910,12 @@ namespace Neo.IronLua
 							// exception for char vs string comparisions
 							if (type1 == typeof(char) && type2 == typeof(string))
 							{
-								expr1 = ConvertWithRuntime(lua, expr1, type1, type2);
+								expr1 = ConvertWithRuntime(lua, expr1, type1, type2, access);
 								type1 = type2;
 							}
 							if (type2 == typeof(string) && type2 == typeof(char))
 							{
-								expr2 = ConvertWithRuntime(lua, expr2, type2, type1);
+								expr2 = ConvertWithRuntime(lua, expr2, type2, type1, access);
 								type2 = type1;
 							}
 
@@ -1920,10 +1934,10 @@ namespace Neo.IronLua
 
 			if (liftAllowed && type1 != type2)
 			{
-				if (TryConvertWithRuntime(lua, ref expr1, ref type1, type2))
-					return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1org, type2org);
-				else if (TryConvertWithRuntime(lua, ref expr2, ref type2, type1))
-					return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1org, type2org);
+				if (TryConvertWithRuntime(lua, ref expr1, ref type1, type2, access))
+					return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1org, type2org, access);
+				else if (TryConvertWithRuntime(lua, ref expr2, ref type2, type1, access))
+					return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1org, type2org, access);
 			}
 
 			#endregion
@@ -2074,8 +2088,14 @@ namespace Neo.IronLua
 
 		#region -- Emit GetMember -----------------------------------------------------
 
-		private static IEnumerable<MemberInfo> GetMemberCandidates(LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase)
+		private static IEnumerable<MemberInfo> GetMemberCandidates(LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase, LuaMemberAccess module)
 		{
+			// os and debug are Lua libraries backed by internal implementation classes.
+			// Only their explicitly public static functions are part of the Lua API.
+			if (search == LuaMethodEnumerate.Static && (type.Type == typeof(LuaLibraryOS) || type.Type == typeof(LuaLibraryDebug)))
+				return type.Type.GetMember(name, MemberTypes.Method, BindingFlags.DeclaredOnly | BindingFlags.Static |
+					BindingFlags.Public | (ignoreCase ? BindingFlags.IgnoreCase : 0));
+
 			// Bind Lua argument lists before CLR overload resolution can coerce
 			// values or narrow integers. Keep the typed API for CLR callers.
 			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryString) &&
@@ -2111,7 +2131,7 @@ namespace Neo.IronLua
 					return new[] { method };
 			}
 
-			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase);
+			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase, module);
 		}
 
 		private static bool IsReadOnly(Type type, MemberInfo member)
@@ -2182,15 +2202,15 @@ namespace Neo.IronLua
 		internal static string InitOnlyError(MethodInfo method)
 			=> LuaEmitException.GetMessageText(LuaEmitException.CanNotWriteMember, method.DeclaringType.Name, method.Name);
 
-		private static bool CanWrite(PropertyInfo property)
-			=> property.SetMethod is { IsPublic: true } setter && !IsInitOnlySetter(setter);
+		internal static bool CanWrite(PropertyInfo property, LuaMemberAccess module = null)
+			=> LuaMemberAccess.CanAccess(property.SetMethod, module) && !IsInitOnlySetter(property.SetMethod);
 
-		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result)
+		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result, LuaMemberAccess module = null)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
 			var enumerateType = GetMethodEnumeratorType(target, targetType);
 
-			using (var memberEnum = GetMemberCandidates(luaTargetType, enumerateType, memberName, ignoreCase).GetEnumerator())
+			using (var memberEnum = GetMemberCandidates(luaTargetType, enumerateType, memberName, ignoreCase, module).GetEnumerator())
 			{
 				if (!memberEnum.MoveNext()) // no member found
 				{
@@ -2213,7 +2233,7 @@ namespace Neo.IronLua
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,
 							CaptureReceiver(target),
-							Expression.Constant(luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase).ToArray()),
+							Expression.Constant(luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase, module).ToArray()),
 							Expression.Constant(false),
 							Expression.Constant(methodInfo.DeclaringType != targetType ? targetType : null, typeof(Type))
 						);
@@ -2241,7 +2261,7 @@ namespace Neo.IronLua
 					}
 					else if (memberInfo is PropertyInfo propertyInfo)
 					{
-						if (propertyInfo.GetMethod?.IsPublic != true || propertyInfo.GetIndexParameters().Length != 0)
+						if (!LuaMemberAccess.CanAccess(propertyInfo.GetMethod, module) || propertyInfo.GetIndexParameters().Length != 0)
 						{
 							result = null;
 							return LuaTryGetMemberReturn.NotReadable;
@@ -2292,10 +2312,10 @@ namespace Neo.IronLua
 
 		#region -- Emit SetMember -----------------------------------------------------
 
-		public static LuaTrySetMemberReturn TrySetMember(Expression target, Type targetType, string memberName, bool ignoreCase, Func<Type, Expression> set, out Expression result)
+		public static LuaTrySetMemberReturn TrySetMember(Expression target, Type targetType, string memberName, bool ignoreCase, Func<Type, Expression> set, out Expression result, LuaMemberAccess module = null)
 		{
 			var luaType = LuaType.GetType(targetType);
-			using (var memberEnum = luaType.EnumerateMembers<MemberInfo>(GetMethodEnumeratorType(target, targetType), memberName, ignoreCase).GetEnumerator())
+			using (var memberEnum = luaType.EnumerateMembers<MemberInfo>(GetMethodEnumeratorType(target, targetType), memberName, ignoreCase, module).GetEnumerator())
 			{
 				if (!memberEnum.MoveNext())
 				{
@@ -2306,7 +2326,7 @@ namespace Neo.IronLua
 				var memberInfo = memberEnum.Current;
 				if (memberInfo is PropertyInfo propertyInfo)
 				{
-					if (!CanWrite(propertyInfo) || propertyInfo.GetIndexParameters().Length != 0)
+					if (!CanWrite(propertyInfo, module) || propertyInfo.GetIndexParameters().Length != 0)
 					{
 						result = null;
 						return LuaTrySetMemberReturn.NotWritable;
@@ -2341,40 +2361,51 @@ namespace Neo.IronLua
 
 		#endregion
 
+		// Direct type aliases and dynamic LuaType calls must rank the same constructors.
+		internal static Expression NewObject<T>(Lua runtime, Type type, CallInfo callInfo, T[] arguments,
+			Func<T, Expression> getExpr, Func<T, Type> getType, bool isParse, LuaMemberAccess module)
+			where T : class
+		{
+			if (!LuaMemberAccess.CanAccess(type, module))
+				throw new LuaEmitException(LuaEmitException.MemberNotFound, type.Name, "ctor");
+
+			var constructors = type.GetTypeInfo().DeclaredConstructors.Where(c => !c.IsStatic
+				&& (c.CallingConvention & CallingConventions.VarArgs) == 0 && LuaMemberAccess.CanAccess(c, module));
+			var ci = type.IsValueType && arguments.Length == 0
+				? constructors.FirstOrDefault(c => c.GetParameters().Length == 0)
+				: FindMember(constructors, callInfo, arguments, getType, false);
+
+			// A zero-initialized view can contain a null managed reference.
+			// Only explicit constructors with supplied, by-value inputs are safe.
+			if (type.IsByRefLike && (ci == null || ci.GetParameters().Any(p => p.ParameterType.IsByRef
+				|| (p.Position >= arguments.Length && !p.IsOptional))))
+				return Lua.ThrowExpression($"A scoped view '{type.Name}' requires a matching explicit constructor.", type);
+
+			if (ci == null)
+			{
+				if (type.IsValueType && arguments.Length == 0)
+					return Expression.Default(type);
+				throw new LuaEmitException(LuaEmitException.MemberNotFound, type.Name, "ctor");
+			}
+			return BindParameter(runtime, args => Expression.New(ci, args), ci.GetParameters(),
+				callInfo, arguments, getExpr, getType, isParse, module: module);
+		}
+
 		#region -- Emit GetIndex, SetIndex --------------------------------------------
 
-		public static Expression GetIndex<TARG>(Lua runtime, TARG instance, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse)
+		public static Expression GetIndex<TARG>(Lua runtime, TARG instance, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, LuaMemberAccess module)
+			where TARG : class
+			=> GetIndexAccess(runtime, getExpr(instance), getType(instance), arguments, getExpr, getType, isParse, module);
+
+		public static Expression SetIndex<TARG>(Lua runtime, TARG instance, TARG[] arguments, TARG setTo, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, LuaMemberAccess module)
 			where TARG : class
 		{
-			var instanceType = getType(instance);
-			if (isParse && IsDynamicType(instanceType))
-			{
-				return DynamicExpression.Dynamic(runtime.GetGetIndexMember(new CallInfo(arguments.Length)), typeof(object),
-					CreateDynamicArgs(getExpr(instance), instanceType, arguments, getExpr, getType)
-				);
-			}
-
-			return GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse);
-		} // func GetIndex
-
-		public static Expression SetIndex<TARG>(Lua runtime, TARG instance, TARG[] arguments, TARG setTo, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse)
-			 where TARG : class
-		{
-			var instanceType = getType(instance);
-			if (isParse && IsDynamicType(instanceType))
-			{
-				return DynamicExpression.Dynamic(runtime.GetSetIndexMember(new CallInfo(arguments.Length)), typeof(object),
-					CreateDynamicArgs(getExpr(instance), instanceType, arguments, setTo, getExpr, getType)
-				);
-			}
-
-			// Emit the index set
-			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), instanceType, arguments, getExpr, getType, isParse, forWrite: true);
-			var value = ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type);
+			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), getType(instance), arguments, getExpr, getType, isParse, module, forWrite: true);
+			var value = ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type, module);
 			return Expression.Assign(exprIndexAccess, GuardArgument(value, (exprIndexAccess as IndexExpression)?.Indexer));
 		} // func SetIndex
 
-		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, bool forWrite = false)
+		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, LuaMemberAccess module, bool forWrite = false)
 			where TARG : class
 		{
 			if (typeof(Array).GetTypeInfo().IsAssignableFrom(instanceType.GetTypeInfo())) // type is an array
@@ -2382,7 +2413,7 @@ namespace Neo.IronLua
 				// create index as integers
 				var indexes = new Expression[arguments.Length];
 				for (var i = 0; i < indexes.Length; i++)
-					indexes[i] = ConvertWithRuntime(runtime, getExpr(arguments[i]), getType(arguments[i]), typeof(int));
+					indexes[i] = ConvertWithRuntime(runtime, getExpr(arguments[i]), getType(arguments[i]), typeof(int), module);
 
 				return Expression.ArrayAccess(ConvertWithRuntime(runtime, instance, instanceType, instanceType), indexes);
 			}
@@ -2391,11 +2422,10 @@ namespace Neo.IronLua
 				var properties =
 					(
 						from pi in instanceType.GetRuntimeProperties()
-						// Explicit interface implementations (such as IDictionary.Item)
-						// must not outrank a public indexer. Check the requested accessor
-						// after binding so a private setter cannot redirect a write.
-						where pi.GetMethod?.IsPublic == true || pi.SetMethod?.IsPublic == true
 						where (pi.GetMethod ?? pi.SetMethod).IsStatic == (instance == null) && pi.GetIndexParameters().Length > 0
+						// Exclude explicit implementations before ranking. Check the
+						// selected accessor afterward so a hidden setter cannot redirect a write.
+						where LuaMemberAccess.CanAccess(pi, module)
 						select pi
 					).ToArray();
 
@@ -2406,7 +2436,7 @@ namespace Neo.IronLua
 					throw new LuaEmitException(LuaEmitException.IndexNotFound, instanceType.Name);
 				else if (piIndex.PropertyType.IsByRef)
 					throw new LuaEmitException(LuaEmitException.ManagedReference, piIndex.Name);
-				else if (forWrite ? !CanWrite(piIndex) : piIndex.GetMethod?.IsPublic != true)
+				else if (forWrite ? !CanWrite(piIndex, module) : !LuaMemberAccess.CanAccess(piIndex.GetMethod, module))
 					throw new LuaEmitException(forWrite ? LuaEmitException.CanNotWriteMember : LuaEmitException.CanNotReadMember, instanceType.Name, piIndex.Name);
 				else
 				{
@@ -2415,7 +2445,7 @@ namespace Neo.IronLua
 						  piIndex.GetIndexParameters(),
 						  callInfo,
 						  arguments,
-						  getExpr, getType, isParse
+						  getExpr, getType, isParse, module: module
 					  );
 				}
 			}
@@ -2482,7 +2512,7 @@ namespace Neo.IronLua
 			return Lua.EnsureType(checkedValue, type);
 		}
 
-		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null)
+		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null, LuaMemberAccess module = null)
 		{
 			// A default, expanded result list or dynamic value cannot supply the
 			// managed reference inside a view. Require a direct typed argument.
@@ -2535,14 +2565,14 @@ namespace Neo.IronLua
 				}
 				else if (argumentsIndex < argumentsCount) // positional argument exists
 				{
-					argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType);
+					argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType, module);
 					if (argumentsWorkedWith != null)
 						argumentsWorkedWith[argumentsIndex] = true;
 					argumentsIndex++;
 				}
 				else if (lastArgumentStretchCount > 0) // stretch LuaResult
 				{
-					argumentExpression = GetResultExpression(lua, varLuaValues, lastArgumentStretchCount++, parameterType, GetDefaultParameterExpression(parameter, parameterType));
+					argumentExpression = GetResultExpression(lua, varLuaValues, lastArgumentStretchCount++, parameterType, GetDefaultParameterExpression(parameter, parameterType), module);
 				}
 				else if (lastArgumentIsValues) // start stretch of LuaValues
 				{
@@ -2552,7 +2582,7 @@ namespace Neo.IronLua
 						Expression.Assign(varLuaValues, ConvertWithRuntime(null, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), typeof(ILuaValues))),
 						0,
 						parameterType,
-						GetDefaultParameterExpression(parameter, parameterType)
+						GetDefaultParameterExpression(parameter, parameterType), module
 					);
 
 					lastArgumentStretchCount = 1;
@@ -2586,7 +2616,7 @@ namespace Neo.IronLua
 					if (nameIndex >= 0) // named argument for the parameter exists
 					{
 						argumentsIndex = positionalArguments + nameIndex;
-						argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType);
+						argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType, module);
 						argumentsWorkedWith[argumentsIndex] = true;
 					}
 					else if (parameter.IsParamArray())
@@ -2653,7 +2683,7 @@ namespace Neo.IronLua
 
 					// collect all arguments that are left
 					for (; argumentsIndex < argumentsCount; argumentsIndex++)
-						collectedArguments.Add(ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), arrayType));
+						collectedArguments.Add(ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), arrayType, module));
 
 					// the last argument is a LuaResult
 					if (lastArgumentIsValues)
@@ -3289,12 +3319,12 @@ namespace Neo.IronLua
 
 		#endregion
 
-		public static bool TryInvokeMember<TARG>(Lua lua, LuaType targetType, TARG target, CallInfo callInfo, TARG[] arguments, string memberName, bool ignoreCase, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, out Expression result)
+		public static bool TryInvokeMember<TARG>(Lua lua, LuaType targetType, TARG target, CallInfo callInfo, TARG[] arguments, string memberName, bool ignoreCase, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, out Expression result, LuaMemberAccess module = null)
 			where TARG : class
 		{
 			// find the member
 			var memberInfo = FindMember(
-				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase),
+				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module),
 				callInfo, arguments, getType, target != null, target == null ? null : getType(target)
 			);
 
@@ -3312,12 +3342,12 @@ namespace Neo.IronLua
 			{
 				if (memberInfo is MethodInfo mi)
 				{
-					result = InvokeMethod(lua, mi, target, callInfo, arguments, getExpr, getType, allowDynamic);
+					result = InvokeMethod(lua, mi, target, callInfo, arguments, getExpr, getType, allowDynamic, module);
 					return true;
 				}
 				else if (memberInfo is PropertyInfo pi)
 				{
-					if (pi.GetMethod?.IsPublic != true)
+					if (!LuaMemberAccess.CanAccess(pi.GetMethod, module))
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.FullName, memberName);
 					if (pi.PropertyType.IsByRef)
 						throw new LuaEmitException(LuaEmitException.ManagedReference, memberName);
@@ -3334,7 +3364,7 @@ namespace Neo.IronLua
 							arguments,
 							getExpr,
 							getType,
-							allowDynamic
+							allowDynamic, module: module
 						);
 						return true;
 					}
@@ -3374,7 +3404,7 @@ namespace Neo.IronLua
 			}
 		} // func TryInvokeMember
 
-		internal static Expression InvokeMethod<TARG>(Lua lua, MethodInfo methodInfo, TARG target, CallInfo callInfo, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic)
+		internal static Expression InvokeMethod<TARG>(Lua lua, MethodInfo methodInfo, TARG target, CallInfo callInfo, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, LuaMemberAccess module)
 			where TARG : class
 		{
 			Expression result;
@@ -3413,7 +3443,7 @@ namespace Neo.IronLua
 				 arguments,
 				 getExpr,
 				 getType,
-				 allowDynamic
+				 allowDynamic, module: module
 			 );
 			return result;
 		} // func InvokeMethod

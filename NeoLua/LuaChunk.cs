@@ -23,6 +23,14 @@ using System.Reflection;
 
 namespace Neo.IronLua
 {
+	// Both a normal table and load's existing closure supply these values.
+	// An explicit _ENV changes the globals without changing the loader's module.
+	internal interface ILuaChunkEnvironment
+	{
+		LuaTable Environment { get; }
+		Assembly Module { get; }
+	}
+
 	#region -- class LuaChunk ---------------------------------------------------------
 
 	/// <summary>Represents the compiled chunk.</summary>
@@ -60,25 +68,33 @@ namespace Neo.IronLua
 		/// <param name="callArgs"></param>
 		/// <returns></returns>
 		public LuaResult Run(LuaTable env, params object[] callArgs)
+			=> RunInModule(env, callArgs);
+
+		internal LuaResult RunInModule(ILuaChunkEnvironment env, object[] callArgs)
 		{
 			if (!IsCompiled)
 				throw new ArgumentException(Properties.Resources.rsChunkNotCompiled, "chunk");
 
-			var args = new object[callArgs == null ? 1 : callArgs.Length + 1];
+			// Host re-entry into a separate script starts with no active handler.
+			using var scope = new LuaErrorScope(null);
+			if ((callArgs == null || callArgs.Length == 0) && chunk is Func<ILuaChunkEnvironment, LuaResult> run)
+				return run(env) ?? new LuaResult((object)null);
+			if (callArgs?.Length == 1 && callArgs[0] is object[] values && chunk is Func<ILuaChunkEnvironment, object[], LuaResult> varargs)
+				return varargs(env, values) ?? new LuaResult((object)null);
+
+			var args = new object[1 + (callArgs?.Length ?? 0)];
 			args[0] = env;
 			if (callArgs != null)
 				Array.Copy(callArgs, 0, args, 1, callArgs.Length);
 
 			try
 			{
-				// Host re-entry into a separate script starts with no active handler.
-				using var scope = new LuaErrorScope(null);
 				var r = chunk.DynamicInvoke(args);
 				return r is LuaResult ? (LuaResult)r : new LuaResult(r);
 			}
 			catch (TargetInvocationException e)
 			{
-				throw e.InnerException; // rethrow with new stackstrace
+				throw e.InnerException; // Rethrow the original error without the reflection wrapper.
 			}
 		} // proc Run
 

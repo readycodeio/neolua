@@ -66,7 +66,6 @@ namespace Neo.IronLua
 		internal readonly static MethodInfo TableGetValueKeyListMethodInfo;
 
 		internal readonly static MethodInfo TableGetCallMemberMethodInfo;
-		internal readonly static MethodInfo TableSetObjectMemberMethodInfo;
 		internal readonly static MethodInfo TableDefineMethodLightMethodInfo;
 
 		internal readonly static FieldInfo TableEntriesFieldInfo;
@@ -97,7 +96,6 @@ namespace Neo.IronLua
 		internal readonly static MethodInfo TableCallMethodInfo;
 		// LuaType
 		internal readonly static PropertyInfo TypeClrPropertyInfo;
-		internal readonly static MethodInfo TypeGetTypeMethodInfoArgIndex;
 		internal readonly static MethodInfo TypeGetTypeMethodInfoArgType;
 		internal readonly static MethodInfo TypeMakeGenericLuaTypeMethodInfo;
 		internal readonly static MethodInfo TypeMakeArrayLuaTypeMethodInfo;
@@ -197,7 +195,6 @@ namespace Neo.IronLua
 
 			TableDefineMethodLightMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.DefineMethodLight), ReflectionFlag.None, typeof(string), typeof(Delegate));
 			TableGetCallMemberMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetCallMember), ReflectionFlag.NoArguments);
-			TableSetObjectMemberMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetObjectMember), ReflectionFlag.None, typeof(object));
 
 			TableEntriesFieldInfo = tiLuaTable.FindDeclaredField("entries", ReflectionFlag.None);
 			TablePropertyChangedMethodInfo = tiLuaTable.FindDeclaredMethod("OnPropertyChanged", ReflectionFlag.None, typeof(string));
@@ -229,7 +226,6 @@ namespace Neo.IronLua
 			// LuaType
 			var tiLuaType = typeof(LuaType).GetTypeInfo();
 			TypeClrPropertyInfo = tiLuaType.FindDeclaredProperty(nameof(LuaType.Clr), ReflectionFlag.None);
-			TypeGetTypeMethodInfoArgIndex = tiLuaType.FindDeclaredMethod(nameof(LuaType.GetType), ReflectionFlag.Static, typeof(int));
 			TypeGetTypeMethodInfoArgType = tiLuaType.FindDeclaredMethod(nameof(LuaType.GetType), ReflectionFlag.Static, typeof(Type));
 			TypeMakeGenericLuaTypeMethodInfo = tiLuaType.FindDeclaredMethod(nameof(LuaType.MakeGenericLuaType), ReflectionFlag.Instance | ReflectionFlag.Public, typeof(LuaType[]), typeof(bool));
 			TypeMakeArrayLuaTypeMethodInfo = tiLuaType.FindDeclaredMethod(nameof(LuaType.MakeArrayLuaType), ReflectionFlag.Instance | ReflectionFlag.Public, typeof(int), typeof(bool));
@@ -263,7 +259,7 @@ namespace Neo.IronLua
 			var tiLua = typeof(Lua).GetTypeInfo();
 			ParseNumberObjectMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtParseNumber), ReflectionFlag.None, typeof(string));
 			ParseNumberTypedMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtParseNumber), ReflectionFlag.None, typeof(string), typeof(Type));
-			RuntimeLengthMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtLength), ReflectionFlag.None | ReflectionFlag.NoArguments);
+			RuntimeLengthMethodInfo = ((Func<object, Assembly, int>)RtLengthCore).Method;
 			ConvertValueMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertValue), ReflectionFlag.None, typeof(object), typeof(Type));
 			GetValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtGetValues), ReflectionFlag.None, typeof(ILuaValues), typeof(int), typeof(Type), typeof(bool));
 			CombineArrayWithValuesMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtCombineArrayWithValues), ReflectionFlag.None, typeof(Array), typeof(ILuaValues), typeof(Type));
@@ -323,12 +319,7 @@ namespace Neo.IronLua
 			MethodInfoCreateDelegateMethodInfo = tiMethodInfo.FindDeclaredMethod(nameof(MethodInfo.CreateDelegate), ReflectionFlag.None, typeof(Type), typeof(object));
 
 			// Closure
-			var closureTypeString = typeof(IStrongBox).AssemblyQualifiedName.Replace(".IStrongBox", ".Closure");
-			ClosureType = Type.GetType(closureTypeString, false);
-			//// WinStore, Desktop
-			//ClosureType = Type.GetType("System.Runtime.CompilerServices.Closure, System.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089", false);
-			//if (ClosureType == null) // WinPhone
-			//	ClosureType = Type.GetType("System.Runtime.CompilerServices.Closure, System.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e", false);
+			ClosureType = typeof(Expression).Assembly.GetType("System.Runtime.CompilerServices.Closure");
 			if (ClosureType != null)
 			{
 				var tiClosureInfo = ClosureType.GetTypeInfo();
@@ -1253,6 +1244,9 @@ namespace Neo.IronLua
 		/// <param name="v">Value</param>
 		/// <returns>Length of the value or 0.</returns>
 		public static int RtLength(object v)
+			=> RtLengthCore(v, null);
+
+		private static int RtLengthCore(object v, Assembly module)
 		{
 			switch (v)
 			{
@@ -1267,33 +1261,35 @@ namespace Neo.IronLua
 				case System.Collections.ICollection c:
 					return c.Count;
 				default:
-					var t = v.GetType().GetTypeInfo();
-					PropertyInfo pi;
-
-					// search for a generic collection
-					var tInterface = t.ImplementedInterfaces.Where(ii => ii.GetTypeInfo().IsGenericTypeDefinition
-						&& ii.GetTypeInfo().GetGenericTypeDefinition() == typeof(ICollection<>)
-					).FirstOrDefault();
-
-					if (tInterface != null)
-					{
-						pi = tInterface.GetTypeInfo().GetDeclaredProperty("Count");
-						return (int)pi.GetValue(v, null);
-					}
-
-					// try find a Length or Count property
-					pi = t.FindDeclaredProperty("Count", ReflectionFlag.NoException | ReflectionFlag.Public | ReflectionFlag.Instance);
+					// The fallback follows CLR getter access, including the declaring type.
+					var t = v.GetType();
+					var cache = module == null ? publicLengths : moduleLengths.GetOrCreateValue(module);
+					if (!cache.TryGetValue(t, out var pi))
+						pi = FindLengthProperty(cache, t, module);
 					if (pi != null)
-						return (int)RtConvertValue(pi.GetValue(v, null), typeof(int));
+						return (int)RtConvertValue(pi.GetValue(LuaEmit.CheckReceiver(v, pi.GetMethod, true)), typeof(int));
 
-					pi = t.FindDeclaredProperty("Length", ReflectionFlag.NoException | ReflectionFlag.Public | ReflectionFlag.Instance);
-					if (pi != null)
-						return (int)RtConvertValue(pi.GetValue(v, null), typeof(int));
-
-					var lt = LuaType.GetType(t.AsType());
+					var lt = LuaType.GetType(t);
 					throw new LuaRuntimeException(String.Format(Properties.Resources.rsNoLengthOperator, lt.AliasName ?? lt.Name), null);
 			}
-		} // func RtLength
+		} // func RtLengthCore
+
+		private static readonly ConditionalWeakTable<Type, PropertyInfo> publicLengths = new();
+		private static readonly ConditionalWeakTable<Assembly, ConditionalWeakTable<Type, PropertyInfo>> moduleLengths = new();
+
+		private static PropertyInfo FindLengthProperty(ConditionalWeakTable<Type, PropertyInfo> cache, Type type, LuaMemberAccess access)
+			=> cache.GetOrAdd(type, static (t, module) =>
+			{
+				var target = LuaType.GetType(t);
+				PropertyInfo Getter(string name)
+				{
+					foreach (var property in target.EnumerateMembers<PropertyInfo>(LuaMethodEnumerate.Dynamic, name, false, module))
+						if (LuaMemberAccess.CanAccess(property.GetMethod, module) && property.GetIndexParameters().Length == 0)
+							return property;
+					return null;
+				}
+				return Getter("Count") ?? Getter("Length");
+			}, access);
 
 		#endregion
 
@@ -1489,12 +1485,32 @@ namespace Neo.IronLua
 
 		#region -- RtSetUpValues, RtGetUpValues, RtJoinUpValues -----------------------
 
+		// Nested expression-tree closures link to their enclosing slots through
+		// the first strong box. Never hand that array or the module state to Lua.
+		private static IEnumerable<object> ScriptUpvalues(object[] locals)
+		{
+			for (var i = 0; i < locals.Length; i++)
+			{
+				var slot = locals[i];
+				if (slot is StrongBox<ModuleSlot<Assembly>> or StrongBox<ModuleSlot<bool>>)
+					continue;
+				if (i == 0 && slot is StrongBox<object[]> parent && parent.Value is { Length: > 0 } && parent.Value[0] is IStrongBox)
+				{
+					foreach (var outer in ScriptUpvalues(parent.Value))
+						yield return outer;
+				}
+				else
+					yield return slot;
+			}
+		}
+
 		private static TResult UpValueChangeEditor<TResult>(object target, Func<object[], TResult> changeClosure, Func<FieldInfo[], TResult> changeClass)
 		{
 			// first we check for a closure
 			if (target.GetType() == ClosureType)
 			{
-				return changeClosure(ClosureLocalsFieldInfo.GetValue(target) as object[]);
+				var locals = ClosureLocalsFieldInfo.GetValue(target) as object[];
+				return changeClosure(locals == null ? null : ScriptUpvalues(locals).ToArray());
 			}
 			else // no closure, thread the members as a closure
 			{

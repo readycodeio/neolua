@@ -29,7 +29,13 @@ namespace Neo.IronLua
 		/// <summary>Create a new environment for the lua script manager/compiler.</summary>
 		/// <param name="lua">The lua script compiler.</param>
 		public LuaGlobal(Lua lua)
+			: this(lua, null) { }
+
+		internal Assembly ModuleAssembly { get; }
+
+		internal LuaGlobal(Lua lua, Assembly moduleAssembly)
 		{
+			ModuleAssembly = moduleAssembly;
 			this.lua = lua ?? throw new ArgumentNullException(nameof(lua));
 		} // ctor
 
@@ -293,26 +299,32 @@ namespace Neo.IronLua
 
 		#region -- class LuaLoadReturnClosure -----------------------------------------
 
-		private class LuaLoadReturnClosure
+		private sealed class LuaLoadReturnClosure : ILuaChunkEnvironment
 		{
-			public LuaTable env; // force the environment on the first index
-			public LuaChunk chunk;
-			public LuaGlobal @this;
+			// Only the environment is a Lua upvalue, even when replaced by debug.setupvalue.
+			public LuaTable env;
+			private readonly LuaChunk chunk;
+			private readonly LuaGlobal loader;
+
+			public LuaLoadReturnClosure(LuaGlobal loader, LuaChunk chunk, LuaTable env)
+			{
+				this.loader = loader;
+				this.chunk = chunk;
+				this.env = env;
+			}
+
+			LuaTable ILuaChunkEnvironment.Environment => env ?? loader;
+			Assembly ILuaChunkEnvironment.Module => loader.ModuleAssembly;
 
 			public LuaResult Run(object[] callArgs)
-				=> chunk.Run(env ?? @this, new object[] { callArgs ?? LuaResult.Empty.Values });
+				=> chunk.RunInModule(this, new object[] { callArgs ?? LuaResult.Empty.Values });
 		} // class LuaLoadReturnClosure
 
 		#endregion
 
 		private object LuaLoadReturn(LuaChunk c, LuaTable defaultEnv)
 		{
-			var run = new LuaLoadReturnClosure
-			{
-				env = defaultEnv,
-				chunk = c,
-				@this = this
-			};
+			var run = new LuaLoadReturnClosure(this, c, defaultEnv);
 			return new Func<object[], LuaResult>(run.Run);
 		} // func LuaLoadReturn
 

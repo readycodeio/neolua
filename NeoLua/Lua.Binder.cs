@@ -34,6 +34,7 @@ namespace Neo.IronLua
 	internal interface ILuaBinder
 	{
 		Lua Lua { get; }
+		Assembly Module => null;
 	} // interface ILuaBinder
 
 	#endregion
@@ -61,9 +62,12 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaGetMemberBinder(Lua lua, string name)
+			public Assembly Module { get; }
+
+			public LuaGetMemberBinder(Lua lua, string name, Assembly module = null)
 			  : base(name, false)
 			{
+				Module = module;
 				this.lua = lua;
 			} // ctor
 
@@ -87,7 +91,7 @@ namespace Neo.IronLua
 					var restrictions = target.Restrictions.Merge(BindingRestrictions.GetTypeRestriction(target.Expression, target.LimitType));
 
 					// try to bind the member
-					switch (LuaEmit.TryGetMember(target.Expression, target.LimitType, Name, IgnoreCase, out var expr))
+					switch (LuaEmit.TryGetMember(target.Expression, target.LimitType, Name, IgnoreCase, out var expr, Module))
 					{
 						case LuaTryGetMemberReturn.None:
 							return errorSuggestion ?? new DynamicMetaObject(Expression.Default(ReturnType), restrictions);
@@ -112,9 +116,12 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaSetMemberBinder(Lua lua, string name)
+			public Assembly Module { get; }
+
+			public LuaSetMemberBinder(Lua lua, string name, Assembly module = null)
 			  : base(name, false)
 			{
+				Module = module;
 				this.lua = lua;
 			} // ctor
 
@@ -139,8 +146,8 @@ namespace Neo.IronLua
 
 					// try to bind the member
 					switch (LuaEmit.TrySetMember(target.Expression, target.LimitType, Name, IgnoreCase,
-						(setType) => LuaEmit.ConvertWithRuntime(Lua, value.Expression, value.LimitType, setType),
-						out var expr))
+						(setType) => LuaEmit.ConvertWithRuntime(Lua, value.Expression, value.LimitType, setType, Module),
+						out var expr, Module))
 					{
 						case LuaTrySetMemberReturn.None:
 							return errorSuggestion ?? new DynamicMetaObject(ThrowExpression(LuaEmitException.GetMessageText(LuaEmitException.MemberNotFound, target.LimitType.Name, Name), ReturnType), restrictions);
@@ -165,10 +172,13 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaGetIndexBinder(Lua lua, CallInfo callInfo)
+			public Assembly Module { get; }
+
+			public LuaGetIndexBinder(Lua lua, CallInfo callInfo, Assembly module = null)
 			  : base(callInfo)
 			{
 				this.lua = lua;
+				Module = module;
 			} // ctor
 
 			public override DynamicMetaObject FallbackGetIndex(DynamicMetaObject target, DynamicMetaObject[] indexes, DynamicMetaObject errorSuggestion)
@@ -187,7 +197,7 @@ namespace Neo.IronLua
 				else
 					try
 					{
-						expr = EnsureType(LuaEmit.GetIndex(lua, target, indexes, mo => mo.Expression, mo => mo.LimitType, false), ReturnType);
+						expr = EnsureType(LuaEmit.GetIndex(lua, target, indexes, mo => mo.Expression, mo => mo.LimitType, false, Module), ReturnType);
 					}
 					catch (LuaEmitException e)
 					{
@@ -210,10 +220,13 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaSetIndexBinder(Lua lua, CallInfo callInfo)
+			public Assembly Module { get; }
+
+			public LuaSetIndexBinder(Lua lua, CallInfo callInfo, Assembly module = null)
 			  : base(callInfo)
 			{
 				this.lua = lua;
+				Module = module;
 			} // ctor
 
 			public override DynamicMetaObject FallbackSetIndex(DynamicMetaObject target, DynamicMetaObject[] indexes, DynamicMetaObject value, DynamicMetaObject errorSuggestion)
@@ -237,7 +250,7 @@ namespace Neo.IronLua
 				else
 					try
 					{
-						expr = EnsureType(LuaEmit.SetIndex(lua, target, indexes, value, mo => mo.Expression, mo => mo.LimitType, false), ReturnType);
+						expr = EnsureType(LuaEmit.SetIndex(lua, target, indexes, value, mo => mo.Expression, mo => mo.LimitType, false, Module), ReturnType);
 					}
 					catch (LuaEmitException e)
 					{
@@ -260,10 +273,13 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaInvokeBinder(Lua lua, CallInfo callInfo)
+			public Assembly Module { get; }
+
+			public LuaInvokeBinder(Lua lua, CallInfo callInfo, Assembly module = null)
 			  : base(callInfo)
 			{
 				this.lua = lua;
+				Module = module;
 			} // ctor
 
 			public override DynamicMetaObject FallbackInvoke(DynamicMetaObject target, DynamicMetaObject[] args, DynamicMetaObject errorSuggestion)
@@ -342,7 +358,7 @@ namespace Neo.IronLua
 									parameters,
 									CallInfo,
 									args,
-									mo => mo.Expression, mo => mo.LimitType, false, callable),
+									mo => mo.Expression, mo => mo.LimitType, false, callable, Module),
 								typeof(object), true
 							);
 						}
@@ -369,9 +385,12 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaInvokeMemberBinder(Lua lua, string name, CallInfo callInfo)
+			public Assembly Module { get; }
+
+			public LuaInvokeMemberBinder(Lua lua, string name, CallInfo callInfo, Assembly module = null)
 			  : base(name, false, callInfo)
 			{
+				Module = module;
 				this.lua = lua;
 			} // ctor
 
@@ -399,8 +418,10 @@ namespace Neo.IronLua
 				{
 					try
 					{
-						var luaType = LuaType.GetType(target.LimitType);
-						if (LuaEmit.TryInvokeMember(lua, luaType, target, CallInfo, args, Name, IgnoreCase, mo => mo.Expression, mo => mo.LimitType, false, out var expr))
+						// A dynamic argument still calls through the receiver's declared interface.
+						var type = target.Expression.Type;
+						var luaType = LuaType.GetType(type.IsInterface && !LuaEmit.IsDynamicType(type) ? type : target.LimitType);
+						if (LuaEmit.TryInvokeMember(lua, luaType, target, CallInfo, args, Name, IgnoreCase, mo => mo.Expression, mo => mo.LimitType, false, out var expr, Module))
 						{
 							return new DynamicMetaObject(EnsureType(expr, ReturnType), GetMethodSignatureRestriction(target, args, matchResults: true));
 						}
@@ -433,9 +454,12 @@ namespace Neo.IronLua
 			private readonly Lua lua;
 			private readonly bool isInteger;
 
-			public LuaBinaryOperationBinder(Lua lua, ExpressionType operation, bool isInteger)
+			public Assembly Module { get; }
+
+			public LuaBinaryOperationBinder(Lua lua, ExpressionType operation, bool isInteger, Assembly module = null)
 			  : base(operation)
 			{
+				Module = module;
 				this.lua = lua;
 				this.isInteger = isInteger;
 			} // ctor
@@ -462,7 +486,7 @@ namespace Neo.IronLua
 						expr = EnsureType(LuaEmit.BinaryOperationExpression(lua,
 							isInteger && Operation == ExpressionType.Divide ? Lua.IntegerDivide : Operation,
 							target.Expression, target.LimitType,
-							arg.Expression, arg.LimitType, false), this.ReturnType
+							arg.Expression, arg.LimitType, false, access: Module), this.ReturnType
 						);
 					}
 				}
@@ -495,9 +519,12 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaUnaryOperationBinder(Lua lua, ExpressionType operation)
+			public Assembly Module { get; }
+
+			public LuaUnaryOperationBinder(Lua lua, ExpressionType operation, Assembly module = null)
 			  : base(operation)
 			{
+				Module = module;
 				this.lua = lua;
 			} // ctor
 
@@ -520,7 +547,7 @@ namespace Neo.IronLua
 					Expression expr;
 					try
 					{
-						expr = EnsureType(LuaEmit.UnaryOperationExpression(lua, Operation, target.Expression, target.LimitType, false), ReturnType);
+						expr = EnsureType(LuaEmit.UnaryOperationExpression(lua, Operation, target.Expression, target.LimitType, false, access: Module), ReturnType);
 					}
 					catch (LuaEmitException e)
 					{
@@ -545,10 +572,13 @@ namespace Neo.IronLua
 		{
 			private readonly Lua lua;
 
-			public LuaConvertBinder(Lua lua, Type toType)
+			public Assembly Module { get; }
+
+			public LuaConvertBinder(Lua lua, Type toType, Assembly module = null)
 				: base(toType, false)
 			{
 				this.lua = lua;
+				Module = module;
 			} // ctor
 
 			public override DynamicMetaObject FallbackConvert(DynamicMetaObject target, DynamicMetaObject errorSuggestion)
@@ -571,7 +601,7 @@ namespace Neo.IronLua
 				else // convert the value
 				{
 					var restrictions = target.Restrictions.Merge(BindingRestrictions.GetTypeRestriction(target.Expression, target.LimitType));
-					if (LuaEmit.TryConvert(target.Expression, target.LimitType, Type, null, out var result))
+					if (LuaEmit.TryConvert(target.Expression, target.LimitType, Type, null, out var result, Module))
 					{
 						return new DynamicMetaObject(EnsureType((Expression)result, ReturnType), restrictions);
 					}

@@ -362,6 +362,11 @@ namespace Neo.IronLua
 
 			/// <summary>Access to the Lua-Binders</summary>
 			public virtual Lua Runtime => parent.Runtime;
+			private GlobalScope Root => this as GlobalScope ?? parent.Root;
+			public Expression Module => Root.ModuleValue;
+
+			public Expression BindMember(Func<LuaMemberAccess, Expression> bind)
+				=> LuaMemberAccess.Bind(Root.ModuleParameter == null ? null : Root.AccessTest, bind, Root.GetModule);
 			/// <summary>Emit-Debug-Information</summary>
 			public virtual LuaDebugLevel EmitDebug => parent.EmitDebug;
 			/// <summary>Options</summary>
@@ -564,6 +569,63 @@ namespace Neo.IronLua
 
 			/// <summary>Access to the binders</summary>
 			public override Lua Runtime => runtime;
+			internal Expression ModuleParameter { get; set; }
+			private Dictionary<Assembly, ParameterExpression> accessTests;
+			private ParameterExpression moduleLocal;
+			private Func<Expression> getModule;
+			internal Func<Expression> GetModule => getModule ??= () => ModuleValue;
+
+			internal Expression ModuleValue
+			{
+				get
+				{
+					if (ModuleParameter == null)
+						return null;
+					moduleLocal ??= Expression.Variable(typeof(ModuleSlot<Assembly>), "#identity");
+					return Expression.Field(moduleLocal, nameof(ModuleSlot<Assembly>.Value));
+				}
+			}
+
+			// A chunk can run under different modules. Compute each required grant once
+			// per run, so loops and escaped callbacks only read the captured Boolean.
+			internal Expression AccessTest(Assembly owner)
+			{
+				accessTests ??= new(ReferenceEqualityComparer.Instance);
+				if (!accessTests.TryGetValue(owner, out var granted))
+				{
+					granted = Expression.Variable(typeof(ModuleSlot<bool>), "#internal");
+					accessTests.Add(owner, granted);
+				}
+				return Expression.Field(granted, nameof(ModuleSlot<bool>.Value));
+			}
+
+			public override Expression ExpressionBlock
+			{
+				get
+				{
+					var body = base.ExpressionBlock;
+					if (moduleLocal == null && accessTests == null)
+						return body;
+					var locals = new List<ParameterExpression>();
+					var checks = new List<Expression>();
+					void Initialize(ParameterExpression local, Expression value)
+					{
+						locals.Add(local);
+						checks.Add(Expression.Assign(local, Expression.New(local.Type.GetConstructor(new[] { value.Type }), value)));
+					}
+					if (moduleLocal != null)
+						Initialize(moduleLocal, ModuleParameter);
+					if (accessTests != null)
+						foreach (var pair in accessTests)
+							Initialize(pair.Value, Expression.Call(typeof(LuaMemberAccess), nameof(LuaMemberAccess.HasInternals), null,
+								Expression.Constant(pair.Key, typeof(Assembly)), ModuleParameter));
+					// Keep captures in the script's existing scope. An extra nested block
+					// would create a second closure array for every captured module.
+					var block = (BlockExpression)body;
+					return Expression.Block(locals.Concat(block.Variables), checks.Concat(block.Expressions));
+				}
+			}
+
 			/// <summary>Emit-Debug-Information</summary>
 			public override LuaDebugLevel EmitDebug => debug;
 			/// <summary>Options</summary>
@@ -729,9 +791,9 @@ namespace Neo.IronLua
 				var views = TrackViews();
 				Expression expr;
 				if (Instance != null && Member is null && Indices != null && Arguments is null)
-					expr = IndexSetExpression(scope.Runtime, Position, Instance, Indices, exprToSet);
+					expr = IndexSetExpression(scope, Position, Instance, Indices, exprToSet);
 				else if (Instance != null && Member != null && Indices is null && Arguments is null)
-					expr = MemberSetExpression(scope.Runtime, Position, Instance, Member, MethodMember, exprToSet);
+					expr = MemberSetExpression(scope, Position, Instance, Member, MethodMember, exprToSet);
 				else if (Instance != null && Member is null && Indices is null && Arguments is null && Instance is ParameterExpression)
 				{
 					expr = AssignLocal(scope, Position, (ParameterExpression)Instance, exprToSet);
@@ -748,7 +810,7 @@ namespace Neo.IronLua
 			{
 				bool BindStaticMethod(LuaType type)
 				{
-					var members = type.EnumerateMembers<MemberInfo>(LuaMethodEnumerate.Static, Member, false);
+					var members = type.EnumerateMembers<MemberInfo>(LuaMethodEnumerate.Static, Member, false, LuaMemberAccess.All);
 					if (Instance is ConstantExpression)
 						return members.FirstOrDefault() is null or MethodInfo;
 
@@ -758,9 +820,12 @@ namespace Neo.IronLua
 					return members.OfType<MethodInfo>().Any(m => hasView || m.ReturnType.IsByRefLike);
 				}
 
-				if (Member != null && !MethodMember && Arguments == null && Indices == null
+				if (Member == null && Arguments == null && Indices == null && Instance is ParameterExpression local
+					&& scope.GetTypeAlias(local) is LuaType { Type: { IsVisible: false } } alias)
+					Instance = Expression.Constant(alias); // The constructor checks visibility for the calling module.
+				else if (Member != null && !MethodMember && Arguments == null && Indices == null
 					&& scope.Options.GetType() == typeof(LuaCompileOptions) && scope.Options.DynamicSandbox == null
-					&& ResolveTypeReference(Instance) is LuaType type && type.Type?.IsVisible == true && BindStaticMethod(type))
+					&& ResolveTypeReference(Instance) is LuaType type && LuaMemberAccess.CanAccess(type.Type, LuaMemberAccess.All) && BindStaticMethod(type))
 					Instance = Expression.Constant(type);
 				else
 					GenerateGet(scope, InvokeResult.Object);
@@ -806,7 +871,7 @@ namespace Neo.IronLua
 				else if (Instance != null && Member is null && Indices is null && Arguments is null)
 				{
 					// Preserve the variable itself for assignments, but expose a known type to static calls.
-					if (Instance is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias)
+					if (Instance is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias && alias.Type?.IsVisible != false)
 						Instance = Expression.Constant(alias);
 				}
 				else if (Instance != null && Indices is null && (Arguments != null || MethodMember))
@@ -877,9 +942,17 @@ namespace Neo.IronLua
 			// Registers the global LuaTable
 			if (hasEnvironment)
 			{
-				var environment = Expression.Parameter(typeof(LuaTable), "#environment");
+				var environment = Expression.Parameter(typeof(ILuaChunkEnvironment), "#environment");
 				parameters.Add(environment);
-				globalScope.AddExpression(Expression.Assign(globalScope.RegisterVariable(typeof(object), csEnv), environment));
+				Expression Read(string name)
+				{
+					var property = Expression.Property(environment, name);
+					return Expression.Condition(Expression.ReferenceEqual(environment, Expression.Constant(null, environment.Type)),
+						Expression.Default(property.Type), property);
+				}
+				globalScope.ModuleParameter = Read(nameof(ILuaChunkEnvironment.Module));
+				globalScope.AddExpression(Expression.Assign(globalScope.RegisterVariable(typeof(object), csEnv),
+					Read(nameof(ILuaChunkEnvironment.Environment))));
 			}
 
 			if (args != null)
@@ -1009,7 +1082,7 @@ namespace Neo.IronLua
 					var typeArray = scope.ReturnType.GetElementType();
 					exprReturnValue = Expression.NewArrayInit(
 						typeArray,
-						from c in ParseExpressionList(scope, code) select ConvertExpression(scope.Runtime, code.Current, c, typeArray));
+						from c in ParseExpressionList(scope, code) select ConvertExpression(scope, code.Current, c, typeArray));
 				}
 				else
 				{
@@ -1017,7 +1090,7 @@ namespace Neo.IronLua
 
 					var first = scope.StructReturnType is Type declared
 						? CheckStructType(scope, code.Current, exprList[0], declared)
-						: ConvertExpression(scope.Runtime, code.Current, exprList[0], scope.ReturnType);
+						: ConvertExpression(scope, code.Current, exprList[0], scope.ReturnType);
 					if (exprList.Count == 1)
 						exprReturnValue = first;
 					else
@@ -1173,7 +1246,7 @@ namespace Neo.IronLua
 		private static Expression CheckStructType(Scope scope, Token token, Expression input, Type declared)
 		{
 			var value = Expression.Variable(typeof(object));
-			var converted = Lua.EnsureType(ConvertExpression(scope.Runtime, token, value, declared), typeof(object));
+			var converted = Lua.EnsureType(ConvertExpression(scope, token, value, declared), typeof(object));
 			return Expression.Block(new[] { value },
 				Expression.Assign(value, ConvertExpression(scope.Runtime, token, input, typeof(object))),
 				Expression.Condition(Expression.TypeIs(value, declared), value, converted));
@@ -1187,7 +1260,7 @@ namespace Neo.IronLua
 				throw ParseError(token, $"Cannot store a scoped view in the outer local '{local.Name}'.");
 			return Expression.Assign(local, scope.GetStructType(local) is Type declared
 				? CheckStructType(scope, token, input, declared)
-				: ConvertExpression(scope.Runtime, token, input, local.Type));
+				: ConvertExpression(scope, token, input, local.Type));
 		}
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
@@ -1252,11 +1325,13 @@ namespace Neo.IronLua
 					return value;
 
 				var alias = ResolveTypeReference(value);
-				if (!ReferenceEquals(alias, LuaType.Clr) && alias?.Type?.IsVisible != true)
+				if (!ReferenceEquals(alias, LuaType.Clr) && !LuaMemberAccess.CanAccess(alias?.Type, LuaMemberAccess.All))
 					return value;
 
+				// Type annotations can be resolved now. A non-public alias still
+				// needs the runtime lookup for reads in each module.
 				scope.RegisterTypeAlias(local, alias);
-				return Expression.Constant(alias, typeof(object));
+				return alias.Type?.IsVisible == false ? value : Expression.Constant(alias, typeof(object));
 			}
 
 			// Optional assign
@@ -1709,7 +1784,7 @@ namespace Neo.IronLua
 			while (code.Current.Typ == LuaToken.KwOr)
 			{
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.OrElse, expr, ParseExpressionAnd(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope, code.Current, ExpressionType.OrElse, expr, ParseExpressionAnd(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 
@@ -1724,7 +1799,7 @@ namespace Neo.IronLua
 			while (code.Current.Typ == LuaToken.KwAnd)
 			{
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.AndAlso, expr, ParseExpressionCmp(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope, code.Current, ExpressionType.AndAlso, expr, ParseExpressionCmp(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 
@@ -1757,7 +1832,7 @@ namespace Neo.IronLua
 					return expr;
 				code.Next();
 
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionBitOr(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope, code.Current, exprTyp, expr, ParseExpressionBitOr(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 		} // func ParseExpressionCmp
@@ -1770,7 +1845,7 @@ namespace Neo.IronLua
 			while (code.Current.Typ == LuaToken.BitOr)
 			{
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.Or,
+				expr = BinaryOperationExpression(scope, code.Current, ExpressionType.Or,
 					expr,
 					ParseExpressionBitXOr(scope, code, InvokeResult.Object, ref doWrap)
 				);
@@ -1788,7 +1863,7 @@ namespace Neo.IronLua
 			while (code.Current.Typ == LuaToken.Dilde)
 			{
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.ExclusiveOr,
+				expr = BinaryOperationExpression(scope, code.Current, ExpressionType.ExclusiveOr,
 					expr,
 					ParseExpressionBitAnd(scope, code, InvokeResult.Object, ref doWrap)
 				);
@@ -1806,7 +1881,7 @@ namespace Neo.IronLua
 			while (code.Current.Typ == LuaToken.BitAnd)
 			{
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.And,
+				expr = BinaryOperationExpression(scope, code.Current, ExpressionType.And,
 					expr,
 					ParseExpressionShift(scope, code, InvokeResult.Object, ref doWrap)
 				);
@@ -1834,7 +1909,7 @@ namespace Neo.IronLua
 					return expr;
 
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionCon(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope, code.Current, exprTyp, expr, ParseExpressionCon(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 		} // func ParseExpressionShift
@@ -1880,7 +1955,7 @@ namespace Neo.IronLua
 					return expr;
 
 				code.Next();
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionMultiply(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope, code.Current, exprTyp, expr, ParseExpressionMultiply(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 		} // func ParseExpressionPlus
@@ -1907,7 +1982,7 @@ namespace Neo.IronLua
 
 				code.Next();
 
-				expr = BinaryOperationExpression(scope.Runtime, code.Current, exprTyp, expr, ParseExpressionUnary(scope, code, InvokeResult.Object, ref doWrap));
+				expr = BinaryOperationExpression(scope, code.Current, exprTyp, expr, ParseExpressionUnary(scope, code, InvokeResult.Object, ref doWrap));
 				doWrap |= true;
 			}
 		} // func ParseExpressionMultiply
@@ -1936,7 +2011,7 @@ namespace Neo.IronLua
 					exprType = ExpressionType.ArrayLength;
 
 				doWrap |= true;
-				return UnaryOperationExpression(scope.Runtime, code.Current, exprType, expr);
+				return UnaryOperationExpression(scope, code.Current, exprType, expr);
 			}
 			else
 				return ParseExpressionPower(scope, code, result, ref doWrap);
@@ -1951,7 +2026,7 @@ namespace Neo.IronLua
 			{
 				code.Next();
 				doWrap |= true;
-				return BinaryOperationExpression(scope.Runtime, code.Current, ExpressionType.Power, expr, ParseExpressionUnary(scope, code, InvokeResult.Object, ref doWrap));
+				return BinaryOperationExpression(scope, code.Current, ExpressionType.Power, expr, ParseExpressionUnary(scope, code, InvokeResult.Object, ref doWrap));
 			}
 			else
 				return expr;
@@ -1989,7 +2064,7 @@ namespace Neo.IronLua
 
 			FetchToken(LuaToken.BracketClose, code);
 
-			return ConvertExpression(scope.Runtime, t, expr, luaType);
+			return ConvertExpression(scope, t, expr, luaType);
 		} // func ParsePrefixCast
 
 		private static void ParseIdentifierAndType(Scope scope, ILuaLexer code, out Token tokenName, out Type type)
@@ -2088,13 +2163,17 @@ namespace Neo.IronLua
 				return LuaType.Clr;
 			if (expr is ConstantExpression { Value: LuaType alias })
 				return alias;
-			if (expr is not DynamicExpression access || access.Binder is not (Lua.LuaGetMemberBinder or Lua.LuaGetIndexBinder))
+			if (expr is not DynamicExpression access)
+				return null;
+			var binder = access.Binder is LuaModuleBinder wrapped ? wrapped.Binder : access.Binder;
+			var count = access.Arguments.Count - (access.Binder is LuaModuleBinder ? 1 : 0);
+			if (binder is not (Lua.LuaGetMemberBinder or Lua.LuaGetIndexBinder))
 				return null;
 
 			var parent = ResolveTypeReference(access.Arguments[0]);
 			if (parent is null)
 				return null;
-			if (access.Binder is Lua.LuaGetMemberBinder member)
+			if (binder is Lua.LuaGetMemberBinder member)
 			{
 				if (ReferenceEquals(parent, LuaType.Clr) && member.Name is "exception" or "traceback")
 					return null;
@@ -2102,7 +2181,7 @@ namespace Neo.IronLua
 			}
 
 			if (ReferenceEquals(parent, LuaType.Clr))
-				return access.Arguments.Count == 2 && UnwrapTypeReference(access.Arguments[1]) is ConstantExpression { Value: string name }
+				return count == 2 && UnwrapTypeReference(access.Arguments[1]) is ConstantExpression { Value: string name }
 					? LuaType.GetBuiltinType(name)
 					: null;
 
@@ -2110,7 +2189,7 @@ namespace Neo.IronLua
 			// an untaken branch stays harmless and pcall can handle the error.
 			if (parent.Type?.IsByRefLike == true)
 				return null;
-			if (access.Arguments.Count == 1)
+			if (count == 1)
 			{
 				try
 				{
@@ -2121,7 +2200,7 @@ namespace Neo.IronLua
 					return null;
 				}
 			}
-			var args = new LuaType[access.Arguments.Count - 1];
+			var args = new LuaType[count - 1];
 			for (var i = 0; i < args.Length; i++)
 			{
 				args[i] = ResolveTypeReference(access.Arguments[i + 1]);
@@ -2456,14 +2535,14 @@ namespace Neo.IronLua
 				Expression.Label(labelLoop),
 
 				Expression.IfThenElse(
-					BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.OrElse,
-						BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.AndAlso,
-							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.GreaterThan, stepVar, Expression.Constant(0, typeof(int))), typeof(bool)),
-							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.LessThanOrEqual, internLoopVar, endVar), typeof(bool))
+					BinaryOperationExpression(loopScope, tStart, ExpressionType.OrElse,
+						BinaryOperationExpression(loopScope, tStart, ExpressionType.AndAlso,
+							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope, tStart, ExpressionType.GreaterThan, stepVar, Expression.Constant(0, typeof(int))), typeof(bool)),
+							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope, tStart, ExpressionType.LessThanOrEqual, internLoopVar, endVar), typeof(bool))
 						),
-						BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.AndAlso,
-							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.LessThanOrEqual, stepVar, Expression.Constant(0, typeof(int))), typeof(bool)),
-							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.GreaterThanOrEqual, internLoopVar, endVar), typeof(bool))
+						BinaryOperationExpression(loopScope, tStart, ExpressionType.AndAlso,
+							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope, tStart, ExpressionType.LessThanOrEqual, stepVar, Expression.Constant(0, typeof(int))), typeof(bool)),
+							ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope, tStart, ExpressionType.GreaterThanOrEqual, internLoopVar, endVar), typeof(bool))
 						)
 					),
 					loopScope.ExpressionBlock,
@@ -2471,7 +2550,7 @@ namespace Neo.IronLua
 				),
 				Expression.Label(loopScope.ContinueLabel),
 
-				Expression.Assign(internLoopVar, ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope.Runtime, tStart, ExpressionType.Add, internLoopVar, stepVar), internLoopVar.Type)),
+				Expression.Assign(internLoopVar, ConvertExpression(loopScope.Runtime, tStart, BinaryOperationExpression(loopScope, tStart, ExpressionType.Add, internLoopVar, stepVar), internLoopVar.Type)),
 
 				Expression.Goto(labelLoop),
 				Expression.Label(loopScope.BreakLabel)
@@ -2588,7 +2667,7 @@ namespace Neo.IronLua
 				}
 
 				// generate lambda
-				scope.AddExpression(MemberSetExpression(scope.Runtime, tCurrent, assignee, memberName, isMemberMethod, ParseLamdaDefinition(scope, code, memberName, isMemberMethod, null)));
+				scope.AddExpression(MemberSetExpression(scope, tCurrent, assignee, memberName, isMemberMethod, ParseLamdaDefinition(scope, code, memberName, isMemberMethod, null)));
 			}
 		} // proc ParseLamdaDefinition
 
@@ -2759,7 +2838,7 @@ namespace Neo.IronLua
 
 				// Expression that results in a value
 				scope.AddExpression(
-					IndexSetExpression(scope.Runtime, code.Current, tableVar, new Expression[] { index },
+					IndexSetExpression(scope, code.Current, tableVar, new Expression[] { index },
 						ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug)
 					)
 				);
@@ -2773,7 +2852,7 @@ namespace Neo.IronLua
 
 				// Expression
 				scope.AddExpression(
-					IndexSetExpression(scope.Runtime, code.Current, tableVar, new Expression[] { Expression.Constant(tokenMember.Value) },
+					IndexSetExpression(scope, code.Current, tableVar, new Expression[] { Expression.Constant(tokenMember.Value) },
 						ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug)
 					)
 				);
@@ -2797,7 +2876,7 @@ namespace Neo.IronLua
 				else // Normal index set
 				{
 					scope.AddExpression(
-						IndexSetExpression(scope.Runtime, code.Current, tableVar, new Expression[] { Expression.Constant(iIndex++, typeof(object)) }, expr)
+						IndexSetExpression(scope, code.Current, tableVar, new Expression[] { Expression.Constant(iIndex++, typeof(object)) }, expr)
 					);
 				}
 			}
