@@ -39,6 +39,7 @@ namespace Neo.IronLua
 		private readonly Lua lua;
 		private readonly string name;
 		private Delegate chunk = null;
+		internal bool AllowsDump { get; set; }
 
 		/// <summary>Create the chunk</summary>
 		/// <param name="lua">Attached runtime</param>
@@ -77,6 +78,7 @@ namespace Neo.IronLua
 
 			// Host re-entry into a separate script starts with no active handler.
 			using var scope = new LuaErrorScope(null);
+			using var dumpScope = new Lua.DumpScope(this);
 			if ((callArgs == null || callArgs.Length == 0) && chunk is Func<ILuaChunkEnvironment, LuaResult> run)
 				return run(env) ?? new LuaResult((object)null);
 			if (callArgs?.Length == 1 && callArgs[0] is object[] values && chunk is Func<ILuaChunkEnvironment, object[], LuaResult> varargs)

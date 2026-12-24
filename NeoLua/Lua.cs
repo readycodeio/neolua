@@ -157,6 +157,25 @@ namespace Neo.IronLua
 			FloatType = floatType;
 		} // ctor
 
+		/// <summary>Enable authenticated function dumps with the default numeric types.</summary>
+		/// <param name="dumpKey">A 32-byte key shared only with trusted hosts. The engine copies the key.</param>
+		public Lua(ReadOnlySpan<byte> dumpKey)
+			: this(LuaIntegerType.Int64, LuaFloatType.Double, dumpKey)
+		{
+		}
+
+		/// <summary>Enable authenticated function dumps with the specified numeric types.</summary>
+		/// <param name="integerType">Default integer type.</param>
+		/// <param name="floatType">Default floating-point type.</param>
+		/// <param name="dumpKey">A 32-byte key shared only with trusted hosts. The engine copies the key.</param>
+		public Lua(LuaIntegerType integerType, LuaFloatType floatType, ReadOnlySpan<byte> dumpKey)
+			: this(integerType, floatType)
+		{
+			if (dumpKey.Length != 32)
+				throw new ArgumentException("The dump key must be exactly 32 bytes.", nameof(dumpKey));
+			this.dumpKey = dumpKey.ToArray();
+		}
+
 		/// <summary>Clear the cache.</summary>
 		~Lua()
 		{
@@ -173,7 +192,10 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		/// <param name="disposing"></param>
 		protected virtual void Dispose(bool disposing)
-			=> Clear();
+		{
+			DisposeDumpKey();
+			Clear();
+		}
 
 		/// <summary>Removes all chunks, binders and compiled assemblies.</summary>
 		public virtual void Clear()
@@ -307,9 +329,11 @@ namespace Neo.IronLua
 				}
 
 				// compile the chunk
-				return options.DebugEngine == null
+				var result = options.DebugEngine == null
 					? new LuaChunk(this, expr.Name, expr.Compile())
 					: options.DebugEngine.CreateChunk(this, expr);
+				result.AllowsDump = AllowsDump(options);
+				return result;
 			}
 			finally
 			{

@@ -146,6 +146,9 @@ namespace Neo.IronLua
 				var type = luaType.Type;
 				var restrictions = BindingRestrictions.GetInstanceRestriction(Expression, Value);
 
+				if (type == typeof(LuaLibraryString) && binder.Name == "dump" && Lua.GetRuntime(binder) is Lua engine)
+					return new DynamicMetaObject(Expression.Constant(engine.DumpMember), restrictions);
+
 				if (ReferenceEquals(luaType, Clr) && binder.Name == "traceback")
 					return new DynamicMetaObject(Expression.Constant((Func<string>)LuaTraceback.Clr), restrictions);
 
@@ -289,6 +292,15 @@ namespace Neo.IronLua
 				{
 					if (indexes.Any(c => !c.HasValue))
 						return binder.Defer(indexes);
+
+					if (luaType.Type == typeof(LuaLibraryString) && indexes.Length == 1
+						&& indexes[0].Value is string name && Lua.GetRuntime(binder) is Lua engine)
+					{
+						var member = BindGetMember(new Lua.LuaGetMemberBinder(engine, name, (binder as ILuaBinder)?.Module));
+						var key = Lua.EnsureType(indexes[0].Expression, typeof(string));
+						var guard = BindingRestrictions.GetExpressionRestriction(Expression.Equal(key, Expression.Constant(name)));
+						return new DynamicMetaObject(member.Expression, member.Restrictions.Merge(Lua.GetSimpleRestriction(indexes[0])).Merge(guard));
+					}
 
 					// Look up the current key each time the site runs. Indexing a
 					// concrete type still constructs a generic type or an array.

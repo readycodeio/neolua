@@ -339,14 +339,14 @@ namespace Neo.IronLua
 			return end < 0 ? mode : mode[..end];
 		}
 
-		private static LuaResult CheckLoadMode(string mode, int first)
+		private LuaResult CheckLoadMode(string mode, int first)
 		{
 			// Only the first byte selects binary input. EOF is an empty text chunk.
 			var binary = first == 0x1b;
 			var kind = binary ? "binary" : "text";
 			if (!mode.Contains(kind[0]))
 				return new LuaResult(null, $"attempt to load a {kind} chunk (mode is '{mode}')");
-			return binary ? new LuaResult(null, "binary chunks are not supported") : null;
+			return binary && (!Lua.AllowsDump(DefaultCompileOptions) || !Lua.DumpScope.Allows(Lua)) ? new LuaResult(null, "binary chunks are not supported") : null;
 		}
 
 		private string ReadLoadPiece(object reader)
@@ -377,15 +377,24 @@ namespace Neo.IronLua
 				if (error != null)
 					return error;
 
+				var binary = code.Length != 0 && code[0] == 0x1b;
+				if (binary && code.Length > Lua.MaxDumpLength)
+					return new LuaResult(null, "binary chunk too large");
 				if (text == null && code.Length != 0)
 				{
 					var buffer = new StringBuilder(code);
 					string part;
 					while ((part = ReadLoadPiece(ld)).Length != 0)
+					{
+						if (binary && part.Length > Lua.MaxDumpLength - buffer.Length)
+							return new LuaResult(null, "binary chunk too large");
 						buffer.Append(part);
+					}
 					code = buffer.ToString();
 				}
 
+				if (binary)
+					return Lua.LoadDump(code, ModuleAssembly);
 				return LuaLoadReturn(Lua.CompileChunk(code, source, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
 			}
 			catch (Exception e)
@@ -423,6 +432,20 @@ namespace Neo.IronLua
 				var error = CheckLoadMode(allowed, reader.Peek());
 				if (error != null)
 					return error;
+
+				if (reader.Peek() == 0x1b)
+				{
+					var buffer = new StringBuilder();
+					var block = new char[4096];
+					int read;
+					while ((read = reader.Read(block)) != 0)
+					{
+						if (read > Lua.MaxDumpLength - buffer.Length)
+							return new LuaResult(null, "binary chunk too large");
+						buffer.Append(block, 0, read);
+					}
+					return Lua.LoadDump(buffer.ToString(), ModuleAssembly);
+				}
 
 				using var lexer = LuaLexer.Create(Path.GetFileName(filename), reader, true, currentLine: header ? 2 : 1);
 				return LuaLoadReturn(Lua.CompileChunk(lexer, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);

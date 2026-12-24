@@ -81,6 +81,11 @@ namespace Neo.IronLua
 		}
 		private readonly object lockResume = new object();
 		private LuaResult currentArguments = null;
+
+		// The worker runs on a separate thread. Pass the caller on each resume
+		// and release it before the worker suspends or completes.
+		private LuaChunk resumer;
+		internal static LuaChunk Resumer => current?.resumer;
 		private LuaResult currentYield = null;
 		private volatile bool completed;
 		private (LuaResult Result, Exception Error) terminal;
@@ -144,6 +149,7 @@ namespace Neo.IronLua
 				}
 
 				currentArguments = args;
+				resumer = Lua.DumpScope.Current;
 				if (taskExecute == null)
 				{
 					evYield = new ManualResetEventSlim(false);
@@ -255,6 +261,7 @@ namespace Neo.IronLua
 				{
 					// The resume lock guarantees that the worker is parked in yield.
 					closing = true;
+					resumer = Lua.DumpScope.Current;
 					evResume.Set();
 				}
 				taskExecute?.GetAwaiter().GetResult();
@@ -392,6 +399,7 @@ namespace Neo.IronLua
 			t.currentYield = args;
 			// Reset before waking the caller so an immediate resume cannot be lost.
 			t.evResume.Reset();
+			t.resumer = null;
 			t.evYield.Set();
 			t.evResume.Wait();
 
@@ -420,6 +428,7 @@ namespace Neo.IronLua
 			finally
 			{
 				current = null;
+				resumer = null;
 				legacyCatch = null;
 				currentArguments = null;
 				currentYield = null;
