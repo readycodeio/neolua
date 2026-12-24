@@ -611,6 +611,9 @@ namespace Neo.IronLua
 
 		#region -- TryConvertCore -----------------------------------------------------
 
+		private static Expression ConversionModule(LuaMemberAccess module)
+			=> module?.Module ?? Expression.Constant(null, typeof(Assembly));
+
 		private static bool TryConvertCore(Expression expr, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result, LuaMemberAccess module = null)
 		{
 			var fromType = expr.Type;
@@ -731,7 +734,7 @@ namespace Neo.IronLua
 				result = Expression.Convert(
 					Expression.Call(Lua.ConvertArrayMethodInfo,
 						Expression.Convert(expr, typeof(Array)),
-						Expression.Constant(toType.GetElementType())
+						Expression.Constant(toType.GetElementType()), ConversionModule(module)
 					),
 					toType
 				);
@@ -2655,7 +2658,7 @@ namespace Neo.IronLua
 					}
 					argumentExpression = Expression.Convert(
 						Expression.Call(Lua.GetValuesMethodInfo, results, Expression.Constant(lastArgumentStretchCount),
-							Expression.Constant(arrayType), Expression.Constant(!IsLuaArgumentList(lastParameter))),
+							Expression.Constant(arrayType), Expression.Constant(!IsLuaArgumentList(lastParameter)), ConversionModule(module)),
 						lastParameter.ParameterType);
 				}
 				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues && getType(arguments[argumentsIndex]).IsArray
@@ -2670,7 +2673,7 @@ namespace Neo.IronLua
 						argumentExpression = Expression.Convert(
 							Expression.Call(Lua.ConvertArrayMethodInfo,
 								Expression.Convert(getExpr(arguments[argumentsIndex]), typeof(Array)),
-								Expression.Constant(arrayType)
+								Expression.Constant(arrayType), ConversionModule(module)
 							),
 							lastParameter.ParameterType
 						);
@@ -2695,7 +2698,7 @@ namespace Neo.IronLua
 							Expression.Call(null, Lua.CombineArrayWithValuesMethodInfo,
 								Expression.Convert(Expression.NewArrayInit(arrayType, collectedArguments), typeof(Array)),
 								ConvertWithRuntime(lua, tmpExpr, tmpType, typeof(ILuaValues)),
-								Expression.Constant(arrayType)
+								Expression.Constant(arrayType), ConversionModule(module)
 							),
 							lastParameter.ParameterType
 						);

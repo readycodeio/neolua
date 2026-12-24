@@ -38,6 +38,13 @@ namespace LuaDLR.Test
 			internal static Parsed Parse(string s, IFormatProvider provider) => new() { Value = "internal " + s };
 		}
 
+		public class Nested
+		{
+			public Record Field;
+			public Record Property { get; set; }
+			public Parsed Parsed { get; set; }
+		}
+
 		public class Receiver
 		{
 			public Receiver(Parsed value) => Field = value;
@@ -46,6 +53,7 @@ namespace LuaDLR.Test
 			public static Parsed StaticField;
 			public static Parsed StaticProperty { get; set; }
 			public string Read(Parsed arg) => arg.Value;
+			public string Pack(params Parsed[] args) => string.Join("/", Array.ConvertAll(args, arg => arg.Value));
 			public static string ReadStatic(Parsed arg) => arg.Value;
 		}
 
@@ -69,6 +77,7 @@ namespace LuaDLR.Test
 				env["text"] = "word";
 				env["number"] = 42;
 				env["arr"] = new Parsed[1];
+				env["words"] = new[] { "one", "two" };
 				env["receiver"] = new Receiver(null);
 				check(chunk.Run(env), module == owner || module == allowed);
 			}
@@ -143,6 +152,41 @@ namespace LuaDLR.Test
 					var expected = allowed ? "internal word" : "public word";
 					TestResult(r, expected, expected, expected, expected);
 				});
+
+		[TestMethod]
+		public void NestedObjectMembersUseTheCallingModule()
+			=> Run("""
+				local source = { Field = { Field = 11 }, Property = { Mixed = 12 }, Parsed = "one" }
+				local nested : LuaDLR.Test.ModuleConversionTests.Nested = source
+				return nested.Field:Read(), nested.Property:Read(), nested.Parsed.Value
+				""", (r, allowed) => TestResult(r, allowed ? "0/11/2/3/4/5" : "0/1/2/3/4/5",
+					allowed ? "0/1/12/3/4/5" : "0/1/2/3/4/5", allowed ? "internal one" : "public one"));
+
+		[TestMethod]
+		[DataRow("receiver:Pack(words)")]
+		[DataRow("receiver:Pack(values())")]
+		[DataRow("receiver:Pack('one', second())")]
+		[DataRow("receiver:Pack(cast(LuaDLR.Test.ModuleConversionTests.Parsed[], words))")]
+		[DataRow("receiver:Pack(P[]({'one', 'two'}))")]
+		[DataRow("receiver:Pack(P[]('one', 'two'))")]
+		public void ArrayElementsUseTheCallingModule(string expression)
+			=> Run($$"""
+				local P = clr.LuaDLR.Test.ModuleConversionTests.Parsed
+				local function values() return "one", "two" end
+				local function second() return "two" end
+				return {{expression}}
+				""", (r, allowed) => TestResult(r, allowed ? "internal one/internal two" : "public one/public two"));
+
+		[TestMethod]
+		public void PublicConversionHelpersHaveNoModule()
+		{
+			var value = new LuaTable { ["Parsed"] = "one" };
+			var nested = new Nested();
+			value.SetObjectMember(nested);
+			Assert.AreEqual("public one", nested.Parsed.Value);
+			Assert.AreEqual("public one", ((Nested)Lua.RtConvertValue(value, typeof(Nested))).Parsed.Value);
+			Assert.AreEqual("public one", ((Parsed)Lua.RtConvertValueDynamic<Parsed>("one")).Value);
+		}
 
 		[TestMethod]
 		public void ParseOverloadsRespectTheModule()

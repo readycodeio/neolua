@@ -432,19 +432,20 @@ namespace Neo.IronLua
 				}
 				else if (type.IsArray) // is this a array type -> initialize the array
 				{
+					var module = Expression.Constant((binder as ILuaBinder)?.Module, typeof(Assembly));
 					Expression expr;
 					if (args.Length == 1)
 					{
 						expr = Expression.Call(Lua.InitArray1MethodInfo,
 							Expression.Constant(type.GetElementType()),
-							Lua.EnsureType(args[0].Expression, typeof(object))
+							Lua.EnsureType(args[0].Expression, typeof(object)), module
 						);
 					}
 					else
 					{
 						expr = Expression.Call(Lua.InitArrayNMethodInfo,
 								 Expression.Constant(type.GetElementType()),
-								 Expression.NewArrayInit(typeof(object), from a in args select Lua.EnsureType(a.Expression, typeof(object)))
+								 Expression.NewArrayInit(typeof(object), from a in args select Lua.EnsureType(a.Expression, typeof(object))), module
 						);
 					}
 
