@@ -119,6 +119,11 @@ namespace Neo.IronLua
 			return new ClrOverload(declaration, member, targets, extension, expanded, defaults, parameters);
 		}
 
+		// Exact saved signatures have already matched every parameter. Reuse
+		// the ordinary tie breakers without conversions or params expansion.
+		internal static ClrOverload Exact(MethodInfo method, Type[] signature, bool extension)
+			=> new ClrOverload(method, method, signature, extension, false, false, method.GetParameters());
+
 		internal static MemberInfo Select(List<ClrOverload> applicable, Type[] arguments, Type receiver)
 		{
 			foreach (var candidate in applicable)

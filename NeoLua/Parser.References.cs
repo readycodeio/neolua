@@ -11,7 +11,7 @@ namespace Neo.IronLua
 		{
 			code.Next(); // contextual ref
 			var start = code.Current;
-			var value = ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug);
+			var value = ParseExpression(scope, code, InvokeResult.Object, scope.EmitExpressionDebug, argument: true);
 			if (value.Type.IsByRefLike)
 				throw ParseError(start, "Cannot pass a scoped view by reference.");
 			if (value is ParameterExpression local)

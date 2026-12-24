@@ -2391,6 +2391,10 @@ namespace Neo.IronLua
 		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null, LuaMemberAccess module = null)
 		{
 			// Delegates and previously selected methods can bypass overload resolution.
+			for (var i = 0; i < arguments.Length; i++)
+				if (arguments[i] is LuaModuleBinder.LocalInput { Annotation: Type annotation } &&
+					!MatchesAnnotation(parameterInfo, callInfo, arguments.Length, i, 0, annotation))
+					return Lua.ThrowExpression($"No parameter of type '{annotation}' at argument {i + 1}.");
 			if (!MatchesReferences(parameterInfo, callInfo, arguments, getType))
 			{
 				if (parameterInfo.Any(p => p.ParameterType.IsByRef && p.ParameterType.GetElementType().IsByRefLike))
@@ -2440,7 +2444,7 @@ namespace Neo.IronLua
 				var source = getType(argument);
 				if (type == typeof(LuaReference))
 					return Lua.EnsureType(value, type);
-				if (argument is LuaModuleBinder.LocalInput alias && parameter.ParameterType.IsByRef &&
+				if (argument is LuaModuleBinder.LocalInput { Reference: not null } alias && parameter.ParameterType.IsByRef &&
 					SameElementType(alias.Reference, parameter.ParameterType))
 					return Lua.EnsureType(alias.Reference.Expression, typeof(LuaReference));
 				if (ReadonlyStruct(parameter, type) && !value.Type.IsValueType
@@ -2603,7 +2607,20 @@ namespace Neo.IronLua
 							Expression.Constant(arrayType), Expression.Constant(!IsLuaArgumentList(lastParameter)), ConversionModule(module)),
 						lastParameter.ParameterType);
 				}
-				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues && getType(arguments[argumentsIndex]).IsArray
+				else if (argumentsIndex < argumentsCount &&
+					arguments[argumentsIndex] is LuaModuleBinder.LocalInput { Annotation: Type declared } &&
+					declared == lastParameter.ParameterType)
+				{
+					// An explicit array denotes the unexpanded form. Never pack a
+					// scalar into a new array to satisfy this annotation.
+					var argument = arguments[argumentsIndex++];
+					if (argumentsIndex != argumentsCount || lastArgumentIsValues ||
+						argument is DynamicMetaObject { Value: not null } && !getType(argument).IsArray)
+						return Lua.ThrowExpression($"Expected one array of type '{declared}'.");
+					argumentExpression = BindArgument(argument, declared, lastParameter);
+				}
+				else if (argumentsCount - argumentsIndex == 1 && !lastArgumentIsValues &&
+					arguments[argumentsIndex] is not LuaModuleBinder.LocalInput { Annotation: not null } && getType(arguments[argumentsIndex]).IsArray
 					&& !IsLuaArgumentList(lastParameter)
 					&& (!lastParameter.IsParamArray() || lastParameter.ParameterType.IsAssignableFrom(getType(arguments[argumentsIndex]))
 						|| !ClrOverload.CanConvert(getType(arguments[argumentsIndex]), arrayType)))
@@ -3131,6 +3148,31 @@ namespace Neo.IronLua
 		internal static Expression IsInt32Argument(Expression integer)
 			=> Expression.Call(typeof(LuaEmit), nameof(FitsInt32), null, Lua.EnsureType(integer, typeof(LuaInteger)));
 
+		// An annotation fixes a parameter type before normal overload ranking.
+		// ref/out still require a marker and must share the original storage.
+		private static bool MatchesAnnotation(ParameterInfo[] parameters, CallInfo call, int count, int index, int offset, Type annotation)
+		{
+			// BindParameter prepends extension receivers without changing CallInfo.
+			var positional = count - call.ArgumentNames.Count;
+			var p = index + offset;
+			if (index >= positional)
+			{
+				var name = call.ArgumentNames[index - positional];
+				for (p = offset; p < parameters.Length && parameters[p].Name != name; p++) { }
+			}
+			else if (p >= parameters.Length && parameters.Length > offset && parameters[^1].IsParamArray())
+				p = parameters.Length - 1;
+
+			if (p >= parameters.Length)
+				return false;
+			var type = parameters[p].ParameterType;
+			if (type.IsByRef)
+				type = type.GetElementType();
+			if (index < positional && parameters[p].IsParamArray())
+				return type.GetElementType() == annotation || type == annotation && positional + offset == parameters.Length;
+			return type == annotation;
+		}
+
 		internal static bool RequiresReference(ParameterInfo parameter)
 			=> parameter.ParameterType.IsByRef && (!parameter.IsIn || parameter.IsOut);
 
@@ -3176,7 +3218,7 @@ namespace Neo.IronLua
 			where TARG : class
 			=> FindMember(members, callInfo, arguments, getType, isMemberCall, instance == null ? null : getType(instance));
 
-		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null, LuaReference[] references = null)
+		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null, LuaReference[] references = null, Type[] annotations = null)
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
 		{
@@ -3192,6 +3234,8 @@ namespace Neo.IronLua
 
 			for (var i = 0; i < arguments.Length; i++)
 			{
+				if (arguments[i] is LuaModuleBinder.LocalInput { Annotation: Type annotation })
+					(annotations ??= new Type[arguments.Length])[i] = annotation;
 				if (arguments[i] is not DynamicMetaObject { Value: LuaReference slot })
 					continue;
 				references ??= new LuaReference[arguments.Length];
@@ -3208,7 +3252,9 @@ namespace Neo.IronLua
 					.Concat(LuaResult.RawValues(values).Select(ClrArgumentType)).ToArray();
 				if (references != null)
 					Array.Resize(ref references, types.Length);
-				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, references);
+				if (annotations != null)
+					Array.Resize(ref annotations, types.Length);
+				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, references, annotations);
 			}
 
 			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, a => ArgumentType(a) ?? getType(a));
@@ -3219,6 +3265,11 @@ namespace Neo.IronLua
 					if (references[i] != null)
 						typesForCall[i] = references[i].BindingType;
 			}
+			if (annotations != null && typesForCall != null)
+				for (var i = 0; i < annotations.Length; i++)
+					if (annotations[i] != null)
+						typesForCall[i] = annotations[i];
+
 			var inferenceTypes = typesForCall;
 			var applicable = new List<ClrOverload>();
 			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
@@ -3230,13 +3281,25 @@ namespace Neo.IronLua
 				if (member is MethodInfo { ContainsGenericParameters: true } method)
 				{
 					inferenceTypes ??= arguments.Select(ArgumentType).ToArray();
-					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null, references) as TMEMBERTYPE;
+					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null, references, annotations) as TMEMBERTYPE;
 					if (closed == null)
 						continue;
 				}
 
 				var parameters = GetMemberParameter(closed, false);
 				var offset = isMemberCall && closed is MethodInfo { IsStatic: true } ? 1 : 0;
+				if (annotations != null)
+				{
+					var matches = true;
+					for (var i = 0; i < annotations.Length; i++)
+						if (annotations[i] != null && !MatchesAnnotation(parameters, callInfo, arguments.Length, i, offset, annotations[i]))
+						{
+							matches = false;
+							break;
+						}
+					if (!matches)
+						continue;
+				}
 				if (!MatchesReferences(parameters, callInfo, arguments, getType, offset))
 				{
 					// Keep an otherwise unresolved method for BindParameter to
@@ -3276,7 +3339,7 @@ namespace Neo.IronLua
 			return applicable.Count == 0 ? best?.CurrentMember ?? modifierMismatch : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
 		} // func FindMember
 
-		private static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType, LuaReference[] references)
+		internal static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType, LuaReference[] references = null, Type[] annotations = null)
 		{
 			if (!method.IsGenericMethodDefinition)
 				return null;
@@ -3312,7 +3375,7 @@ namespace Neo.IronLua
 			Type InferenceType(ParameterInfo parameter, int index)
 			{
 				// An out variable contributes its declared type, never its old value.
-				if (parameter.IsOut && !parameter.IsIn && references?[index] is LuaReference slot)
+				if (annotations?[index] == null && parameter.IsOut && !parameter.IsIn && references?[index] is LuaReference slot)
 					return slot.StorageType == typeof(object) ? null : slot.StorageType;
 				return arguments[index];
 			}

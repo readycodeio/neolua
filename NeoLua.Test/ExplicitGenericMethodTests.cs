@@ -76,7 +76,7 @@ namespace LuaDLR.Test
 				local function close(m) return m[clr.string, clr.int] end
 				local m = host.Read
 				local a, b = close(m), close(m)
-				return a, b, b[clr.string]("x")
+				return a, b, b("x")
 				""", "selection.lua");
 			var a = (LuaOverloadedMethod)result[0];
 			var b = (LuaOverloadedMethod)result[1];
@@ -110,15 +110,34 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void ExistingExactSignatureWinsAndUnmatchedTypesCloseTheGenericOverload()
+		public void TypeArgumentsAlwaysChooseGenericMethodsEvenWhenAParameterListMatches()
 		{
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
 			env["host"] = new Host("A");
 			TestResult(env.DoChunk("""
 				local function pick(T) return host.Collision[T] end
-				return pick(clr.int)(0), pick(clr.string)(), pick(clr.int)(0)
-				""", "selection.lua"), "ordinary", "generic", "ordinary");
+				return pick(clr.int)(), pick(clr.string)(), pick(clr.int)(), host.Read[clr.string](1)
+				""", "selection.lua"), "generic", "generic", "generic", "one");
+		}
+
+		[TestMethod]
+		[DataRow("sb.Append[clr.string]")]
+		[DataRow("sb.Clear[]")]
+		[DataRow("host.Label[clr.int][]")]
+		[DataRow("host.Read[clr.int, clr.string][clr.string]")]
+		[DataRow("host.Label[clr.int, clr.string]")]
+		public void TypeIndexingRejectsNonGenericMethodsAndWrongArity(string selection)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host("A");
+			var result = env.DoChunk($$"""
+				local sb = clr.System.Text.StringBuilder()
+				return pcall(function() return {{selection}} end)
+				""", "selection.lua");
+			Assert.AreEqual(false, result[0]);
+			StringAssert.Contains((string)result[1], "generic");
 		}
 
 		[TestMethod]

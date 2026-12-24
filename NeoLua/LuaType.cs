@@ -1868,7 +1868,7 @@ namespace Neo.IronLua
 
 			public override DynamicMetaObject BindGetIndex(GetIndexBinder binder, DynamicMetaObject[] indexes)
 				=> binder is Lua.LuaGetIndexBinder
-					? LuaOverloadedMethod.BindSignature(this, binder, indexes)
+					? LuaOverloadedMethod.BindGenericArguments(this, binder, indexes)
 					: base.BindGetIndex(binder, indexes);
 
 			public override DynamicMetaObject BindInvoke(InvokeBinder binder, DynamicMetaObject[] args)
@@ -2104,7 +2104,7 @@ namespace Neo.IronLua
 					return binder.FallbackGetIndex(this, indexes);
 
 				if (binder is Lua.LuaGetIndexBinder)
-					return BindSignature(this, binder, indexes);
+					return BindGenericArguments(this, binder, indexes);
 
 				// check, only types are allowed
 				if (indexes.Any(c => c.LimitType != typeof(LuaType) && !typeof(Type).GetTypeInfo().IsAssignableFrom(c.LimitType.GetTypeInfo())))
@@ -2226,7 +2226,7 @@ namespace Neo.IronLua
 
 		// Bind once per visible method set and tuple of actual CLR types. Never
 		// capture the receiver in a rule shared by different host objects.
-		internal static DynamicMetaObject BindSignature(DynamicMetaObject target, GetIndexBinder binder, DynamicMetaObject[] indexes)
+		internal static DynamicMetaObject BindGenericArguments(DynamicMetaObject target, GetIndexBinder binder, DynamicMetaObject[] indexes)
 		{
 			if (indexes.Any(i => !i.HasValue))
 				return binder.Defer(target, indexes);
@@ -2250,19 +2250,14 @@ namespace Neo.IronLua
 			Expression result;
 			try
 			{
-				var signature = indexes.Select((index, i) => SignatureType(index.Value, i + 1)).ToArray();
-				var selected = SelectSignature(method, signature, (binder as ILuaBinder)?.Module);
-				if (ReferenceEquals(selected, method))
-					result = target.Expression;
-				else
-				{
-					var member = Expression.Constant(selected.IsMemberCall);
-					var owner = Expression.Constant(selected.IsExtension ? selected.Type : null, typeof(Type));
-					result = selected is LuaMethod single
-						? Expression.New(Lua.MethodConstructorInfo, receiver, Expression.Constant(single.Method, typeof(MethodInfo)), member, owner)
-						: Expression.New(Lua.OverloadedMethodConstructorInfo, receiver,
-							Expression.Constant(((LuaOverloadedMethod)selected).methods), member, owner);
-				}
+				var typeArguments = indexes.Select((index, i) => SignatureType(index.Value, i + 1)).ToArray();
+				var selected = CloseGenericMethods(method, typeArguments, (binder as ILuaBinder)?.Module);
+				var member = Expression.Constant(selected.IsMemberCall);
+				var owner = Expression.Constant(selected.IsExtension ? selected.Type : null, typeof(Type));
+				result = selected is LuaMethod single
+					? Expression.New(Lua.MethodConstructorInfo, receiver, Expression.Constant(single.Method, typeof(MethodInfo)), member, owner)
+					: Expression.New(Lua.OverloadedMethodConstructorInfo, receiver,
+						Expression.Constant(((LuaOverloadedMethod)selected).methods), member, owner);
 			}
 			catch (LuaRuntimeException ex)
 			{
@@ -2271,7 +2266,7 @@ namespace Neo.IronLua
 			return new DynamicMetaObject(result, restrictions);
 		}
 
-		private static Type SignatureType(object value, int position)
+		internal static Type SignatureType(object value, int position)
 			=> value switch
 			{
 				Type type => type,
@@ -2279,51 +2274,99 @@ namespace Neo.IronLua
 				_ => throw new LuaRuntimeException($"Expected CLR type at parameter {position}.", null)
 			};
 
-		private static ILuaMethod SelectSignature(ILuaMethod target, Type[] signature, LuaMemberAccess module)
+		internal static Expression SelectOverload(Expression target, Type[] signature, Expression module)
+			=> Expression.Dynamic(new SignatureBinder(signature), typeof(object), Lua.EnsureType(target, typeof(object)),
+				module ?? Expression.Constant(null, typeof(Assembly)));
+
+		// Cache resolution at the selector site. Different method groups, module
+		// grants and receiver types require different rules, but instances do not.
+		private sealed class SignatureBinder : DynamicMetaObjectBinder
 		{
-			string Description() => $"{target.Type}.{target.Name}({String.Join(", ", signature.Select(t => t.ToString()))})";
+			private readonly Type[] signature;
 
-			bool Matches(MethodInfo candidate)
-			{
-				if (candidate.ContainsGenericParameters)
-					return false;
-				var parameters = candidate.GetParameters();
-				var offset = candidate.IsStatic && target.Instance != null ? 1 : 0;
-				if (parameters.Length != signature.Length + offset)
-					return false;
-				for (var i = 0; i < signature.Length; i++)
-					if (parameters[i + offset].ParameterType != signature[i])
-						return false;
-				return true;
-			}
+			internal SignatureBinder(Type[] signature)
+				=> this.signature = signature;
 
-			if (target is LuaMethod single)
+			public override DynamicMetaObject Bind(DynamicMetaObject target, DynamicMetaObject[] args)
 			{
-				if (Matches(single.Method))
-					return single;
-			}
-			else
-			{
-				var group = (LuaOverloadedMethod)target;
-				MethodInfo match = null;
-				foreach (var candidate in group.methods)
+				if (target.Value is not (LuaMethod or LuaOverloadedMethod))
+					return new DynamicMetaObject(Lua.ThrowExpression("A function signature requires a CLR method."), Lua.GetSimpleRestriction(target));
+
+				var method = (ILuaMethod)target.Value;
+				var receiver = Expression.Property(Expression.Convert(target.Expression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo);
+				var module = (Assembly)args[0].Value;
+				var restrictions = LuaMethod.BindInvokeRestrictions(target.Expression, method)
+					.Merge(method.Instance == null ? BindingRestrictions.GetInstanceRestriction(receiver, null)
+						: BindingRestrictions.GetTypeRestriction(receiver, method.Instance.GetType()))
+					.Merge(BindingRestrictions.GetInstanceRestriction(args[0].Expression, module));
+				Expression result;
+				try
 				{
-					if (!Matches(candidate))
-						continue;
-					if (match == null)
-						match = candidate;
-					else if (Implementation(group.instance, match) != Implementation(group.instance, candidate))
-						throw new LuaRuntimeException($"Method signature {Description()} is ambiguous.", null);
+					foreach (var type in signature)
+						if (!LuaMemberAccess.CanAccess(type, module))
+							throw new LuaRuntimeException($"Parameter type '{type}' is inaccessible.", null);
+					var selected = SelectExactSignature(method, signature);
+					var owner = method.IsExtension || selected.IsStatic && method.Instance != null ? method.Type : null;
+					result = Expression.New(Lua.MethodConstructorInfo, receiver, Expression.Constant(selected, typeof(MethodInfo)),
+						Expression.Constant(method.IsMemberCall), Expression.Constant(owner, typeof(Type)));
 				}
-				if (match != null)
-					return new LuaMethod(group.instance, match, group.isMemberCall,
-						match.IsStatic && group.instance != null ? group.Type : group.instanceTargetType);
+				catch (Exception ex) when (ex is LuaRuntimeException or LuaEmitException)
+				{
+					result = Lua.ThrowExpression(ex.Message);
+				}
+				return new DynamicMetaObject(result, restrictions);
 			}
+		}
 
-			// Existing exact parameter signatures take precedence. Generic arity
-			// and constraints narrow a group, but the eventual arguments can still
-			// be needed to distinguish the remaining overloads.
-			foreach (var argument in signature)
+		private static MethodInfo SelectExactSignature(ILuaMethod target, Type[] signature)
+		{
+			var candidates = target is LuaMethod one ? new[] { one.Method } : ((LuaOverloadedMethod)target).methods;
+			var matches = new List<ClrOverload>();
+			foreach (var candidate in candidates)
+			{
+				var extension = candidate.IsStatic && target.Instance != null;
+				var offset = extension ? 1 : 0;
+				if (candidate.GetParameters().Length != signature.Length + offset)
+					continue;
+				var method = candidate;
+				if (method.ContainsGenericParameters)
+				{
+					var types = signature.Select(t => t.IsByRef ? t.GetElementType() : t).ToArray();
+					method = LuaEmit.CloseMethod(method, new CallInfo(types.Length), types, extension ? target.Type : null);
+					if (method == null)
+						continue;
+				}
+				var parameters = method.GetParameters();
+				if (extension && !ClrOverload.CanConvert(target.Type, parameters[0].ParameterType))
+					continue;
+				var i = 0;
+				for (; i < signature.Length; i++)
+				{
+					var parameter = parameters[i + offset];
+					var type = parameter.ParameterType;
+					if (type.IsByRef && !LuaEmit.RequiresReference(parameter))
+						type = type.GetElementType();
+					if (type != signature[i])
+						break;
+				}
+				if (i != signature.Length)
+					continue;
+				if (matches.Any(m => Implementation(target.Instance, (MethodInfo)m.Member) == Implementation(target.Instance, method)))
+					continue;
+				matches.Add(ClrOverload.Exact(method, signature, extension));
+			}
+			if (matches.Count == 0)
+				throw new LuaRuntimeException($"No exact overload for {target.Type}.{target.Name}({String.Join(", ", signature.Select(t => t.ToString()))}).", null);
+			return (MethodInfo)ClrOverload.Select(matches, signature, target.Instance == null ? null : target.Type);
+		}
+
+		// Brackets supply generic type arguments only. Multiple candidates can
+		// survive substitution and are ranked when the resulting group is called.
+		private static ILuaMethod CloseGenericMethods(ILuaMethod target, Type[] typeArguments, LuaMemberAccess module)
+		{
+			string Description() => $"{target.Type}.{target.Name}({String.Join(", ", typeArguments.Select(t => t.ToString()))})";
+
+			foreach (var argument in typeArguments)
 			{
 				if (argument.IsByRefLike)
 					throw new LuaRuntimeException("Cannot use a scoped view as a generic argument.", null);
@@ -2334,11 +2377,11 @@ namespace Neo.IronLua
 			List<MethodInfo> closed = null;
 			foreach (var candidate in candidates)
 			{
-				if (!candidate.IsGenericMethodDefinition || candidate.GetGenericArguments().Length != signature.Length)
+				if (!candidate.IsGenericMethodDefinition || candidate.GetGenericArguments().Length != typeArguments.Length)
 					continue;
 				closed ??= new List<MethodInfo>();
 				MethodInfo method;
-				try { method = candidate.MakeGenericMethod(signature); }
+				try { method = candidate.MakeGenericMethod(typeArguments); }
 				catch (ArgumentException) { continue; }
 				if (method.ContainsGenericParameters)
 					continue;
@@ -2353,7 +2396,7 @@ namespace Neo.IronLua
 			}
 
 			if (closed == null)
-				throw new LuaRuntimeException($"No exact overload for {Description()}.", null);
+				throw new LuaRuntimeException($"No generic method accepts the supplied type arguments for {Description()}.", null);
 			if (closed.Count == 0)
 				throw new LuaRuntimeException($"No applicable generic method for {Description()}.", null);
 			var owner = target.IsExtension || closed[0].IsStatic && target.Instance != null ? target.Type : null;
@@ -2373,9 +2416,14 @@ namespace Neo.IronLua
 				if (type.IsSZArray && method.DeclaringType.IsGenericType)
 					return method;
 				var map = type.GetInterfaceMap(method.DeclaringType);
-				var i = Array.IndexOf(map.InterfaceMethods, method);
+				// Interface maps contain definitions even when selection already
+				// substituted the type arguments. Compare the same closed methods.
+				var definition = method.IsConstructedGenericMethod ? method.GetGenericMethodDefinition() : method;
+				var i = Array.IndexOf(map.InterfaceMethods, definition);
 				if (i >= 0)
-					method = map.TargetMethods[i];
+					method = method.IsConstructedGenericMethod
+						? map.TargetMethods[i].MakeGenericMethod(method.GetGenericArguments())
+						: map.TargetMethods[i];
 			}
 			return method.GetBaseDefinition();
 		}

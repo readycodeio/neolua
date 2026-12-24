@@ -196,8 +196,8 @@ namespace Neo.IronLua
 			return scope.Options.SandboxCore(getMember, instance, sMember);
 		} // func MemberGetSandbox
 
-		private static DynamicExpression ModuleDynamic(Scope scope, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null)
-			=> LuaModuleBinder.Dynamic(scope.Module, binder, args, aliases);
+		private static DynamicExpression ModuleDynamic(Scope scope, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null, Type[] annotations = null)
+			=> LuaModuleBinder.Dynamic(scope.Module, binder, args, aliases, annotations);
 
 		private static DynamicExpression ModuleDynamic(Scope scope, CallSiteBinder binder, params Expression[] args)
 			=> LuaModuleBinder.Dynamic(scope.Module, binder, args);
@@ -402,13 +402,13 @@ namespace Neo.IronLua
 					LuaEmit.SetIndex(runtime, instance, indexes, set, getExpressionFunction, getExpressionTypeFunction, true, module)), tStart);
 		} // func IndexSetExpression
 
-		private static Expression DynamicCallArgument(Scope scope, Token start, CallInfo call, Expression argument, int index, bool forceObject)
+		private static Expression DynamicCallArgument(Scope scope, Token start, ArgumentsList arguments, Expression argument, int index, bool forceObject)
 		{
 			// Neither integers nor references can expand. Preserve their static types.
 			if (argument.Type == typeof(LuaInteger) || argument.Type == typeof(LuaReference))
 				return argument;
-			// Only the final positional argument may expand to multiple values.
-			if (index == call.ArgumentCount - 1 && call.ArgumentNames.Count == 0)
+			// Only an unannotated final positional argument can expand.
+			if (index == arguments.Count - 1 && arguments.CallInfo.ArgumentNames.Count == 0 && arguments.Annotations?[index] == null)
 				return Lua.EnsureType(argument, typeof(object));
 			if (argument.Type == typeof(LuaVarArg))
 				return GetResultExpression(scope.Runtime, start, argument, 0);
@@ -419,25 +419,28 @@ namespace Neo.IronLua
 		{
 			var invoke = typeof(Delegate).IsAssignableFrom(instance.Type) ? instance.Type.GetMethod("Invoke") : null;
 			var hasStructSignature = LuaStruct.HasStructSignature(instance.Type);
+			if (arguments.Annotations != null && (arguments.Expressions.Any(arg => arg.Type.IsByRefLike)
+				|| instance is ConstantExpression { Value: LuaType { Type: { IsByRefLike: true } } }))
+				throw ParseError(tStart, "Cannot combine scoped views with argument annotations.");
 			ConstantExpression constInstance = instance as ConstantExpression;
 			LuaType t;
-			if (!arguments.HasReferences && constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null
+			if (!arguments.RequiresDynamicBinding && constInstance is not null && (t = constInstance.Value as LuaType) is not null && t.Type is not null
 				&& (t.Type.IsByRefLike || !arguments.Expressions.Any(c => LuaEmit.IsDynamicType(c.Type)))) // known argument types
 			{
 				return SafeExpression(() => scope.BindMember(module =>
 					LuaEmit.NewObject(scope.Runtime, t.Type, arguments.CallInfo, arguments.Expressions,
 						getExpressionFunction, getExpressionTypeFunction, true, module)), tStart);
 			}
-			else if (arguments.HasReferences || LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType
+			else if (arguments.RequiresDynamicBinding || LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType
 				|| (hasStructSignature && !invoke.GetParameters().Any(p => p.ParameterType.IsByRefLike)))
 			{
 				var args = arguments.Expressions;
 				var operands = new Expression[args.Length + 1];
 				operands[0] = ConvertExpression(scope.Runtime, tStart, instance, typeof(object));
 				for (var i = 0; i < args.Length; i++)
-					operands[i + 1] = DynamicCallArgument(scope, tStart, arguments.CallInfo, args[i], i, true);
+					operands[i + 1] = DynamicCallArgument(scope, tStart, arguments, args[i], i, true);
 				return EnsureInvokeResult(scope, tStart,
-					ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands, arguments.Aliases),
+					ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands, arguments.Aliases, arguments.Annotations),
 					result, instance, null);
 			}
 			else if (invoke != null)
@@ -482,9 +485,9 @@ namespace Neo.IronLua
 			// A typed receiver can bind the view parameter directly, even when
 			// another argument (such as a captured number) needs conversion.
 			var args = arguments.Expressions;
-			if (arguments.HasReferences && (instance.Type.IsByRefLike || args.Any(c => c.Type.IsByRefLike)))
-				throw ParseError(tStart, "Cannot combine scoped views with ref arguments.");
-			var dynamicArgs = arguments.HasReferences || !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
+			if (arguments.RequiresDynamicBinding && (instance.Type.IsByRefLike || args.Any(c => c.Type.IsByRefLike)))
+				throw ParseError(tStart, "Cannot combine scoped views with ref arguments or argument annotations.");
+			var dynamicArgs = arguments.RequiresDynamicBinding || !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
 				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args));
 			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{
@@ -507,7 +510,7 @@ namespace Neo.IronLua
 				dynamicArguments[0] = ConvertObjectExpression(scope.Runtime, tStart, instance, false);
 
 				for (var i = 0; i < args.Length; i++)
-					dynamicArguments[i + 1] = DynamicCallArgument(scope, tStart, arguments.CallInfo, args[i], i, args[i].Type.IsByRefLike);
+					dynamicArguments[i + 1] = DynamicCallArgument(scope, tStart, arguments, args[i], i, args[i].Type.IsByRefLike);
 
 				return DynamicMemberCall(scope, tStart, memberName, arguments, dynamicArguments, result, instance);
 			}
@@ -533,7 +536,7 @@ namespace Neo.IronLua
 			var memberBinder = scope.Runtime.GetInvokeMemberBinder(name, callInfo);
 			var type = args[0].Type;
 			if (type != typeof(object) && !type.IsInterface && !typeof(LuaTable).IsAssignableFrom(type))
-				return Finish(ModuleDynamic(scope, memberBinder, args, arguments.Aliases));
+				return Finish(ModuleDynamic(scope, memberBinder, args, arguments.Aliases, arguments.Annotations));
 
 			// A table call t:f(x) reads t.f before evaluating x and calls it with t as self.
 			// Store each expression once so nested calls do not duplicate their argument trees.
@@ -550,8 +553,8 @@ namespace Neo.IronLua
 
 			var tableCall = new CallInfo(callInfo.ArgumentCount + 1, callInfo.ArgumentNames);
 			body[^1] = Expression.Condition(isTable,
-				Finish(ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(tableCall), values.Prepend(method), arguments.Aliases)),
-				Finish(ModuleDynamic(scope, memberBinder, values, arguments.Aliases)));
+				Finish(ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(tableCall), values.Prepend(method), arguments.Aliases, arguments.Annotations)),
+				Finish(ModuleDynamic(scope, memberBinder, values, arguments.Aliases, arguments.Annotations)));
 			return Expression.Block(values.Append(method), body);
 		}
 
