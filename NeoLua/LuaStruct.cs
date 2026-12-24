@@ -36,13 +36,13 @@ namespace Neo.IronLua
 
 		internal static bool IsStruct(Type type)
 			=> type.IsValueType && !type.IsPrimitive && !type.IsEnum && !type.IsByRefLike
-				&& type != typeof(void) && type != typeof(decimal);
+				&& type != typeof(void) && type != typeof(decimal) && type != typeof(LuaInteger);
 
 		internal static bool CanHoldBox(Type type)
 			=> type == typeof(object) || type == typeof(ValueType) || type.IsInterface;
 
 		internal static bool IsSnapshot(object value)
-			=> value != null && snapshots.TryGetValue(value, out _);
+			=> value != null && value is not LuaInteger && snapshots.TryGetValue(value, out _);
 
 		// Even implicit CLR calls can mutate the receiver or retain a boxed argument.
 		internal static object CopySnapshot(object value)

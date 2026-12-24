@@ -628,10 +628,10 @@ namespace LuaDLR.Test
 				TestResult(g.DoChunk(c1, 1, 2), 3);
 				TestResult(g.DoChunk(c1, null, 2), NullResult);
 
-				TestResult(g.DoChunk(c2, new Nullable<short>(1), new Nullable<short>(2)), (short)3);
+				TestResult(g.DoChunk(c2, new Nullable<short>(1), new Nullable<short>(2)), 3);
 				TestResult(g.DoChunk(c2, new Nullable<int>(1), new Nullable<int>(2)), 3);
 				TestResult(g.DoChunk(c2, new Nullable<int>(1), new Nullable<short>(2)), 3);
-				TestResult(g.DoChunk(c2, new Nullable<short>(1), (short)2), (short)3);
+				TestResult(g.DoChunk(c2, new Nullable<short>(1), (short)2), 3);
 				TestResult(g.DoChunk(c2, new Nullable<int>(1), 2), 3);
 				TestResult(g.DoChunk(c2, new Nullable<int>(1), (short)2), 3);
 			}
@@ -872,7 +872,7 @@ namespace LuaDLR.Test
 		{
 			TestCode("return -0x80", (int)-0x80);
 			TestCode("return -0x8000", (int)-0x8000);
-			TestCode("return -0x80000000", (long)-0x80000000);
+			TestCode("return -0x80000000", int.MinValue);
 		}
 
 		#endregion

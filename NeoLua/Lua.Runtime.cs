@@ -185,13 +185,13 @@ namespace Neo.IronLua
 			// LuaTable
 			var tiLuaTable = typeof(LuaTable).GetTypeInfo();
 			TableSetValueKeyStringMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetMemberValue), ReflectionFlag.None, typeof(string), typeof(object), typeof(bool), typeof(bool));
-			TableGetValueKeyStringMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetMemberValue), ReflectionFlag.None, typeof(string), typeof(bool), typeof(bool));
+			TableGetValueKeyStringMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetMemberValueCore), ReflectionFlag.None, typeof(string), typeof(bool), typeof(bool));
 			TableSetValueKeyIntMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetArrayValue), ReflectionFlag.None, typeof(int), typeof(object), typeof(bool));
-			TableGetValueKeyIntMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetArrayValue), ReflectionFlag.None, typeof(int), typeof(bool));
+			TableGetValueKeyIntMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetArrayValueCore), ReflectionFlag.None, typeof(int), typeof(bool));
 			TableSetValueKeyObjectMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetValueCore), ReflectionFlag.None, typeof(object), typeof(object), typeof(bool));
-			TableGetValueKeyObjectMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetValue), ReflectionFlag.None, typeof(object), typeof(bool));
+			TableGetValueKeyObjectMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetValueCore), ReflectionFlag.None, typeof(object), typeof(bool));
 			TableSetValueKeyListMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.SetValue), ReflectionFlag.None, typeof(object[]), typeof(object), typeof(bool));
-			TableGetValueKeyListMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetValue), ReflectionFlag.None, typeof(object[]), typeof(bool));
+			TableGetValueKeyListMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetValueCore), ReflectionFlag.None, typeof(object[]), typeof(bool));
 
 			TableDefineMethodLightMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.DefineMethodLight), ReflectionFlag.None, typeof(string), typeof(Delegate));
 			TableGetCallMemberMethodInfo = tiLuaTable.FindDeclaredMethod(nameof(LuaTable.GetCallMember), ReflectionFlag.NoArguments);
@@ -257,7 +257,7 @@ namespace Neo.IronLua
 
 			// Lua
 			var tiLua = typeof(Lua).GetTypeInfo();
-			ParseNumberObjectMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtParseNumber), ReflectionFlag.None, typeof(string));
+			ParseNumberObjectMethodInfo = ((Func<string, object>)ParseArithmeticNumber).Method;
 			ParseNumberTypedMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtParseNumber), ReflectionFlag.None, typeof(string), typeof(Type));
 			RuntimeLengthMethodInfo = ((Func<object, Assembly, int>)RtLengthCore).Method;
 			ConvertValueMethodInfo = tiLua.FindDeclaredMethod(nameof(Lua.RtConvertValue), ReflectionFlag.None, typeof(object), typeof(Type));
@@ -332,7 +332,7 @@ namespace Neo.IronLua
 		#region -- RtParseNumber ------------------------------------------------------
 
 		internal static object BoxInteger(long value)
-			=> value >= int.MinValue && value <= int.MaxValue ? (object)(int)value : value;
+			=> new LuaInteger(value);
 
 		// Lua literals and tonumber use signed integers. Keep CLR conversions on
 		// RtParseNumber, where unsigned results and fractional bases are allowed.
@@ -459,6 +459,9 @@ namespace Neo.IronLua
 
 			return RtParseNumber(isNegative, number, offset, numberBase, useDouble, throwException, keepFloat);
 		} // proc RtParseNumber
+
+		private static object ParseArithmeticNumber(string number)
+			=> RtParseLuaNumber(number, true) ?? RtParseNumber(number);
 
 		internal static object RtParseNumber(string number)
 			=> RtParseNumber(number, true, true);
@@ -988,7 +991,10 @@ namespace Neo.IronLua
 		/// <param name="toType">type to which the value should be converted.</param>
 		/// <returns>converted value</returns>
 		public static object RtConvertValue(object value, Type toType)
-			=> RtConvertValue(value, toType, null);
+		{
+			var result = RtConvertValue(value, toType, null);
+			return toType == typeof(object) ? LuaInteger.ToClr(result) : result;
+		}
 
 		internal static object RtConvertValue(object value, Type toType, Assembly module)
 		{
@@ -1008,8 +1014,10 @@ namespace Neo.IronLua
 				var fromType = value.GetType();
 				if (fromType == toType)
 					return value;
+				else if (toType == typeof(LuaInteger))
+					return new LuaInteger(Convert.ToInt64(value, CultureInfo.InvariantCulture));
 				else if (fromType == typeof(LuaResult))
-					return RtConvertValue(((LuaResult)value)[0], toType, module);
+					return RtConvertValue(((LuaResult)value).Raw(0), toType, module);
 				else if (toType == typeof(LuaResult))
 					return new LuaResult(value);
 				else if (toType == typeof(object))
@@ -1188,7 +1196,7 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		internal static Array RtGetValues(ILuaValues v, int startAt, Type typeElementType, bool allowArray, Assembly module)
 		{
-			var values = v.Values;
+			var values = LuaResult.RawValues(v);
 			var length = values.Length - startAt;
 			if (allowArray && length == 1 && values[startAt] is Array array &&
 				ClrOverload.CanConvert(array.GetType(), typeElementType.MakeArrayType()))
@@ -1212,7 +1220,7 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		internal static Array RtCombineArrayWithValues(Array args, ILuaValues v, Type typeArray, Assembly module)
 		{
-			var values = v.Values;
+			var values = LuaResult.RawValues(v);
 			var argsLength = args.Length;
 			var valuesLength = values.Length;
 
@@ -1308,7 +1316,7 @@ namespace Neo.IronLua
 			if (value is LuaResult r)
 			{
 				for (var i = 0; i < r.Count; i++)
-					t.SetArrayValue(startIndex++, r[i], true);
+					t.SetArrayValue(startIndex++, r.Raw(i), true);
 			}
 			else if (value is LuaVarArg va)
 			{
@@ -1462,6 +1470,8 @@ namespace Neo.IronLua
 
 				return r;
 			}
+			else if (value is LuaResult results)
+				return RtInitArray(elementType, LuaResult.RawValues(results), module);
 			else if (value is System.Collections.ICollection c)
 			{
 				// create the array an copy the values
@@ -1473,7 +1483,7 @@ namespace Neo.IronLua
 			else // create a zero-value array
 			{
 				var r = Array.CreateInstance(elementType, 1);
-				r.SetValue(value, 0);
+				r.SetValue(value is LuaInteger ? RtConvertValue(LuaInteger.ToClr(value), elementType, module) : value, 0);
 				return r;
 			}
 		} // func RtInitArray
@@ -1484,7 +1494,7 @@ namespace Neo.IronLua
 			if (values.Length > 0)
 			{
 				for (var i = 0; i < values.Length; i++)
-					r.SetValue(Lua.RtConvertValue(values[i], elementType, module), i);
+					r.SetValue(Lua.RtConvertValue(LuaInteger.ToClr(values[i]), elementType, module), i);
 			}
 			return r;
 		} // func RtInitArray

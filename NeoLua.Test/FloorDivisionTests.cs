@@ -27,7 +27,7 @@ namespace LuaDLR.Test
 				return div(-7, 3), div(7, -3), div(wide, 1), div(min, 3), div(1, min),
 				       div(s, t), div(single, -1.5), div(7, -2.5), div(single, 2)
 				""", "test.lua"), -3, -3, 9007199254740993L, -3074457345618258603L, -1L,
-				(short)-3, -3.0, -3.0, 1.0f);
+				-3, -3.0, -3.0, 1.0f);
 		}
 
 		[TestMethod]

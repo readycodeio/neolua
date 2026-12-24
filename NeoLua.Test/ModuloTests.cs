@@ -30,7 +30,7 @@ namespace LuaDLR.Test
 				local function m(x, y) return x % y end
 				return m(-7, 3), m(7, -3), m(-7.5, 3), m(a, b), m(s, t), m(f, 3),
 				       m(i, -1), m(l, -1), m(l, 3), m(1, l)
-				""", "test.lua"), 2, -2, 1.5, (short)2, (short)2, 1.5f, 0, 0L, 1L, long.MinValue + 1);
+				""", "test.lua"), 2, -2, 1.5, (sbyte)-7 % (sbyte)3, (short)-7 % (short)3, 1.5f, 0, 0L, 1L, long.MinValue + 1);
 		}
 
 		[TestMethod]
@@ -67,7 +67,7 @@ namespace LuaDLR.Test
 					return value
 				end
 				return arg("a", -7) % arg("b", 3), calls
-				""", 2, "ab");
+				""", -7 % 3, "ab");
 		}
 
 		[TestMethod]

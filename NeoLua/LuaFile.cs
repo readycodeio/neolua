@@ -217,7 +217,7 @@ namespace Neo.IronLua
 				return false;
 
 			var tc = LuaEmit.GetTypeCode(v.GetType());
-			return tc >= LuaEmitTypeCode.SByte && tc <= LuaEmitTypeCode.UInt32;
+			return v is LuaInteger || tc >= LuaEmitTypeCode.SByte && tc <= LuaEmitTypeCode.UInt32;
 		} // func IsFileIndex
 
 		private object ReadFormat(object fmt)

@@ -369,6 +369,11 @@ namespace Neo.IronLua
 
 			#region -- BindGetIndex ---------------------------------------------------------
 
+			// Lua reads keep integer provenance until the value crosses into the host.
+			private static Expression ReadValue(object binder, Expression value)
+				=> binder is ILuaBinder ? value
+					: Expression.Call(typeof(LuaInteger), nameof(LuaInteger.ToClr), null, value);
+
 			public override DynamicMetaObject BindGetIndex(GetIndexBinder binder, DynamicMetaObject[] indexes)
 			{
 				if (Array.Exists(indexes, mo => !mo.HasValue))
@@ -422,7 +427,7 @@ namespace Neo.IronLua
 					restrictions = restrictions.Merge(Lua.GetMethodSignatureRestriction(null, indexes));
 				}
 
-				return new DynamicMetaObject(expr, restrictions);
+				return new DynamicMetaObject(ReadValue(binder, expr), restrictions);
 			} // func BindGetIndex
 
 			#endregion
@@ -554,7 +559,7 @@ namespace Neo.IronLua
 						default:
 							throw new ArgumentOutOfRangeException();
 					}
-					return new DynamicMetaObject(expr, restrictions);
+					return new DynamicMetaObject(ReadValue(binder, expr), restrictions);
 				}
 				else // do the call to a normal member
 				{
@@ -566,7 +571,7 @@ namespace Neo.IronLua
 						Expression.Constant(false)
 					);
 
-					return new DynamicMetaObject(expr, GetLuaTableRestriction());
+					return new DynamicMetaObject(ReadValue(binder, expr), GetLuaTableRestriction());
 				}
 			} // func BindGetMember
 
@@ -576,16 +581,13 @@ namespace Neo.IronLua
 
 			public override DynamicMetaObject BindInvoke(InvokeBinder binder, DynamicMetaObject[] args)
 			{
+				var call = Expression.Call(
+					Lua.EnsureType(Expression, typeof(LuaTable)),
+					Lua.TableCallMethodInfo,
+					Expression.NewArrayInit(typeof(object), from a in args select Lua.EnsureType(a.Expression, typeof(object)))
+				);
 				return new DynamicMetaObject(
-					Lua.EnsureType(
-						Expression.Call(
-							Lua.EnsureType(Expression, typeof(LuaTable)),
-							Lua.TableCallMethodInfo,
-							Expression.NewArrayInit(typeof(object), from a in args select Lua.EnsureType(a.Expression, typeof(object)))
-						),
-						binder.ReturnType,
-						true
-					),
+					Lua.EnsureType(ReadValue(binder, call), binder.ReturnType, true),
 					GetLuaTableRestriction().Merge(Lua.GetMethodSignatureRestriction(null, args))
 				);
 			} // func BindInvoke 
@@ -646,7 +648,7 @@ namespace Neo.IronLua
 						Expression.SwitchCase(GetDynamicCallExpression(t, binder, variableMethodExpresion, true, true, args), Expression.Constant(CallMethod.DynamicMember))
 					)
 				);
-				return new DynamicMetaObject(expr, restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args)));
+				return new DynamicMetaObject(ReadValue(binder, expr), restrictions.Merge(Lua.GetMethodSignatureRestriction(null, args)));
 			} // BindInvokeMember
 
 			#endregion
@@ -757,10 +759,10 @@ namespace Neo.IronLua
 			#region -- IEnumerable<object> ----------------------------------------------
 
 			public IEnumerator<object> GetEnumerator()
-				=> table.ArrayOnlyGetEnumerator();
+				=> table.EnumerateArray(forLua: false).GetEnumerator();
 
 			IEnumerator IEnumerable.GetEnumerator()
-				=> table.ArrayOnlyGetEnumerator();
+				=> GetEnumerator();
 
 			#endregion
 		} // class ArrayImplementation
@@ -873,7 +875,7 @@ namespace Neo.IronLua
 				{
 					for (var i = 0; i < t.entries.Length; i++)
 					{
-						if (comparerObject.Equals(t.entries[i].value))
+						if (t.entries[i].key is string && comparerObject.Equals(LuaInteger.ToClr(t.entries[i].value), value))
 							return true;
 					}
 					return false;
@@ -890,7 +892,7 @@ namespace Neo.IronLua
 					for (var i = 0; i < t.entries.Length; i++)
 					{
 						if (t.entries[i].key is string)
-							array[arrayIndex++] = t.entries[i].value;
+							array[arrayIndex++] = LuaInteger.ToClr(t.entries[i].value);
 					}
 				} // proc CopyTo
 
@@ -905,7 +907,7 @@ namespace Neo.IronLua
 							throw new InvalidOperationException("table changed");
 
 						if (t.entries[i].key is string)
-							yield return t.entries[i].value;
+							yield return LuaInteger.ToClr(t.entries[i].value);
 					}
 				} // func GetEnumerator
 
@@ -1175,7 +1177,7 @@ namespace Neo.IronLua
 			{
 				var converted = Lua.RtConvertValue(value, pi.PropertyType);
 				if (LuaStruct.CanHoldBox(pi.PropertyType))
-					LuaEmit.CheckObject(converted, null);
+					converted = LuaEmit.CheckObject(converted, null);
 				pi.SetValue(table, converted, null);
 			}
 
@@ -1269,6 +1271,7 @@ namespace Neo.IronLua
 			private readonly Type type;
 			private readonly LuaTableDefine[] defines = null;
 			public bool OverridesOnIndex { get; }
+			public bool OverridesOnNewIndex { get; }
 
 			#region -- Ctor/Dtor --------------------------------------------------------
 
@@ -1277,6 +1280,8 @@ namespace Neo.IronLua
 				this.type = type;
 				OverridesOnIndex = type.GetMethod(nameof(OnIndex), BindingFlags.Instance | BindingFlags.NonPublic,
 					null, new[] { typeof(object) }, null)?.DeclaringType != typeof(LuaTable);
+				OverridesOnNewIndex = type.GetMethod(nameof(OnNewIndex), BindingFlags.Instance | BindingFlags.NonPublic,
+					null, new[] { typeof(object), typeof(object) }, null)?.DeclaringType != typeof(LuaTable);
 
 				// collect the type information
 				var collected = new List<LuaCollectedMember>();
@@ -1940,7 +1945,7 @@ namespace Neo.IronLua
 				else
 				{
 					if (!rawSet)
-						OnNewIndex(memberName, value); // __newindex will take care
+						DispatchNewIndex(memberName, value); // __newindex will take care
 					return indexNotFound; // unknown index
 				}
 			}
@@ -1959,7 +1964,7 @@ namespace Neo.IronLua
 
 				return entryIndex;
 			}
-			else if (rawSet || !OnNewIndex(memberName, value)) // key will be added
+			else if (rawSet || !DispatchNewIndex(memberName, value)) // key will be added
 			{
 				// insert the value
 				memberCount++;
@@ -1984,7 +1989,7 @@ namespace Neo.IronLua
 					classDefinition[entryIndex].setValue(this, value); // direct properties have to handle OnPropertyChanged on her own
 					return false;
 				default:
-					if (key == null || entries[entryIndex].value != null || !OnNewIndex(key, value))
+					if (key == null || entries[entryIndex].value != null || !DispatchNewIndex(key, value))
 					{
 						entries[entryIndex].SetValue(value, markAsMethod);
 						return true;
@@ -2000,6 +2005,9 @@ namespace Neo.IronLua
 		/// <param name="rawGet">Is OnIndex called, if no member exists.</param>
 		/// <returns>The value or <c>null</c></returns>
 		public object GetMemberValue(string memberName, bool ignoreCase = false, bool rawGet = false)
+			=> LuaInteger.ToClr(GetMemberValueCore(memberName, ignoreCase, rawGet));
+
+		internal object GetMemberValueCore(string memberName, bool ignoreCase = false, bool rawGet = false)
 		{
 			if (memberName == null)
 				return null;
@@ -2011,7 +2019,7 @@ namespace Neo.IronLua
 				if (rawGet)
 					return null;
 				else
-					return OnIndex(memberName);
+					return DispatchIndex(memberName);
 			}
 			else if (entryIndex < classDefinition.Count)
 			{
@@ -2026,13 +2034,13 @@ namespace Neo.IronLua
 			switch (classDefinition[entryIndex].mode)
 			{
 				case LuaTableDefineMode.Default:
-					return (entries[entryIndex].value ?? classDefinition[entryIndex].getValue(this)) ?? (rawGet ? null : OnIndex(key));
+					return (entries[entryIndex].value ?? classDefinition[entryIndex].getValue(this)) ?? (rawGet ? null : DispatchIndex(key));
 
 				case LuaTableDefineMode.Direct:
-					return classDefinition[entryIndex].getValue(this) ?? (rawGet ? null : OnIndex(key));
+					return classDefinition[entryIndex].getValue(this) ?? (rawGet ? null : DispatchIndex(key));
 
 				default:
-					return entries[entryIndex].value ?? (rawGet ? null : OnIndex(key));
+					return entries[entryIndex].value ?? (rawGet ? null : DispatchIndex(key));
 			}
 		} // func GetClassMemberValue
 
@@ -2103,7 +2111,7 @@ namespace Neo.IronLua
 					if (oldValue == null)
 					{
 						if (!rawSet)
-							OnNewIndex(originalKey ?? index, null);
+							DispatchNewIndex(originalKey ?? index, null);
 					}
 					else
 					{
@@ -2117,7 +2125,7 @@ namespace Neo.IronLua
 				}
 				else if (rawSet // always set a value
 					|| oldValue != null // reset the value
-					|| !OnNewIndex(originalKey ?? index, value)) // no value, notify __newindex to set the array element
+					|| !DispatchNewIndex(originalKey ?? index, value)) // no value, notify __newindex to set the array element
 				{
 					if (oldValue == null)
 						count++;
@@ -2168,7 +2176,7 @@ namespace Neo.IronLua
 			}
 			else if (arrayIndex == arrayLength && value != null) // enlarge array part
 			{
-				if (rawSet || !OnNewIndex(originalKey ?? index, value))
+				if (rawSet || !DispatchNewIndex(originalKey ?? index, value))
 				{
 					// create a new enlarged array
 					var newArray = new object[NextArraySize(arrayList.Length, 0)];
@@ -2194,7 +2202,7 @@ namespace Neo.IronLua
 					else
 						entries[entryIndex].value = value; // replacing a value keeps iterators valid
 				}
-				else if ((rawSet || !OnNewIndex(originalKey ?? index, value)) && value != null)
+				else if ((rawSet || !DispatchNewIndex(originalKey ?? index, value)) && value != null)
 					InsertValue(index, hashCode, value, false);
 			}
 
@@ -2206,17 +2214,22 @@ namespace Neo.IronLua
 		/// <param name="rawGet">Is OnIndex called, if no index exists.</param>
 		/// <returns></returns>
 		public object GetArrayValue(int index, bool rawGet = false)
+			=> LuaInteger.ToClr(GetArrayValueCore(index, rawGet));
+
+		internal object GetArrayValueCore(int index, bool rawGet = false)
 			=> GetArrayValue(index, rawGet, null);
 
-		private object GetArrayValue(int index, bool rawGet, object originalKey)
+		private object GetArrayValue(int index, bool rawGet, object originalKey, bool luaIndex = false)
 		{
+			// Materialize a generated Lua key only when an __index handler can see it.
+			object IndexKey() => originalKey ?? (luaIndex ? (object)new LuaInteger(index) : index);
 			var arrayIndex = index - 1;
 			if (unchecked((uint)arrayIndex < arrayList.Length)) // part of array
 			{
 				if (rawGet || arrayIndex < arrayLength)
 					return arrayList[arrayIndex];
 				else
-					return arrayList[arrayIndex] ?? OnIndex(originalKey ?? index);
+					return arrayList[arrayIndex] ?? DispatchIndex(IndexKey());
 			}
 			else // check the hash part
 			{
@@ -2226,7 +2239,7 @@ namespace Neo.IronLua
 				else if (rawGet) // get the default value
 					return null;
 				else // ask for a value
-					return OnIndex(originalKey ?? index);
+					return DispatchIndex(IndexKey());
 			}
 		} // func GetArrayValue
 
@@ -2253,11 +2266,11 @@ namespace Neo.IronLua
 			for (var i = 0; i < entries.Length; i++)
 			{
 				if (entries[i].key is string member)
-					array[arrayIndex++] = new KeyValuePair<string, object>(member, entries[i].value);
+					array[arrayIndex++] = new KeyValuePair<string, object>(member, LuaInteger.ToClr(entries[i].value));
 			}
 		} // proc MembersCopyTo
 
-		private IEnumerator<KeyValuePair<string, object>> MembersGetEnumerator()
+		internal IEnumerator<KeyValuePair<string, object>> MembersGetEnumerator(bool forLua = false)
 		{
 			var version = this.version;
 			for (var i = 0; i < entries.Length; i++)
@@ -2267,11 +2280,8 @@ namespace Neo.IronLua
 
 				if (entries[i].key is string member)
 				{
-					yield return new KeyValuePair<string, object>(member,
-						i < classDefinition.Count
-							? GetClassMemberValue(i, member, true)
-							: entries[i].value
-					);
+					var value = i < classDefinition.Count ? GetClassMemberValue(i, member, true) : entries[i].value;
+					yield return new KeyValuePair<string, object>(member, forLua ? value : LuaInteger.ToClr(value));
 				}
 			}
 		} // func MembersGetEnumerator
@@ -2296,7 +2306,12 @@ namespace Neo.IronLua
 		/// <param name="value"></param>
 		/// <returns></returns>
 		private int ArrayOnlyIndexOf(object value)
-			=> Array.IndexOf(arrayList, value, 0, arrayLength);
+		{
+			for (var i = 0; i < arrayLength; i++)
+				if (comparerObject.Equals(LuaInteger.ToClr(arrayList[i]), value))
+					return i;
+			return -1;
+		}
 
 		private int ArrayOnlyAdd(object value)
 		{
@@ -2335,12 +2350,14 @@ namespace Neo.IronLua
 			if (arrayIndex + arrayLength > array.Length)
 				throw new ArgumentOutOfRangeException();
 
-			Array.Copy(arrayList, 0, array, arrayIndex, arrayLength);
+			for (var i = 0; i < arrayLength; i++)
+				array.SetValue(LuaInteger.ToClr(arrayList[i]), arrayIndex++);
 		} // proc ArrayOnlyCopyTo
 
 		private void ArrayOnlyClear()
 		{
 			Array.Clear(arrayList, 0, arrayLength);
+			count -= arrayLength;
 			arrayLength = 0;
 			version++;
 		} // ArrayOnlyClear
@@ -2354,7 +2371,7 @@ namespace Neo.IronLua
 
 			Array.Copy(arrayList, index + 1, arrayList, index, arrayLength - index - 1);
 			arrayList[--arrayLength] = null;
-
+			count--;
 			version++;
 		} // func ArrayOnlyRemoveAt
 
@@ -2370,7 +2387,9 @@ namespace Neo.IronLua
 				return false;
 		} // func ArrayOnlyRemove
 
-		private IEnumerator<object> ArrayOnlyGetEnumerator()
+		internal IEnumerable<object> LuaArrayValues => EnumerateArray(forLua: true);
+
+		private IEnumerable<object> EnumerateArray(bool forLua)
 		{
 			var version = this.version;
 			for (var i = 0; i < arrayLength; i++)
@@ -2378,15 +2397,15 @@ namespace Neo.IronLua
 				if (version != this.version)
 					throw new InvalidOperationException();
 
-				yield return arrayList[i];
+				yield return forLua ? arrayList[i] : LuaInteger.ToClr(arrayList[i]);
 			}
-		} // func ArrayOnlyGetEnumerator
+		} // func EnumerateArray
 
 		private object ArrayOnlyGetIndex(int index)
 		{
 			if (index >= 0 && index >= arrayLength)
 				throw new ArgumentOutOfRangeException();
-			return arrayList[index];
+			return LuaInteger.ToClr(arrayList[index]);
 		} // func ArrayOnlyGetIndex
 
 		private void ArrayOnlySetIndex(int index, object value)
@@ -2427,6 +2446,7 @@ namespace Neo.IronLua
 				case short s: index = s; return true;
 				case ushort s: index = s; return true;
 				case uint u: integer = u; break;
+				case LuaInteger lua: integer = lua.Value; break;
 				case long l: integer = l; break;
 				case ulong u when u <= long.MaxValue:
 					integer = (long)u;
@@ -2480,7 +2500,7 @@ namespace Neo.IronLua
 		{
 			if (key == null)
 			{
-				if (rawSet || !OnNewIndex(key, value))
+				if (rawSet || !DispatchNewIndex(key, value))
 					throw new LuaRuntimeException("table index is nil", 0, true);
 				return value;
 			}
@@ -2502,7 +2522,7 @@ namespace Neo.IronLua
 					else
 						entries[index].value = value;
 				}
-				else if (rawSet || !OnNewIndex(key, value))
+				else if (rawSet || !DispatchNewIndex(key, value))
 				{
 					if (hashKey is double d && double.IsNaN(d))
 						throw new LuaRuntimeException("table index is NaN", 0, true);
@@ -2544,18 +2564,21 @@ namespace Neo.IronLua
 		/// <param name="rawGet">Is OnIndex called, if no key exists.</param>
 		/// <returns>The value or <c>null</c>.</returns>
 		public object GetValue(object key, bool rawGet = false)
+			=> LuaInteger.ToClr(GetValueCore(key, rawGet));
+
+		internal object GetValueCore(object key, bool rawGet = false)
 		{
 			if (key == null)
 				return null;
 			else if (TryGetIndex(key, out var index, out var hashKey))
 				return GetArrayValue(index, rawGet, key);
 			else if (key is string memberKey)
-				return GetMemberValue(memberKey, false, rawGet);
+				return GetMemberValueCore(memberKey, false, rawGet);
 			else
 			{
 				index = FindKey(hashKey, GetKeyHashCode(hashKey));
 				if (index < 0)
-					return rawGet ? null : OnIndex(key);
+					return rawGet ? null : DispatchIndex(key);
 				else
 					return entries[index].value;
 			}
@@ -2566,11 +2589,14 @@ namespace Neo.IronLua
 		/// <param name="rawGet">Is OnIndex called, if no key exists.</param>
 		/// <returns>Value</returns>
 		public object GetValue(object[] keyList, bool rawGet = false)
+			=> LuaInteger.ToClr(GetValueCore(keyList, rawGet));
+
+		internal object GetValueCore(object[] keyList, bool rawGet)
 			=> GetValue(keyList, 0, rawGet);
 
 		private object GetValue(object[] keyList, int index, bool rawGet)
 		{
-			var o = GetValue(keyList[index], rawGet);
+			var o = GetValueCore(keyList[index], rawGet);
 
 			if (index == keyList.Length - 1)
 				return o;
@@ -2682,7 +2708,7 @@ namespace Neo.IronLua
 			var entryIndex = FindKey(memberName, GetMemberHashCode(memberName), ignoreCase);
 			if (entryIndex < 0)
 			{
-				method = rawGet ? null : OnIndex(memberName);
+				method = rawGet ? null : DispatchIndex(memberName);
 				memberCall = (method as ILuaMethod)?.IsMemberCall ?? false;
 			}
 			else
@@ -2798,7 +2824,7 @@ namespace Neo.IronLua
 						}
 
 					default:
-						return new LuaResult(method);
+						return new LuaResult(LuaInteger.ToClr(method));
 				}
 			}
 			catch (TargetInvocationException e)
@@ -2882,14 +2908,14 @@ namespace Neo.IronLua
 			{
 				var entryIndex = FindKey(field.Name, GetMemberHashCode(field.Name));
 				if (entryIndex >= 0)
-					field.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, field.FieldType, module));
+					field.SetValue(obj, Lua.RtConvertValue(LuaInteger.ToClr(entries[entryIndex].value), field.FieldType, module));
 			}
 
 			foreach (var property in properties)
 			{
 				var entryIndex = FindKey(property.Name, GetMemberHashCode(property.Name));
 				if (entryIndex >= 0)
-					property.SetValue(obj, Lua.RtConvertValue(entries[entryIndex].value, property.PropertyType, module), null);
+					property.SetValue(obj, Lua.RtConvertValue(LuaInteger.ToClr(entries[entryIndex].value), property.PropertyType, module), null);
 			}
 
 			return obj;
@@ -2911,7 +2937,7 @@ namespace Neo.IronLua
 						// __call can itself be the protected target. Keep its original
 						// stack visible to xpcall and support arbitrary argument counts.
 						var result = key == "__call" ? InvokeDirect(o, args) : RtInvokeSite(o, args);
-						r = (TRETURN)Lua.RtConvertValue(result, typeof(TRETURN));
+						r = (TRETURN)Lua.RtConvertValue(result, typeof(TRETURN), null);
 						return true;
 					}
 					if (raise)
@@ -3090,7 +3116,7 @@ namespace Neo.IronLua
 
 				if (handler is LuaTable target)
 				{
-					var value = target.GetValue(key, rawGet: true);
+					var value = target.GetValueCore(key, rawGet: true);
 					if (value != null)
 						return value;
 					if (target.classDefinition.OverridesOnIndex)
@@ -3098,7 +3124,7 @@ namespace Neo.IronLua
 						// A host override may call base.OnIndex and reenter this chain.
 						if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
 							break;
-						return target.OnIndex(key);
+						return target.OnIndex(LuaInteger.ToClr(key));
 					}
 					table = target;
 					continue;
@@ -3106,11 +3132,20 @@ namespace Neo.IronLua
 
 				if (!Lua.RtInvokeable(handler))
 					throw new LuaRuntimeException($"attempt to index a {LuaGlobal.LuaTypeTest(handler)} value", 1, true);
-				return table.InvokeDirect(handler, new[] { table, key })[0];
+				return table.InvokeDirect(handler, new[] { table, key }).Raw(0);
 			}
 
 			throw new LuaRuntimeException("'__index' chain too long; possible loop", 1, true);
 		} // func OnIndex
+
+		// Lua metamethods need the original numeric kind. Only project values for CLR overrides.
+		private object DispatchIndex(object key)
+			=> OnIndex(classDefinition.OverridesOnIndex ? LuaInteger.ToClr(key) : key);
+
+		private bool DispatchNewIndex(object key, object value)
+			=> classDefinition.OverridesOnNewIndex
+				? OnNewIndex(LuaInteger.ToClr(key), LuaInteger.ToClr(value))
+				: OnNewIndex(key, value);
 
 		/// <summary></summary>
 		/// <param name="key"></param>
@@ -3137,7 +3172,7 @@ namespace Neo.IronLua
 
 				if (handler is LuaTable target)
 				{
-					if (target.GetValue(key, rawGet: true) != null)
+					if (target.GetValueCore(key, rawGet: true) != null)
 					{
 						target.SetValue(key, value, rawSet: true);
 						return true;
@@ -3274,19 +3309,19 @@ namespace Neo.IronLua
 			{
 				for (var i = 0; i < t.arrayList.Length; i++)
 				{
-					if (t.arrayList[i] != null && comparerObject.Equals(t.arrayList[i], value))
+					if (t.arrayList[i] != null && comparerObject.Equals(LuaInteger.ToClr(t.arrayList[i]), value))
 						return true;
 				}
 
 				for (var i = 0; i < t.classDefinition.Count; i++)
 				{
-					if (comparerObject.Equals(t.GetClassMemberValue(i, t.entries[i].key, true), value))
+					if (comparerObject.Equals(LuaInteger.ToClr(t.GetClassMemberValue(i, t.entries[i].key, true)), value))
 						return true;
 				}
 
 				for (var i = t.classDefinition.Count; i < t.entries.Length; i++)
 				{
-					if (t.entries[i].IsLive && comparerObject.Equals(t.entries[i].value, value))
+					if (t.entries[i].IsLive && comparerObject.Equals(LuaInteger.ToClr(t.entries[i].value), value))
 						return true;
 				}
 
@@ -3304,18 +3339,18 @@ namespace Neo.IronLua
 				for (var i = 0; i < t.arrayList.Length; i++)
 				{
 					if (t.arrayList[i] != null)
-						array[arrayIndex++] = t.arrayList[i];
+						array[arrayIndex++] = LuaInteger.ToClr(t.arrayList[i]);
 				}
 
 				for (var i = 0; i < t.classDefinition.Count; i++)
 				{
-					array[arrayIndex++] = t.GetClassMemberValue(i, t.entries[i].key, true);
+					array[arrayIndex++] = LuaInteger.ToClr(t.GetClassMemberValue(i, t.entries[i].key, true));
 				}
 
 				for (var i = t.classDefinition.Count; i < t.entries.Length; i++)
 				{
 					if (t.entries[i].IsLive)
-						array[arrayIndex++] = t.entries[i].value;
+						array[arrayIndex++] = LuaInteger.ToClr(t.entries[i].value);
 				}
 			} // proc CopyTo
 
@@ -3331,7 +3366,7 @@ namespace Neo.IronLua
 						throw new InvalidOperationException("table changed");
 
 					if (t.arrayList[i] != null)
-						yield return t.arrayList[i];
+						yield return LuaInteger.ToClr(t.arrayList[i]);
 				}
 
 				for (var i = 0; i < t.classDefinition.Count; i++)
@@ -3339,7 +3374,7 @@ namespace Neo.IronLua
 					if (version != t.version)
 						throw new InvalidOperationException("table changed");
 
-					yield return t.GetClassMemberValue(i, t.entries[i].key, true);
+					yield return LuaInteger.ToClr(t.GetClassMemberValue(i, t.entries[i].key, true));
 				}
 
 				for (var i = t.classDefinition.Count; i < t.entries.Length; i++)
@@ -3348,7 +3383,7 @@ namespace Neo.IronLua
 						throw new InvalidOperationException("table changed");
 
 					if (t.entries[i].IsLive)
-						yield return t.entries[i].value;
+						yield return LuaInteger.ToClr(t.entries[i].value);
 				}
 			} // func GetEnumerator
 
@@ -3434,14 +3469,14 @@ namespace Neo.IronLua
 
 		/// <summary>Returns the next key, or null on exhaustion or an invalid cursor.</summary>
 		public object NextKey(object next)
-			=> TryNext(next, out var key, out _) ? key : null;
+			=> TryNext(next, out var key, out _) ? LuaInteger.ToClr(key) : null;
 
 		// False means an invalid cursor. A valid cursor at the end yields a nil key.
 		internal bool TryNext(object next, out object key, out object value)
 		{
 			key = value = null;
 			// A cursor must keep its Lua type, but can use a different CLR width.
-			if (next is long or uint or ulong or short or ushort or byte or sbyte)
+			if (next is LuaInteger or long or uint or ulong or short or ushort or byte or sbyte)
 				next = TryGetIndex(next, out var index, out var hashKey) ? index : hashKey;
 			else if (next is float f)
 				next = (double)f;
@@ -3457,7 +3492,7 @@ namespace Neo.IronLua
 				{
 					if (arrayList[i] == null)
 						continue;
-					key = i + 1;
+					key = new LuaInteger(i + 1);
 					value = arrayList[i];
 					return true;
 				}
@@ -3477,7 +3512,12 @@ namespace Neo.IronLua
 				value = i < classDefinition.Count ? GetClassMemberValue(i, null, true) : entries[i].value;
 				if (value == null)
 					continue;
-				key = entries[i].keyOrCursor;
+				key = entries[i].keyOrCursor switch
+				{
+					int small => new LuaInteger(small),
+					long wide => new LuaInteger(wide),
+					var other => other
+				};
 				break;
 			}
 			return true;
@@ -3528,7 +3568,7 @@ namespace Neo.IronLua
 			for (var i = 0; i < arrayList.Length; i++)
 			{
 				if (arrayList[i] != null)
-					array[arrayIndex++] = new KeyValuePair<object, object>(i + 1, arrayList[i]);
+					array[arrayIndex++] = new KeyValuePair<object, object>(i + 1, LuaInteger.ToClr(arrayList[i]));
 			}
 
 			// copy the class part
@@ -3536,14 +3576,14 @@ namespace Neo.IronLua
 			{
 				object value = GetClassMemberValue(i, null, true);
 				if (value != null)
-					array[arrayIndex++] = new KeyValuePair<object, object>(entries[i].key, value);
+					array[arrayIndex++] = new KeyValuePair<object, object>(entries[i].key, LuaInteger.ToClr(value));
 			}
 
 			// copy the  hash part
 			for (var i = classDefinition.Count; i < entries.Length; i++)
 			{
 				if (entries[i].IsLive)
-					array[arrayIndex++] = new KeyValuePair<object, object>(entries[i].key, entries[i].value);
+					array[arrayIndex++] = new KeyValuePair<object, object>(entries[i].key, LuaInteger.ToClr(entries[i].value));
 			}
 		} // proc ICollection<KeyValuePair<object, object>>.CopyTo
 
@@ -3557,6 +3597,9 @@ namespace Neo.IronLua
 		/// <summary></summary>
 		/// <returns></returns>
 		public IEnumerator<KeyValuePair<object, object>> GetEnumerator()
+			=> EnumerateEntries(forLua: false).GetEnumerator();
+
+		private IEnumerable<KeyValuePair<object, object>> EnumerateEntries(bool forLua)
 		{
 			int iVersion = this.version;
 
@@ -3567,7 +3610,7 @@ namespace Neo.IronLua
 					throw new InvalidOperationException();
 
 				if (arrayList[i] != null)
-					yield return new KeyValuePair<object, object>(i + 1, arrayList[i]);
+					yield return new KeyValuePair<object, object>(i + 1, forLua ? arrayList[i] : LuaInteger.ToClr(arrayList[i]));
 			}
 
 			// enumerate the class part
@@ -3578,7 +3621,7 @@ namespace Neo.IronLua
 
 				object value = GetClassMemberValue(i, null, true);
 				if (value != null)
-					yield return new KeyValuePair<object, object>(entries[i].key, value);
+					yield return new KeyValuePair<object, object>(entries[i].key, forLua ? value : LuaInteger.ToClr(value));
 			}
 
 			// enumerate the hash part
@@ -3588,7 +3631,7 @@ namespace Neo.IronLua
 					throw new InvalidOperationException();
 
 				if (entries[i].IsLive)
-					yield return new KeyValuePair<object, object>(entries[i].key, entries[i].value);
+					yield return new KeyValuePair<object, object>(entries[i].key, forLua ? entries[i].value : LuaInteger.ToClr(entries[i].value));
 			}
 		} // func IEnumerator<KeyValuePair<object, object>>
 
@@ -3626,7 +3669,7 @@ namespace Neo.IronLua
 		/// <summary>The actual metatable. The Lua key __metatable is ordinary table data.</summary>
 		public LuaTable MetaTable { get => metaTable; set => metaTable = value; }
 
-		internal object MetaTableProtection => metaTable?.GetMemberValue(csMetaTable, rawGet: true);
+		internal object MetaTableProtection => metaTable?.GetMemberValueCore(csMetaTable, rawGet: true);
 
 		internal LuaTable ShallowClone()
 		{
@@ -3665,6 +3708,31 @@ namespace Neo.IronLua
 
 		#region -- Table Manipulation ---------------------------------------------------
 
+		// Lua library calls retain stored values and generate Lua integer keys.
+		// The public CLR methods below expose compact integers instead.
+		internal static class LuaFunctions
+		{
+			public static string concat([LuaArgumentList] params object[] args)
+			{
+				if (args.Length == 0)
+					throw ConcatArgumentError(1, "table expected, got no value");
+
+				return ConcatCore(args[0], args.ElementAtOrDefault(1), args.ElementAtOrDefault(2), args.ElementAtOrDefault(3), forLua: true);
+			}
+
+			public static void move(LuaTable t1, int f, int e, int t, LuaTable t2 = null)
+				=> MoveCore(t1, f, e, t, t2 ?? t1, forLua: true);
+
+			public static object remove(LuaTable t, int? pos = null)
+				=> RemoveCore(t, pos ?? t.Length);
+
+			public static LuaResult unpack(LuaTable t, object i = null, object j = null)
+				=> UnpackCore(t, i, j, forLua: true);
+
+			public static LuaResult collect(LuaTable t, int i = 1, int? j = null)
+				=> new LuaResult(LuaResult.CopyMode.None, CollectRange(t, i, j ?? t.Length, LuaResult.Empty.Values, forLua: true));
+		}
+
 		#region -- concat --
 
 		/// <summary>Concatenates consecutive strings and numbers using Lua's range and type checks.</summary>
@@ -3674,14 +3742,6 @@ namespace Neo.IronLua
 		/// <summary>Concatenates values across the full signed Lua integer range.</summary>
 		public static string concat(LuaTable t, string sep, long? i, long? j = null)
 			=> ConcatCore(t, sep, i, j);
-
-		internal static string LuaConcat([LuaArgumentList] params object[] args)
-		{
-			if (args.Length == 0)
-				throw ConcatArgumentError(1, "table expected, got no value");
-
-			return ConcatCore(args[0], args.ElementAtOrDefault(1), args.ElementAtOrDefault(2), args.ElementAtOrDefault(3));
-		}
 
 		private static LuaRuntimeException ConcatArgumentError(int position, string reason)
 			=> new LuaRuntimeException($"bad argument #{position} to 'table.concat' ({reason})", 1, true);
@@ -3719,7 +3779,7 @@ namespace Neo.IronLua
 			return digits.Contains('.') || digits.Contains('e') ? digits : digits + ".0";
 		}
 
-		private static string ConcatCore(object table, object separator, object start, object end)
+		private static string ConcatCore(object table, object separator, object start, object end, bool forLua = false)
 		{
 			if (table is not LuaTable t)
 				throw ConcatArgumentError(1, $"table expected, got {LuaGlobal.LuaTypeTest(table)}");
@@ -3740,7 +3800,9 @@ namespace Neo.IronLua
 			var result = new StringBuilder();
 			for (var i = first; ; i++)
 			{
-				var value = i is >= int.MinValue and <= int.MaxValue ? t.GetArrayValue((int)i) : t.GetValue(i);
+				var value = i is >= int.MinValue and <= int.MaxValue
+					? t.GetArrayValue((int)i, false, null, forLua)
+					: t.GetValueCore(forLua ? (object)new LuaInteger(i) : i);
 				var part = ConcatString(value)
 					?? throw new LuaRuntimeException($"invalid value ({LuaGlobal.LuaTypeTest(value)}) at index {i} in table for 'concat'", 1, true);
 				result.Append(part);
@@ -3802,6 +3864,9 @@ namespace Neo.IronLua
 		/// <param name="t"></param>
 		/// <param name="t2"></param>
 		public static void move(LuaTable t1, int f, int e, int t, LuaTable t2)
+			=> MoveCore(t1, f, e, t, t2, forLua: false);
+
+		private static void MoveCore(LuaTable t1, int f, int e, int t, LuaTable t2, bool forLua)
 		{
 			if (f < 0)
 				throw new ArgumentOutOfRangeException(nameof(f));
@@ -3811,7 +3876,11 @@ namespace Neo.IronLua
 				return;
 
 			while (f < e)
-				t2[t++] = t1[f++];
+			{
+				var value = t1.GetArrayValue(f++, false, null, forLua);
+				t2.SetArrayValue(t, value, false, forLua ? (object)new LuaInteger(t) : null);
+				t++;
+			}
 		} // proc move
 
 		#endregion
@@ -3825,7 +3894,7 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public static LuaTable merge(LuaTable targetTable, LuaTable mergeTable, bool overwrite = true)
 		{
-			foreach (var kv in mergeTable)
+			foreach (var kv in mergeTable.EnumerateEntries(forLua: true))
 			{
 				if (kv.Value is LuaTable m)
 				{
@@ -3853,7 +3922,7 @@ namespace Neo.IronLua
 		public static LuaTable pack([LuaArgumentList] params object[] values)
 		{
 			var t = new LuaTable(values);
-			t.SetMemberValueIntern("n", values.Length, false, true, false, false); // set the element count, because it can be different
+			t.SetMemberValueIntern("n", new LuaInteger(values.Length), false, true, false, false); // set the element count, because it can be different
 			return t;
 		} // func pack
 
@@ -3882,29 +3951,17 @@ namespace Neo.IronLua
 		/// <param name="t"></param>
 		/// <param name="pos"></param>
 		public static object remove(LuaTable t, int pos)
+			=> LuaInteger.ToClr(RemoveCore(t, pos));
+
+		private static object RemoveCore(LuaTable t, int pos)
 		{
-			object r;
-			int index;
-			if (IsIndexKey(pos, out index))
-			{
-				if (index >= 1 && index <= t.arrayLength)  // remove the element and shift the follower
-				{
-					r = t.arrayList[index - 1];
-					t.ArrayOnlyRemoveAt(index - 1);
-				}
-				else
-				{
-					r = t.GetArrayValue(index, true);
-					t.SetArrayValue(index, null, true); // just remove the element
-				}
-			}
+			var value = t.GetArrayValueCore(pos, true);
+			if (pos >= 1 && pos <= t.arrayLength)
+				t.ArrayOnlyRemoveAt(pos - 1);
 			else
-			{
-				r = t.GetValue(pos, true);
-				t.SetValue(pos, null, true); // just remove the key
-			}
-			return r;
-		} // proc remove
+				t.SetArrayValue(pos, null, true);
+			return value;
+		}
 
 		#endregion
 
@@ -3923,27 +3980,50 @@ namespace Neo.IronLua
 				this.compare = compare;
 			} // ctor
 
+			private static int CompareIntegerToFloat(long integer, double number)
+			{
+				if (LuaEmit.Ordered(integer, number, ExpressionType.LessThan))
+					return -1;
+				return LuaEmit.Ordered(integer, number, ExpressionType.GreaterThan) ? 1 : 0;
+			}
+
+			private static int CompareValues(object x, object y)
+			{
+				if (x is string left && y is string right)
+					return LuaString.Compare(left, right);
+				if (x is LuaInteger or int or long)
+				{
+					if (y is LuaInteger or int or long)
+						return Convert.ToInt64(x).CompareTo(Convert.ToInt64(y));
+					if (y is double or float)
+						return CompareIntegerToFloat(Convert.ToInt64(x), Convert.ToDouble(y));
+				}
+				if (x is double or float && y is LuaInteger or int or long)
+					return -CompareIntegerToFloat(Convert.ToInt64(y), Convert.ToDouble(x));
+				return Comparer<object>.Default.Compare(x, y);
+			}
+
 			public int Compare(object x, object y)
 			{
 				if (compare == null)
-					return x is string left && y is string right
-						? LuaString.Compare(left, right)
-						: Comparer<object>.Default.Compare(x, y);
+					return CompareValues(x, y);
 				else
 				{
 					// Call the comparer
 					var r = t.RtInvokeSite(compare, x, y);
 					if (r is LuaResult result)
-						r = result[0];
+						r = result.Raw(0);
 
 					// check the value
-					if (r is int i)
+					if (r is LuaInteger integer)
+						return Math.Sign(integer.Value);
+					else if (r is int i)
 						return i;
 					else if (r is bool b)
 						return b ? -1 : 1;
 					else if ((bool)Lua.RtConvertValue(r, typeof(bool)))
 						return -1;
-					else if (Comparer<object>.Default.Compare(x, y) == 0)
+					else if (CompareValues(x, y) == 0)
 						return 0;
 					else
 						return 1;
@@ -3972,7 +4052,7 @@ namespace Neo.IronLua
 		/// <param name="i"></param>
 		/// <returns></returns>
 		public static LuaResult unpack(LuaTable t, object i)
-			=> unpack(t, i is int index ? index : 1, t.Length);
+			=> unpack(t, i, t.Length);
 
 		/// <summary>Returns the elements from the given table.</summary>
 		/// <param name="t"></param>
@@ -3980,24 +4060,20 @@ namespace Neo.IronLua
 		/// <param name="j"></param>
 		/// <returns></returns>
 		public static LuaResult unpack(LuaTable t, object i, object j)
-			=> new LuaResult(LuaResult.CopyMode.None, unpack(t, i is int index ? index : 1, j is int length ? length : t.Length, LuaResult.Empty.Values));
+			=> UnpackCore(t, i, j, forLua: false);
 
-		/// <summary>Returns the elements from the given table as a sequence.</summary>
-		/// <param name="t"></param>
-		/// <param name="i"></param>
-		/// <param name="j"></param>
-		/// <param name="empty">Return value for empty lists</param>
-		/// <returns></returns>
-		private static T[] unpack<T>(LuaTable t, int i, int j, T[] empty)
+		private static LuaResult UnpackCore(LuaTable t, object i, object j, bool forLua)
 		{
-			if (j < i)
-				return empty;
+			var first = IsIndexKey(i, out var start) ? start : 1;
+			var last = IsIndexKey(j, out var end) ? end : t.Length;
+			if (last < first)
+				return LuaResult.Empty;
 
-			T[] list = new T[j - i + 1];
-			for (int k = 0; k < list.Length; k++)
-				list[k] = (T)Lua.RtConvertValue(t[k + i], typeof(T));
+			var list = new object[last - first + 1];
+			for (var k = 0; k < list.Length; k++)
+				list[k] = forLua ? t.GetArrayValue(k + first, false, null, luaIndex: true) : t.GetArrayValue(k + first);
 
-			return list;
+			return new LuaResult(LuaResult.CopyMode.None, list);
 		} // func unpack
 
 		#endregion
@@ -4032,10 +4108,12 @@ namespace Neo.IronLua
 		/// <param name="empty">Return value for empty lists</param>
 		/// <returns></returns>
 		public static T[] collect<T>(LuaTable t, int i, int j, T[] empty)
-			=> CollectRange(t, i, j, empty);
+			=> CollectRange(t, i, j, empty, forLua: false);
 
-		private static T[] CollectRange<T>(LuaTable t, long i, long j, T[] empty)
+		private static T[] CollectRange<T>(LuaTable t, long i, long j, T[] empty, bool forLua)
 		{
+			T GetValue(object value) => (T)Lua.RtConvertValue(forLua ? value : LuaInteger.ToClr(value), typeof(T), null);
+
 			if (j < i)
 				return empty;
 
@@ -4047,7 +4125,7 @@ namespace Neo.IronLua
 				// convert the values
 				int iLength = list.Length;
 				for (int k = 0; k < iLength; k++)
-					list[k] = (T)Lua.RtConvertValue(t.arrayList[(int)i + k - 1], typeof(T));
+					list[k] = GetValue(t.arrayList[(int)i + k - 1]);
 
 				return list;
 			}
@@ -4063,7 +4141,7 @@ namespace Neo.IronLua
 					int idxEnd = (int)Math.Min(t.arrayList.Length, j) - 1;
 					for (int k = idxStart; k <= idxEnd; k++)
 						if (t.arrayList[k] != null)
-							indexList.Add(new KeyValuePair<long, T>(k + 1, (T)Lua.RtConvertValue(t.arrayList[k], typeof(T))));
+							indexList.Add(new KeyValuePair<long, T>(k + 1, GetValue(t.arrayList[k])));
 				}
 
 				// scan hash part
@@ -4074,7 +4152,7 @@ namespace Neo.IronLua
 					{
 						long index = key is int n ? n : (long)key;
 						if (index >= i && index <= j)
-							indexList.Add(new KeyValuePair<long, T>(index, (T)Lua.RtConvertValue(t.entries[k].value, typeof(T))));
+							indexList.Add(new KeyValuePair<long, T>(index, GetValue(t.entries[k].value)));
 					}
 				}
 

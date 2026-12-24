@@ -2084,7 +2084,7 @@ namespace Neo.IronLua
 					return binder.Defer(indexes);
 
 				// Access the normal index
-				if (indexes.Length == 1 && indexes[0].LimitType == typeof(int))
+				if (indexes.Length == 1 && (indexes[0].LimitType == typeof(int) || indexes[0].LimitType == typeof(LuaInteger)))
 					return binder.FallbackGetIndex(this, indexes);
 
 				if (binder is Lua.LuaGetIndexBinder)

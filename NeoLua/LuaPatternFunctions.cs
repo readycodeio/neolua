@@ -5,6 +5,8 @@ namespace Neo.IronLua
 	// Preserve the Lua argument list through aliases and before CLR overload resolution.
 	internal static class LuaPatternFunctions
 	{
+		public static LuaResult @byte([LuaArgumentList] params object[] args) => Call(nameof(@byte), args, false);
+		public static LuaResult sub([LuaArgumentList] params object[] args) => Call(nameof(sub), args, false);
 		public static LuaResult find([LuaArgumentList] params object[] args) => Call(nameof(find), args, false);
 		public static LuaResult match([LuaArgumentList] params object[] args) => Call(nameof(match), args, false);
 		public static LuaResult gmatch([LuaArgumentList] params object[] args) => Call(nameof(gmatch), args, false);
@@ -12,6 +14,8 @@ namespace Neo.IronLua
 
 		internal static class Methods
 		{
+			public static LuaResult @byte([LuaArgumentList] params object[] args) => Call(nameof(@byte), args, true);
+			public static LuaResult sub([LuaArgumentList] params object[] args) => Call(nameof(sub), args, true);
 			public static LuaResult find([LuaArgumentList] params object[] args) => Call(nameof(find), args, true);
 			public static LuaResult match([LuaArgumentList] params object[] args) => Call(nameof(match), args, true);
 			public static LuaResult gmatch([LuaArgumentList] params object[] args) => Call(nameof(gmatch), args, true);
@@ -50,6 +54,12 @@ namespace Neo.IronLua
 			}
 
 			var subject = StringArgument(1);
+			if (name == nameof(@byte))
+				return LuaLibraryString.@byte(subject, OptionalInteger(2), OptionalInteger(3));
+			if (name == nameof(sub))
+				return new LuaResult(LuaLibraryString.sub(subject, OptionalInteger(2)
+					?? throw ArgumentError(name, method, 2, "number expected"), OptionalInteger(3) ?? -1));
+
 			var pattern = StringArgument(2);
 			if (name == nameof(gsub))
 			{
@@ -66,7 +76,7 @@ namespace Neo.IronLua
 			{
 				nameof(find) => LuaLibraryString.find(subject, pattern, init, args.Length > 3 && args[3] is not (null or false)),
 				nameof(match) => LuaLibraryString.match(subject, pattern, init),
-				nameof(gmatch) => LuaLibraryString.gmatch(subject, pattern, init),
+				nameof(gmatch) => LuaLibraryString.MatchIterator(subject, pattern, init, true),
 				_ => throw new InvalidOperationException()
 			};
 		}

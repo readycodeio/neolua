@@ -43,7 +43,7 @@ namespace Neo.IronLua
 				=> Expression.Property(Expression.Convert(Expression, typeof(LuaVarArg)), Lua.ResultValuesPropertyInfo);
 
 			private Expression GetFirstResultExpression()
-				=> LuaEmit.GetResultExpression(Expression, 1);
+				=> LuaEmit.GetResultExpression(Expression, 0);
 
 			private DynamicMetaObject GetTargetDynamicCall(CallSiteBinder binder, Type typeReturn, Expression[] exprs)
 			{

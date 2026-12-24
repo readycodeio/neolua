@@ -404,6 +404,9 @@ namespace Neo.IronLua
 
 		private static Expression DynamicCallArgument(Scope scope, Token start, CallInfo call, Expression argument, int index, bool forceObject)
 		{
+			// A scalar integer cannot expand. Keep it unboxed at the call site.
+			if (argument.Type == typeof(LuaInteger))
+				return argument;
 			// Only the final positional argument may expand to multiple values.
 			if (index == call.ArgumentCount - 1 && call.ArgumentNames.Count == 0)
 				return Lua.EnsureType(argument, typeof(object));
@@ -480,7 +483,7 @@ namespace Neo.IronLua
 			// another argument (such as a captured number) needs conversion.
 			var args = arguments.Expressions;
 			var dynamicArgs = !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
-				&& args.Any(c => LuaEmit.IsDynamicType(c.Type));
+				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args));
 			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{
 				if (dynamicArgs)
