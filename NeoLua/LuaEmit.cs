@@ -3156,7 +3156,12 @@ namespace Neo.IronLua
 			where TARG : class
 		{
 			Type ArgumentType(TARG argument)
-				=> argument is null or DynamicMetaObject { HasValue: true, Value: null } ? null : getType(argument);
+				=> argument switch
+				{
+					null or DynamicMetaObject { HasValue: true, Value: null } => null,
+					ConstantExpression { Value: null } literal when literal.Type == typeof(object) => null,
+					_ => getType(argument)
+				};
 
 			// BindParameter expands the final result list. Resolve against those
 			// same values, not the ILuaValues container. The DLR rule guards the
@@ -3171,6 +3176,7 @@ namespace Neo.IronLua
 
 			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
 			var typesForCall = match.IsLastArgumentIsExpandable ? null : arguments.Select(ArgumentType).ToArray();
+			var inferenceTypes = typesForCall;
 			var applicable = new List<ClrOverload>();
 			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
 			MemberMatchInfo<TMEMBERTYPE> best = null;
@@ -3179,12 +3185,22 @@ namespace Neo.IronLua
 				var closed = member;
 				if (member is MethodInfo { ContainsGenericParameters: true } method)
 				{
-					closed = CloseMethod(method, callInfo, arguments, getType, isMemberCall && method.IsStatic ? receiverType : null) as TMEMBERTYPE;
+					inferenceTypes ??= arguments.Select(ArgumentType).ToArray();
+					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null) as TMEMBERTYPE;
 					if (closed == null)
 						continue;
 				}
 
 				var parameters = GetMemberParameter(closed, false);
+				// Open extension registrations only identify the generic definition.
+				// The closed receiver must match even when Lua falls back to coercing arguments.
+				if (isMemberCall && receiverType != null && member is MethodInfo { IsStatic: true, IsGenericMethodDefinition: true })
+				{
+					var receiver = parameters[0].ParameterType;
+					if (!receiver.IsAssignableFrom(receiverType) || receiverType.IsArray && !ClrOverload.CanConvert(receiverType, receiver))
+						continue;
+				}
+
 				// Lua entry points own their complete argument list, even when
 				// their library also exposes typed overloads to CLR callers.
 				if (parameters.Length == 1 && IsLuaArgumentList(parameters[0]))
@@ -3206,20 +3222,35 @@ namespace Neo.IronLua
 			return applicable.Count == 0 ? best?.CurrentMember : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
 		} // func FindMember
 
-		private static MethodInfo CloseMethod<TARG>(MethodInfo method, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, Type receiverType)
+		private static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType)
 		{
 			if (!method.IsGenericMethodDefinition)
 				return null;
 			var parameters = method.GetParameters();
 			var generic = method.GetGenericArguments();
 			var inferred = new Type[generic.Length];
+			List<Type>[] bounds = null;
 
 			void Infer(Type parameter, Type actual)
 			{
-				if (!parameter.ContainsGenericParameters)
+				if (actual == null || !parameter.ContainsGenericParameters)
 					return;
 				for (var i = 0; i < generic.Length; i++)
-					inferred[i] = CombineType(inferred[i], FindGenericParameterType(parameter, generic[i], actual));
+				{
+					var bound = FindGenericParameterType(parameter, generic[i], actual);
+					if (bound == null || bound == inferred[i])
+						continue;
+					if (inferred[i] == null)
+						inferred[i] = bound;
+					else
+					{
+						// Only collect alternatives if different arguments disagree.
+						bounds ??= new List<Type>[generic.Length];
+						var choices = bounds[i] ??= new List<Type> { inferred[i] };
+						if (!choices.Contains(bound))
+							choices.Add(bound);
+					}
+				}
 			}
 
 			var position = 0;
@@ -3235,10 +3266,10 @@ namespace Neo.IronLua
 			for (var i = 0; i < positional && position < parameters.Length; i++)
 			{
 				var type = parameters[position].ParameterType;
-				var actual = getType(arguments[i]);
+				var actual = arguments[i];
 				if (pack && position == parameters.Length - 1)
 				{
-					if (singleArray && actual.IsArray && type.GetArrayRank() == actual.GetArrayRank())
+					if (singleArray && actual?.IsArray == true && type.GetArrayRank() == actual.GetArrayRank())
 						actual = actual.GetElementType();
 					type = type.GetElementType();
 				}
@@ -3250,11 +3281,16 @@ namespace Neo.IronLua
 			{
 				var index = Array.FindIndex(parameters, position, p => p.Name == callInfo.ArgumentNames[i]);
 				if (index >= 0)
-					Infer(parameters[index].ParameterType, getType(arguments[positional + i]));
+					Infer(parameters[index].ParameterType, arguments[positional + i]);
 			}
 
-			if (inferred.Any(t => t == null || t.IsByRefLike))
-				return null;
+			for (var i = 0; i < inferred.Length; i++)
+			{
+				if (bounds?[i] != null)
+					inferred[i] = FixType(bounds[i]);
+				if (inferred[i] == null || inferred[i].IsByRefLike)
+					return null;
+			}
 			try
 			{
 				// Only the fully substituted signature can validate constraints
@@ -3271,54 +3307,67 @@ namespace Neo.IronLua
 		{
 			if (parameterType == genericArgumentType)
 				return actualArgumentType;
-			else if (parameterType.IsArray && actualArgumentType.IsArray && parameterType.GetArrayRank() == actualArgumentType.GetArrayRank())
+			if (parameterType.IsArray && actualArgumentType.IsArray && parameterType.GetArrayRank() == actualArgumentType.GetArrayRank())
 				return FindGenericParameterType(parameterType.GetElementType(), genericArgumentType, actualArgumentType.GetElementType());
-			else if (parameterType.IsConstructedGenericType)
+			if (!parameterType.IsConstructedGenericType)
+				return null;
+
+			var definition = parameterType.GetGenericTypeDefinition();
+			Type match = actualArgumentType;
+			while (match != null && (!match.IsConstructedGenericType || match.GetGenericTypeDefinition() != definition))
+				match = match.BaseType;
+
+			if (match == null && definition.IsInterface)
 			{
-				var parameterGenericTypeDefinition = parameterType.GetGenericTypeDefinition();
-
-				for (var i = 0; i < parameterType.GenericTypeArguments.Length; i++)
+				foreach (var candidate in actualArgumentType.GetInterfaces())
 				{
-					// is the actualArgumentType the same generic type
-					var r = FindGenericParameterType(parameterType, genericArgumentType, parameterGenericTypeDefinition, i, actualArgumentType);
-					if (r != null)
-						return r;
+					if (!candidate.IsConstructedGenericType || candidate.GetGenericTypeDefinition() != definition)
+						continue;
+					// Multiple implementations provide no unique type for inference.
+					if (match != null)
+						return null;
+					match = candidate;
+				}
+			}
+			if (match == null)
+				return null;
 
-					// find a implemented interface
-					foreach (var interfaceType in actualArgumentType.GetTypeInfo().ImplementedInterfaces)
+			var parameters = parameterType.GenericTypeArguments;
+			var arguments = match.GenericTypeArguments;
+			for (var i = 0; i < parameters.Length; i++)
+			{
+				var inferred = FindGenericParameterType(parameters[i], genericArgumentType, arguments[i]);
+				if (inferred != null)
+					return inferred;
+			}
+			return null;
+		}
+
+		private static Type FixType(List<Type> bounds)
+		{
+			// A common type must itself occur among the bounds. Unrelated
+			// arguments cannot infer object unless another argument supplies it.
+			Type result = null;
+			foreach (var candidate in bounds)
+			{
+				var valid = true;
+				foreach (var bound in bounds)
+				{
+					if (!ClrOverload.CanConvert(bound, candidate))
 					{
-						r = FindGenericParameterType(parameterType, genericArgumentType, parameterGenericTypeDefinition, i, interfaceType);
-						if (r != null)
-							return r;
+						valid = false;
+						break;
 					}
 				}
-
-				return null;
+				if (valid)
+				{
+					if (result != null)
+						return null;
+					result = candidate;
+				}
 			}
-			else
-				return null;
-		} // proc FindGenericParameterType
-
-		private static Type FindGenericParameterType(Type parameterType, Type genericArgumentType, Type parameterGenericTypeDefinition, int i, Type testType)
-		{
-			if (testType.IsConstructedGenericType && parameterGenericTypeDefinition == testType.GetGenericTypeDefinition())
-				return FindGenericParameterType(parameterType.GenericTypeArguments[i], genericArgumentType, testType.GenericTypeArguments[i]);
-			return null;
-		} // func FindGenericParameterType
-
-		private static Type CombineType(Type t, Type type)
-		{
-			if (t == null)
-				return type;
-			else if (type == null)
-				return t;
-			else if (t.GetTypeInfo().IsAssignableFrom(type.GetTypeInfo()))
-				return t;
-			else if (type.GetTypeInfo().IsAssignableFrom(t.GetTypeInfo()))
-				return type;
-			else
-				return typeof(object);
-		} // func CombineType
+			return result;
+		}
 
 		#endregion
 
@@ -3328,7 +3377,7 @@ namespace Neo.IronLua
 			// find the member
 			var memberInfo = FindMember(
 				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module),
-				callInfo, arguments, getType, target != null, target == null ? null : getType(target)
+				callInfo, arguments, getType, target != null, target == null ? null : targetType.Type
 			);
 
 			if (memberInfo == null) // no member found

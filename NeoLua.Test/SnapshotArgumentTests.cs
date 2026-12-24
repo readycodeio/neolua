@@ -60,6 +60,7 @@ namespace LuaDLR.Test
 		[DataRow("callback(c)")]
 		[DataRow("typedCallback(c)")]
 		[DataRow("host:Common(1, c)")]
+		[DataRow("host:Common(clr.System.Object(), c)")]
 		[DataRow("host:Collect(1, c)")]
 		[DataRow("host:Collect(pair())")]
 		[DataRow("host:Collect(0, pair())")]
@@ -97,8 +98,34 @@ namespace LuaDLR.Test
 			Assert.IsNull(host.Slots[0]);
 			Assert.AreEqual(false, result[0]);
 			Assert.IsInstanceOfType<string>(result[1]);
+			// Without an object bound, inference fails before the clone guard.
+			if (operation == "host:Common(1, c)")
+			{
+				StringAssert.Contains((string)result[1], "Common");
+				return;
+			}
 			StringAssert.Contains((string)result[1], "Counter");
 			StringAssert.Contains((string)result[1], "clone");
+		}
+
+		[TestMethod]
+		public void CloningCannotSupplyAMissingGenericBound()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["host"] = host;
+			env["c"] = LuaStruct.Box(host.Position);
+
+			// Neither int nor Counter can absorb the other. Cloning changes
+			// mutability, but it does not introduce an object bound for T.
+			var result = env.DoChunk("""
+				local copy = clone(c)
+				return pcall(function() host:Common(1, copy) end)
+				""", "inference.lua");
+			Assert.AreEqual(0, host.Calls);
+			Assert.AreEqual(false, result[0]);
+			StringAssert.Contains((string)result[1], "Common");
 		}
 
 		[TestMethod]
