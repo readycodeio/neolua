@@ -172,7 +172,7 @@ namespace LuaDLR.Test
 		{
 			TestMethodInfoForArguments(typeof(String), nameof(String.Split),
 				CreateCallInfo(typeof(string)),
-				CreateSignature(typeof(char[]))
+				CreateSignature(typeof(string), typeof(StringSplitOptions))
 			);
 		} // proc FindMemberSplit
 
@@ -221,11 +221,9 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void FindMemberStringTrim01()
 		{
-			// issue #117
-			// >> uses Long because it comes first
 			TestMethodInfoForArguments(typeof(String), nameof(String.Trim),
 				CreateCallInfo(typeof(string)),
-				CreateSignature(typeof(char[]))
+				CreateSignature(typeof(ReadOnlySpan<char>))
 			);
 		} // proc FindMemberStringTrim01
 

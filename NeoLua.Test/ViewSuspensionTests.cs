@@ -23,6 +23,40 @@ namespace LuaDLR.Test
 
 		public int ReadAfter(View view, int value) => view.ReadAfter(value);
 
+		public int InvokeOptional(Func<LuaResult> callback, ReadOnlySpan<char> text = default)
+			=> Invoke(text, callback);
+
+		public int Invoke(ReadOnlySpan<char> text, Func<LuaResult> callback)
+		{
+			callback();
+			return text.Length;
+		}
+
+		[TestMethod]
+		[DataRow("local host = source")]
+		[DataRow("local host : LuaDLR.Test.ViewSuspensionTests = source")]
+		public void ImplicitSpanPreventsYieldUntilTheCallUnwinds(string declaration)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["source"] = this;
+			var result = env.DoChunk($$"""
+				{{declaration}}
+				local co = coroutine.create(function()
+					local function pause() coroutine.yield("unsafe") end
+					local ok, message = pcall(function() host:Invoke("abc", pause) end)
+					local length = host:Invoke("abc", function() end)
+					local optional, err = pcall(function() host:InvokeOptional(pause) end)
+					coroutine.yield("after", ok, message, optional, err)
+					return length
+				end)
+				local ok, stage, success, message, optional, err = coroutine.resume(co)
+				return ok, stage, success, message, optional, err, coroutine.resume(co)
+				""", "span.lua");
+			TestResult(result, true, "after", false, "cannot yield while a view is in scope",
+				false, "cannot yield while a view is in scope", true, 3);
+		}
+
 		private delegate int ReadView(View view, object pause);
 
 		[TestMethod]

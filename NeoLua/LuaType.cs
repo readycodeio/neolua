@@ -939,6 +939,14 @@ namespace Neo.IronLua
 					if (enumeratedTypes.Count == 1 && clr.genericExtensionMethods != null)
 						foreach (var method in GenericExtensions(clr, type, getDeclaredMembers, module))
 							yield return (T)(MemberInfo)method;
+
+					// C# 14 allows strings as receivers of registered ReadOnlySpan<char> extensions.
+					if (type == typeof(string))
+					{
+						var span = GetType(typeof(ReadOnlySpan<char>));
+						foreach (var method in span.EnumerateMembers<T>(enumeratedTypes, searchType, getDeclaredMembers, module, extensionsOnly: true))
+							yield return method;
+					}
 				}
 			}
 
