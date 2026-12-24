@@ -543,14 +543,16 @@ namespace Neo.IronLua
 
 				switch (state)
 				{
-					case 0: // read integer number
-						if (c == '.') // goto read decimal
+					case 0: // integer part
+					case 2: // integer overflow
+						if (c == '.')
 						{
-							state = 1;
+							state++; // enter the fractional part, retaining overflow
 							break;
 						}
 						goto case 1;
-					case 1: // decimal part
+					case 1: // fractional part
+					case 3: // fractional overflow
 						if ((c == 'e' || c == 'E') && numberBase == 10) // goto read exponent
 							state = 4;
 						else if ((c == 'p' || c == 'P') && (numberBase == 2 || numberBase == 8 || numberBase == 16)) // goto read binary exponent
@@ -563,10 +565,13 @@ namespace Neo.IronLua
 							if (n == -1 || n >= numberBase)
 								return ThrowFormatExpression(throwException, number, numberBase);
 
-							if (fraction > border) // check for overflow
+							if (fraction > border)
 							{
-								state += 2;
-								goto case 2; // loop
+								// Keep validating digits, but only discarded integer digits change the scale.
+								if (state < 2)
+									state += 2;
+								if (state == 2)
+									scale++;
 							}
 							else
 							{
@@ -577,24 +582,6 @@ namespace Neo.IronLua
 							}
 						}
 						break;
-					case 2: // integer overflow
-					case 3: // decimal overflow
-						if (Char.IsWhiteSpace(c)) // goto read trailing whitespaces
-							state |= 0x100;
-						else if ((c == 'e' || c == 'E') && numberBase == 10) // goto read exponent
-							state = 4;
-						else if ((c == 'p' || c == 'P') && numberBase <= 16) // goto read binary exponent
-							state = 5;
-						else
-						{
-							n = GetDigit(c);
-							if (n >= numberBase)
-								return ThrowFormatExpression(throwException, number, numberBase);
-							else if (state == 2)
-								scale++;
-						}
-						break;
-
 					case 4: // exponent +/-
 					case 5: // bexponent +/-
 						if (c == '+')

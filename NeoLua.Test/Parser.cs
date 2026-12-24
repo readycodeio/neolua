@@ -265,6 +265,32 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		[DataRow("0x1.0000000000000000!")]
+		[DataRow("0x1.0000000000000000..")]
+		[DataRow("0x10000000000000000!p-64")]
+		[DataRow("0x10000000000000000.0.p-64")]
+		[DataRow("0x10000000000000000.p-")]
+		public void InvalidHexFloatAfterOverflow(string text)
+			=> TestCode($"local s = '{text}' return tonumber(s), pcall(bit32.bor, s)",
+				null, false, "bad argument #1 to 'bit32.bor' (number expected, got string)");
+
+		[TestMethod]
+		[DataRow("0x10000000000000000.0p-64", 1)]
+		[DataRow("0x10000000000000000.p-64", 1)]
+		[DataRow("0x100000000000000000p-68", 1)]
+		[DataRow("0x1.0000000000000000P+2 ", 4)]
+		public void HexFloatScaleAfterOverflow(string text, int expected)
+			=> TestCode($"local s = '{text}' return tonumber(s), bit32.bor(s)", (double)expected, expected);
+
+		[TestMethod]
+		public void DecimalExponentAfterOverflow()
+		{
+			Assert.IsNull(Lua.RtParseNumber("20000000000000000000p-19", true, false));
+			Assert.ThrowsExactly<FormatException>(() => Lua.RtParseNumber("20000000000000000000!", true));
+			Assert.AreEqual(2.0, Lua.RtParseNumber("20000000000000000000.0e-19", true));
+		}
+
+		[TestMethod]
 		public void TestParserIssue55()
 		{
 			using (var l = new Lua())

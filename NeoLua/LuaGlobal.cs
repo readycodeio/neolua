@@ -451,7 +451,7 @@ namespace Neo.IronLua
 			["utf8"] = LuaUtf8Module,
 			["math"] = (object)LuaLibraryMath,
 			["debug"] = (object)LuaLibraryDebug,
-			["bit32"] = (object)LuaLibraryBit32
+			["bit32"] = LuaBit32Library
 		};
 
 		[LuaMember("require")]
@@ -1050,8 +1050,10 @@ namespace Neo.IronLua
 		[LuaMember("coroutine")]
 		private LuaTable LuaLibraryCoroutine => coroutine ??= LuaThread.CreateLibrary();
 
+		private LuaTable bit32;
+
 		[LuaMember("bit32")]
-		private static dynamic LuaLibraryBit32 => LuaType.GetType(typeof(LuaLibraryBit32));
+		private LuaTable LuaBit32Library => bit32 ??= LuaBit32Module.CreateLibrary();
 
 		[LuaMember("debug")]
 		private static dynamic LuaLibraryDebug => LuaType.GetType(typeof(LuaLibraryDebug));

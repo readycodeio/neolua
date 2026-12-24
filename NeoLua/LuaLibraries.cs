@@ -1004,16 +1004,23 @@ namespace Neo.IronLua
 		/// <param name="disp"></param>
 		/// <returns></returns>
 		public static uint arshift(int x, Nullable<int> disp = null)
+			=> Shift(unchecked((uint)x), Displacement(disp), right: true, arithmetic: true);
+
+		private static int Displacement(int? disp)
+			=> disp ?? throw new LuaRuntimeException("Number for arg #2 (disp) expected.", null);
+
+		internal static uint Shift(uint value, long count, bool right, bool arithmetic = false)
 		{
-			if (!disp.HasValue)
-				throw new LuaRuntimeException("Number for arg #2 (disp) expected.", null);
-			else if (disp < 0)
-				return (uint)unchecked(x << -disp.Value);
-			else if (disp > 0)
-				return (uint)unchecked(x >> disp.Value);
-			else
-				return (uint)x;
-		} // func arshift
+			// A signed shift by 31 already fills every bit with the sign bit.
+			if (arithmetic && count >= 0)
+				return unchecked((uint)((int)value >> (int)Math.Min(count, 31)));
+
+			// Guard before both negation and narrowing, including the minimum integer.
+			if (count <= -32 || count >= 32)
+				return 0;
+			var distance = right ? -(int)count : (int)count;
+			return distance < 0 ? value >> -distance : value << distance;
+		}
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-bit32.band </summary>
 		/// <param name="ands"></param>
@@ -1068,7 +1075,7 @@ namespace Neo.IronLua
 
 		private static uint CreateBitMask(int field, int width)
 		{
-			if (field < 0 || width <= 0 || field + width > 32)
+			if (field < 0 || width <= 0 || field > 32 - width)
 				throw new ArgumentException();
 
 			return width == 32 ? (uint)0xFFFFFFFF : unchecked(((uint)1 << width) - 1);
@@ -1099,56 +1106,28 @@ namespace Neo.IronLua
 		/// <param name="disp"></param>
 		/// <returns></returns>
 		public static uint lrotate(uint x, Nullable<int> disp = null)
-		{
-			if (!disp.HasValue)
-				throw new LuaRuntimeException("Number for arg #2 (disp) expected.", null);
-
-			return unchecked(x << disp.Value | x >> (32 - disp.Value));
-		} // func lrotate
+			=> System.Numerics.BitOperations.RotateLeft(x, Displacement(disp));
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-bit32.lshift </summary>
 		/// <param name="x"></param>
 		/// <param name="disp"></param>
 		/// <returns></returns>
 		public static uint lshift(uint x, Nullable<int> disp = null)
-		{
-			if (!disp.HasValue)
-				throw new LuaRuntimeException("Number for arg #2 (disp) expected.", null);
-			else if (disp.Value < 0)
-				return rshift(x, -disp.Value);
-			else if (disp > 0)
-				return disp.Value > 31 ? 0 : x << disp.Value;
-			else
-				return x;
-		} // func lshift
+			=> Shift(x, Displacement(disp), right: false);
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-bit32.rrotate </summary>
 		/// <param name="x"></param>
 		/// <param name="disp"></param>
 		/// <returns></returns>
 		public static uint rrotate(uint x, Nullable<int> disp = null)
-		{
-			if (!disp.HasValue)
-				throw new LuaRuntimeException("Number for arg #2 (disp) expected.", null);
-
-			return unchecked(x >> disp.Value | x << (32 - disp.Value));
-		} // func rrotate
+			=> System.Numerics.BitOperations.RotateRight(x, Displacement(disp));
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-bit32.rshift </summary>
 		/// <param name="x"></param>
 		/// <param name="disp"></param>
 		/// <returns></returns>
 		public static uint rshift(uint x, Nullable<int> disp = null)
-		{
-			if (!disp.HasValue)
-				throw new LuaRuntimeException("Number for arg #2 (disp) expected.", null);
-			else if (disp.Value < 0)
-				return lshift(x, -disp.Value);
-			else if (disp.Value > 0)
-				return disp.Value > 31 ? 0 : x >> disp.Value;
-			else
-				return x;
-		} // func rshift
+			=> Shift(x, Displacement(disp), right: true);
 	} // class LuaLibraryBit32
 
 	#endregion
