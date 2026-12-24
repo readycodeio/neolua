@@ -90,9 +90,10 @@ namespace Neo.IronLua
 					return b ? "true" : "false";
 				case string text:
 					return QuoteString(text);
+				case LuaInteger { Value: long.MinValue }:
 				case long.MinValue:
 					return "0x8000000000000000";
-				case int or long or byte or sbyte or short or ushort or uint or ulong:
+				case LuaInteger or int or long or byte or sbyte or short or ushort or uint or ulong:
 					return Convert.ToString(value, CultureInfo.InvariantCulture);
 				case float or double or decimal:
 					var number = Convert.ToDouble(value, CultureInfo.InvariantCulture);

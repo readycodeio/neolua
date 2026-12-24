@@ -204,6 +204,8 @@ namespace Neo.IronLua
 		private static LuaEmitTypeCode GetTypeCode(TypeInfo ti)
 		{
 			var type = ti.AsType();
+			if (type == typeof(LuaInteger))
+				return LuaEmitTypeCode.Int64;
 			switch (type.Name[0])
 			{
 				case 'B':
@@ -457,7 +459,7 @@ namespace Neo.IronLua
 							currentMethodInfo = mi;
 						}
 					}
-					else // check if the type code is better
+					else if (!isExactFrom) // A wider numeric conversion cannot improve an exact match.
 					{
 						var tcCurrent = GetTypeCode(currentMethodInfo.GetParameters()[0].ParameterType);
 						var tcNew = GetTypeCode(parameters[0].ParameterType);
@@ -622,6 +624,20 @@ namespace Neo.IronLua
 			if (fromType == toType)
 			{
 				result = expr;
+				return true;
+			}
+			else if (fromType == typeof(LuaInteger) && (IsArithmeticType(toType) || toType == typeof(decimal) || toType.IsEnum || toType == typeof(char)))
+			{
+				var value = Expression.Field(expr, nameof(LuaInteger.Value));
+				result = toType == typeof(long) ? value : toType == typeof(int) || toType == typeof(int?)
+					? Expression.ConvertChecked(value, toType)
+					: Expression.Convert(value, toType);
+				return true;
+			}
+			else if (toType == typeof(LuaInteger) && IsArithmeticType(fromType))
+			{
+				result = Expression.New(typeof(LuaInteger).GetConstructor(new[] { typeof(long) }),
+					fromType == typeof(long) ? expr : Expression.Convert(expr, typeof(long)));
 				return true;
 			}
 			else if (fromType.IsByRefLike || toType.IsByRefLike)
@@ -841,20 +857,42 @@ namespace Neo.IronLua
 
 		private static bool TryConvertWithOperator(Expression target, Type targetType, Type toType, Func<Type, ConvertBinder> getDynamicConvertBinder, out object result, LuaMemberAccess module = null)
 		{
-			var convertTo = FindConvertOperator(targetType, toType, module);
-			if (convertTo != null)
+			bool Apply(Expression source, MethodInfo conversion, out object converted)
 			{
-				// convert the parameter
-				var argParameterType = convertTo.GetParameters()[0].ParameterType;
-				if (!TryConvertCore(Lua.EnsureType(target, targetType), argParameterType, getDynamicConvertBinder, out result, module))
+				if (conversion == null)
+				{
+					converted = null;
 					return false;
-
-				// convert
-				var expr = Expression.Convert((Expression)result, convertTo.ReturnType, convertTo);
-				return TryConvertCore(expr, toType, getDynamicConvertBinder, out result, module);
+				}
+				var parameterType = conversion.GetParameters()[0].ParameterType;
+				if (!TryConvertCore(source, parameterType, getDynamicConvertBinder, out converted, module))
+					return false;
+				var expr = Expression.Convert((Expression)converted, conversion.ReturnType, conversion);
+				return TryConvertCore(expr, toType, getDynamicConvertBinder, out converted, module);
 			}
-			result = null;
-			return false;
+
+			target = Lua.EnsureType(target, targetType);
+			if (targetType != typeof(LuaInteger))
+				return Apply(target, FindConvertOperator(targetType, toType, module), out result);
+
+			var narrow = FindConvertOperator(typeof(int), toType, module);
+			var wide = FindConvertOperator(typeof(long), toType, module);
+			// A lone conversion from int uses the checked argument conversion.
+			if (narrow == null || wide == null || narrow == wide)
+				return Apply(target, narrow ?? wide, out result);
+			if (target is ConstantExpression { Value: LuaInteger literal })
+				return Apply(target, FitsInt32(literal) ? narrow : wide, out result);
+
+			// Evaluate a computed argument once, even when both conversions exist.
+			var value = Expression.Variable(typeof(LuaInteger), "#integer");
+			if (!Apply(value, narrow, out result))
+				return false;
+			var small = (Expression)result;
+			if (!Apply(value, wide, out result))
+				return false;
+			result = Expression.Block(new[] { value }, Expression.Assign(value, target),
+				Expression.Condition(IsInt32Argument(value), small, (Expression)result));
+			return true;
 		} // func TryConvertWithOperator
 
 		private static bool TryConvertWithRuntime(Lua lua, ref Expression expr, ref Type fromType, Type toType, LuaMemberAccess module = null)
@@ -872,17 +910,14 @@ namespace Neo.IronLua
 
 		public static Expression GetResultExpression(Expression target, int index)
 		{
-			return Expression.MakeIndex(
-				Lua.EnsureType(target, typeof(ILuaValues)),
-				Lua.ValuesIndexPropertyInfo,
-				new Expression[] { Expression.Constant(target.Type == typeof(LuaVarArg) ? index + 1 : index) }
-			);
+			return Expression.Call(typeof(LuaEmit), nameof(GetArgument), null,
+				Lua.EnsureType(target, typeof(ILuaValues)), Expression.Constant(index));
 		} // func GetResultExpression
 
 		// BindParameter stores both result lists and one-based Lua varargs
 		// behind ILuaValues. Preserve the actual list's indexing convention.
 		private static object GetArgument(ILuaValues values, int index)
-			=> values[values is LuaVarArg ? index + 1 : index];
+			=> values is LuaResult r ? r.Raw(index) : values[values is LuaVarArg ? index + 1 : index];
 
 		private const string StringSpanError = "A scoped view 'ReadOnlySpan<char>' requires a string.";
 
@@ -919,9 +954,10 @@ namespace Neo.IronLua
 			}
 			else if (op == ExpressionType.ArrayLength)
 			{
-				return type.IsArray
+				var length = type.IsArray
 					? (Expression)Expression.ArrayLength(Lua.EnsureType(expr, type))
 					: Expression.Call(Lua.RuntimeLengthMethodInfo, Lua.EnsureType(expr, typeof(object)), module ?? Expression.Default(typeof(Assembly)));
+				return lua?.IntegerType == LuaIntegerType.Int64 ? ConvertWithRuntime(lua, length, typeof(int), typeof(LuaInteger)) : length;
 			}
 			else if (forParse && IsDynamicType(type))
 				return LuaModuleBinder.Dynamic(module, lua.GetUnaryOperationBinary(op), new[] { ConvertWithRuntime(lua, expr, type, typeof(object)) });
@@ -930,7 +966,6 @@ namespace Neo.IronLua
 				switch (op)
 				{
 					case ExpressionType.OnesComplement:
-						return UnaryOperationComplementExpression(lua, expr, type, access);
 					case ExpressionType.Negate:
 						return UnaryOperationArithmeticExpression(lua, op, expr, type, access);
 					default:
@@ -944,7 +979,7 @@ namespace Neo.IronLua
 		#region -- Emit Binary Operation ----------------------------------------------
 
 		internal static bool IsLuaNumber(Type type)
-			=> type.IsPrimitive && IsArithmeticType(type);
+			=> type == typeof(LuaInteger) || type.IsPrimitive && IsArithmeticType(type);
 
 		// Unknown CLR types still participate in operator overload resolution. Lua numbers
 		// share one equality category regardless of their storage type.
@@ -990,15 +1025,6 @@ namespace Neo.IronLua
 
 				// Evaluate both operands in order even when their types determine the result.
 				return Expression.Block(expr1, expr2, Expression.Constant(op == ExpressionType.NotEqual));
-			}
-			else if (op == ExpressionType.Power)
-			{
-				if (!TryConvertWithRuntime(lua, ref expr1, ref type1, typeof(double), access))
-					throw new LuaEmitException(LuaEmitException.ConversationNotDefined, type1.Name, typeof(double).Name);
-				else if (!TryConvertWithRuntime(lua, ref expr2, ref type2, typeof(double), access))
-					throw new LuaEmitException(LuaEmitException.ConversationNotDefined, type2.Name, typeof(double).Name);
-				else
-					return Expression.MakeBinary(op, expr1, expr2);
 			}
 			else
 				return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1, type2, access);
@@ -1128,6 +1154,29 @@ namespace Neo.IronLua
 			return op == ExpressionType.NotEqual ? Expression.Not(expr) : expr;
 		} // func BinaryOperationCompareToExpression
 
+		private static Expression CompareLuaInteger(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2)
+		{
+			var reversed = type1 == typeof(LuaInteger);
+			var hostType = reversed ? type2 : type1;
+			var acceptsInt = typeof(IComparable<int>).IsAssignableFrom(hostType);
+			var acceptsLong = typeof(IComparable<long>).IsAssignableFrom(hostType);
+			if (!acceptsInt && !acceptsLong)
+				return null;
+
+			// Evaluate in source order before testing the range or reversing the call.
+			var left = Expression.Variable(expr1.Type);
+			var right = Expression.Variable(expr2.Type);
+			var number = reversed ? left : right;
+			Expression Compare(Type contract)
+				=> BinaryOperationCompareToExpression(lua, contract, reversed ? ReverseComparison(op) : op,
+					reversed ? right : left, hostType, number, typeof(LuaInteger));
+
+			var comparison = acceptsInt && acceptsLong
+				? Expression.Condition(IsInt32Argument(number), Compare(typeof(IComparable<int>)), Compare(typeof(IComparable<long>)))
+				: Compare(acceptsInt ? typeof(IComparable<int>) : typeof(IComparable<long>));
+			return Expression.Block(new[] { left, right }, Expression.Assign(left, expr1), Expression.Assign(right, expr2), comparison);
+		}
+
 		private static Type GetComparableInterface(Type type1, Type type2, ref bool isExact)
 		{
 			Type compareInterface = null;
@@ -1182,263 +1231,62 @@ namespace Neo.IronLua
 
 		#region -- Emit Arithmetic Expression -----------------------------------------
 
-		private static Expression UnaryOperationComplementExpression(Lua lua, Expression expr, Type type, LuaMemberAccess access)
+		private static bool IsNumericOperand(Type type)
+			=> IsArithmeticType(type) || type == typeof(decimal) || type == typeof(char);
+
+		// Arithmetic can use an implicit conversion followed by a standard promotion.
+		// Resolve the conversion at its declared width before choosing a common type.
+		private static MethodInfo FindImplicitNumber(Type type, LuaMemberAccess access, Type target = null)
 		{
-			var tc = GetTypeCode(type);
-			var isArithmetic = IsArithmeticType(tc);
-
-			if (isArithmetic) // simple arithmetic complement
+			MethodInfo conversion = null;
+			foreach (var method in LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, csImplicit, false, access))
 			{
-				#region -- simple arithmetic --
-				Type typeOp = type;
-				Type typeEnum = null;
-				if (type.GetTypeInfo().IsEnum)
-				{
-					typeEnum = type;
-					typeOp = Enum.GetUnderlyingType(type);
-				}
+				if (!method.IsSpecialName || !IsNumericOperand(method.ReturnType) || method.ReturnType.IsEnum)
+					continue;
+				var parameters = method.GetParameters();
+				if (parameters.Length != 1 || !parameters[0].ParameterType.IsAssignableFrom(type))
+					continue;
 
-				switch (tc)
-				{
-					case LuaEmitTypeCode.Double:
-						typeOp = typeof(long);
-						break;
-					case LuaEmitTypeCode.Single:
-						typeOp = typeof(int);
-						break;
-				}
-
-				expr = Expression.OnesComplement(ConvertWithRuntime(lua, expr, type, typeOp));
-
-				if (typeEnum != null)
-					expr = Expression.Convert(expr, typeEnum);
-
-				return expr;
-				#endregion
+				if (method.ReturnType == target)
+					return method;
+				if (conversion == null || ClrOverload.CanConvert(method.ReturnType, conversion.ReturnType))
+					conversion = method;
 			}
-
-			#region -- find operator --
-
-			var operatorMethodInfo = FindMethod(
-					LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(ExpressionType.OnesComplement), false, access),
-					new CallInfo(1),
-					null,
-					new Type[] { type },
-					t => t, false
-			);
-			if (operatorMethodInfo != null)
-				return Expression.OnesComplement(ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType, access), operatorMethodInfo);
-
-			#endregion
-
-			#region -- inject convert --
-
-			if (lua != null && type == typeof(string))
-				return DynamicExpression.Dynamic(lua.GetUnaryOperationBinary(ExpressionType.OnesComplement), typeof(object), ParseNumberExpression(expr, type, typeof(object)));
-
-			#endregion
-
-			#region -- try convert to integer --
-
-			if (TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type), access))
-				return UnaryOperationComplementExpression(lua, expr, type, access);
-
-			#endregion
-
-			throw new LuaEmitException(LuaEmitException.OperatorNotDefined, ExpressionType.OnesComplement, String.Empty, type.Name);
-		} // func UnaryOperationComplementExpression
-
-		private static Expression UnaryOperationNegateExpression(Lua lua, Expression expr, Type type, LuaMemberAccess access)
-		{
-			var tc = GetTypeCode(type);
-			var isArithmetic = IsArithmeticType(tc);
-
-			if (isArithmetic) // simple arithmetic complement
-			{
-				#region -- simple arithmetic --
-				Type typeOp = type;
-				Type typeEnum = null;
-				if (type.GetTypeInfo().IsEnum)
-				{
-					typeEnum = type;
-					typeOp = Enum.GetUnderlyingType(type);
-					tc = GetTypeCode(typeOp);
-				}
-
-				expr = Expression.OnesComplement(ConvertWithRuntime(lua, expr, type, LiftTypeSigned(tc, tc)));
-
-				if (typeEnum != null)
-					expr = Expression.Convert(expr, typeEnum);
-
-				return expr;
-				#endregion
-			}
-
-			#region -- find operator --
-
-			var operatorMethodInfo = FindMethod(
-					LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(ExpressionType.Negate), false, access),
-					new CallInfo(1),
-					null,
-					new Type[] { type },
-					t => t, false
-			);
-			if (operatorMethodInfo != null)
-				return Expression.Negate(ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType, access), operatorMethodInfo);
-
-			#endregion
-
-			#region -- inject convert --
-
-			if (lua != null && type == typeof(string))
-				return DynamicExpression.Dynamic(lua.GetUnaryOperationBinary(ExpressionType.Negate), typeof(object), ParseNumberExpression(expr, type, typeof(object)));
-
-			#endregion
-
-			#region -- try convert to integer --
-
-			if (TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type), access))
-				return UnaryOperationNegateExpression(lua, expr, type, access);
-
-			#endregion
-
-			throw new LuaEmitException(LuaEmitException.OperatorNotDefined, ExpressionType.Negate, String.Empty, type.Name);
-		} // func UnaryOperationNegateExpression
+			return conversion;
+		}
 
 		private static Expression UnaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr, Type type, LuaMemberAccess access)
 		{
-			var isArithmetic = IsArithmeticType(type);
-			if (isArithmetic)
+			if (!IsNumericOperand(type))
 			{
-				#region -- simple arithmetic --
+				var members = LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, GetOperationMethodName(op), false, access);
+				var method = FindMethod(members, new CallInfo(1), null, new[] { type }, t => t, false);
+				if (method != null)
+					return Expression.Call(method, ConvertWithRuntime(lua, expr, type, method.GetParameters()[0].ParameterType, access));
 
-				Type typeEnum = null;
-				if (type.GetTypeInfo().IsEnum)
-				{
-					typeEnum = type; // save enum
-					type = Enum.GetUnderlyingType(type);
-				}
+				if (lua != null && type == typeof(string))
+					return DynamicExpression.Dynamic(lua.GetUnaryOperationBinary(op), typeof(object), ParseNumberExpression(expr, type, typeof(object)));
 
-				if (typeEnum == null && lua?.IntegerType == LuaIntegerType.Int64 && op == ExpressionType.Negate
-					&& (type == typeof(int) || expr is WidenedInteger))
-				{
-					if (expr is ConstantExpression { Value: int n } && n != int.MinValue)
-						return Expression.Constant(-n);
-					return new WidenedInteger(Expression.Negate(ConvertWithRuntime(lua, expr, type, typeof(long))));
-				}
+				var conversion = FindImplicitNumber(type, access);
+				if (conversion == null || op == ExpressionType.OnesComplement && !IsIntegerType(GetTypeCode(conversion.ReturnType)) && conversion.ReturnType != typeof(char))
+					throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, String.Empty, type.Name);
 
-				if (op == ExpressionType.OnesComplement)
-				{
-					expr = ConvertWithRuntime(lua, expr, type, LiftIntegerType(lua, type));
-					type = expr.Type;
-				}
-				else if (op == ExpressionType.Negate)
-				{
-					var tc = GetTypeCode(type);
-					switch (tc)
-					{
-						case LuaEmitTypeCode.Byte:
-							expr = ConvertWithRuntime(lua, expr, type, typeof(short));
-							type = expr.Type;
-							break;
-						case LuaEmitTypeCode.UInt16:
-							expr = ConvertWithRuntime(lua, expr, type, typeof(int));
-							type = expr.Type;
-							break;
-						case LuaEmitTypeCode.UInt32:
-							expr = ConvertWithRuntime(lua, expr, type, typeof(long));
-							type = expr.Type;
-							break;
-						case LuaEmitTypeCode.UInt64:
-							expr = ConvertWithRuntime(lua, expr, type, typeof(double));
-							type = expr.Type;
-							break;
-					}
-				}
-
-				expr = Expression.MakeUnary(op, Lua.EnsureType(expr, type), type);
-
-				// convert to enum
-				if (typeEnum != null)
-					expr = Expression.Convert(expr, typeEnum);
-
-				return expr;
-				#endregion
+				expr = Expression.Call(conversion, Lua.EnsureType(expr, type));
+				type = conversion.ReturnType;
 			}
 
-			MethodInfo operatorMethodInfo = null;
-			var methodName = GetOperationMethodName(op);
-#if DEBUG
-			if (methodName == null)
-				throw new InvalidOperationException(String.Format("Method for Operator {0} not defined.", op));
-#endif
-
-			#region -- find operator --
-
-			// try to find a exact match for the operation
-			operatorMethodInfo = FindMethod(LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, methodName, false, access), new CallInfo(1), null, new Type[] { type }, t => t, false);
-
-			// can we inject a string conversation --> create a dynamic operation, that results in a simple arithmetic operation
-			if (lua != null && operatorMethodInfo == null && type == typeof(string))
-			{
-				#region -- string inject for arithmetic --
-
-				expr = ParseNumberExpression(expr, type, typeof(object));
-				type = typeof(object);
-
-				return DynamicExpression.Dynamic(lua.GetUnaryOperationBinary(op), typeof(object), expr);
-
-				#endregion
-			}
-
-			// try convert the type to an arithmetic type
-			if (operatorMethodInfo == null)
-			{
-				if (op == ExpressionType.OnesComplement && TryConvertWithRuntime(lua, ref expr, ref type, LiftIntegerType(lua, type), access))
-					return UnaryOperationArithmeticExpression(lua, op, expr, type, access);
-				else if (op == ExpressionType.Negate)
-				{
-					// is there a integer conversion
-					var implicitMethod = false;
-					var isExactFrom = false;
-					var isExactTo = false;
-					var typeInt = LiftIntegerType(lua, type);
-					var convertMethodInfo = FindConvertOperator(type, typeInt, null, ref implicitMethod, ref isExactFrom, ref isExactTo, access);
-					if (isExactTo)
-					{
-						if (expr.Type != type)
-							expr = Expression.Convert(expr, type);
-						return UnaryOperationArithmeticExpression(lua, op, Expression.Convert(expr, typeInt), typeInt, access);
-					}
-					else if (TryConvertWithRuntime(lua, ref expr, ref type, lua == null ? typeof(double) : Lua.GetFloatType(lua.NumberType), access))
-						return UnaryOperationArithmeticExpression(lua, op, expr, type, access);
-				}
-			}
-
-			#endregion
-
-			if (operatorMethodInfo != null)
-			{
-				return Expression.MakeUnary(op,
-					ConvertWithRuntime(lua, expr, type, operatorMethodInfo.GetParameters()[0].ParameterType, access),
-					null,
-					operatorMethodInfo
-				);
-			}
-			else
+			var operand = type.IsEnum ? Enum.GetUnderlyingType(type) : type;
+			if (op == ExpressionType.OnesComplement && operand == typeof(decimal) ||
+				op == ExpressionType.Negate && operand == typeof(ulong))
 				throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, String.Empty, type.Name);
-		} // func UnaryOperationArithmeticExpression
 
-		// Track which expressions began as compact Lua integers. They stay unboxed
-		// and wide through an expression chain, including in typed hot paths.
-		internal sealed class WidenedInteger : Expression
-		{
-			private readonly Expression value;
-			public WidenedInteger(Expression value) => this.value = value;
-			public override ExpressionType NodeType => ExpressionType.Extension;
-			public override Type Type => typeof(long);
-			public override bool CanReduce => true;
-			public override Expression Reduce() => value;
+			var promoted = op == ExpressionType.Negate && operand == typeof(uint) ? typeof(long)
+				: op == ExpressionType.Negate && (IsFloatType(GetTypeCode(operand)) || operand == typeof(decimal)) ? operand
+				: LiftIntegerType(operand);
+			Expression result = Expression.MakeUnary(op, ConvertWithRuntime(lua, expr, type, promoted), promoted);
+			return type.IsEnum || type == typeof(LuaInteger)
+				? ConvertWithRuntime(lua, result, promoted, type)
+				: result;
 		}
 
 		private static long ShiftInteger(double number)
@@ -1475,8 +1323,8 @@ namespace Neo.IronLua
 
 		// DivRem truncates toward zero. Subtract one for negative, nonintegral quotients.
 		// Negation handles the minimum signed integer divided by -1 without trapping.
-		private static short LuaFloorDivide(short x, short y)
-			=> unchecked((short)LuaFloorDivide((int)x, y));
+		private static decimal LuaFloorDivide(decimal x, decimal y)
+			=> decimal.Floor(x / y);
 
 		private static int LuaFloorDivide(int x, int y)
 		{
@@ -1506,19 +1354,6 @@ namespace Neo.IronLua
 
 		// Lua uses floor division. Only a nonzero remainder with the wrong sign needs adjustment.
 		// Handle -1 before CLR remainder to avoid overflow for the minimum signed integer.
-		private static short LuaModulo(short x, short y)
-			=> (short)LuaModulo((int)x, y);
-
-		private static int LuaModulo(int x, int y)
-		{
-			if (y == 0)
-				throw new LuaRuntimeException("attempt to perform 'n%0'", 1, true);
-			if (y == -1)
-				return 0;
-			var r = x % y;
-			return r != 0 && (r ^ y) < 0 ? r + y : r;
-		}
-
 		private static long LuaModulo(long x, long y)
 		{
 			if (y == 0)
@@ -1574,224 +1409,240 @@ namespace Neo.IronLua
 		};
 
 		// Reverse the comparison only after the operands have been evaluated.
-		private static bool Ordered(double f, long i, ExpressionType op) => Ordered(i, f, op switch
+		private static bool Ordered(double f, long i, ExpressionType op) => Ordered(i, f, ReverseComparison(op));
+
+		private static ExpressionType ReverseComparison(ExpressionType op) => op switch
 		{
 			ExpressionType.LessThan => ExpressionType.GreaterThan,
 			ExpressionType.LessThanOrEqual => ExpressionType.GreaterThanOrEqual,
 			ExpressionType.GreaterThan => ExpressionType.LessThan,
 			ExpressionType.GreaterThanOrEqual => ExpressionType.LessThanOrEqual,
 			_ => throw new ArgumentOutOfRangeException(nameof(op))
-		});
+		};
 
 		private static Type EqualityOperandType(LuaEmitTypeCode type)
 			=> IsFloatType(type) ? typeof(double) : type == LuaEmitTypeCode.UInt64 ? typeof(ulong) : typeof(long);
+
+		private static Type PromoteNumbers(ExpressionType op, Type left, Type right)
+		{
+			var a = GetTypeCode(left);
+			var b = GetTypeCode(right);
+			bool Has(LuaEmitTypeCode code) => a == code || b == code;
+			bool signed = IsIntegerType(a) && (a & LuaEmitTypeCode.UnsignedFlag) == 0
+				|| IsIntegerType(b) && (b & LuaEmitTypeCode.UnsignedFlag) == 0;
+
+			if (Has(LuaEmitTypeCode.Decimal))
+			{
+				if (IsFloatType(a) || IsFloatType(b))
+					throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, left.Name, right.Name);
+				return typeof(decimal);
+			}
+			if (Has(LuaEmitTypeCode.Double))
+				return typeof(double);
+			if (Has(LuaEmitTypeCode.Single))
+				return typeof(float);
+			if (Has(LuaEmitTypeCode.UInt64))
+			{
+				if (signed)
+					throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, left.Name, right.Name);
+				return typeof(ulong);
+			}
+			if (Has(LuaEmitTypeCode.Int64))
+				return typeof(long);
+			if (Has(LuaEmitTypeCode.UInt32))
+				return signed ? typeof(long) : typeof(uint);
+			return typeof(int);
+		}
+
+		private static Expression NumericOperation(Lua lua, ExpressionType op, Expression expr1, Type source1, Expression expr2, Type source2,
+			LuaMemberAccess access, MethodInfo conversion1 = null, MethodInfo conversion2 = null)
+		{
+			var type1 = conversion1?.ReturnType ?? source1;
+			var type2 = conversion2?.ReturnType ?? source2;
+			var implicitConversion = conversion1 != null || conversion2 != null;
+			var tc1 = GetTypeCode(type1);
+			var tc2 = GetTypeCode(type2);
+			var luaOperand = type1 == typeof(LuaInteger) || type2 == typeof(LuaInteger);
+			var floating = IsFloatType(tc1) || IsFloatType(tc2);
+			var shift = op is ExpressionType.LeftShift or ExpressionType.RightShift;
+			var bitwise = op is ExpressionType.And or ExpressionType.ExclusiveOr or ExpressionType.Or;
+			var comparison = op is ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan
+				or ExpressionType.LessThanOrEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual;
+
+			Expression Operand(Expression expr, Type source, MethodInfo conversion, Type target)
+			{
+				if (conversion == null)
+					return ConvertWithRuntime(lua, expr, source, target);
+
+				// Once the other operand fixes the result width, an exact conversion
+				// wins over widening the initially selected numeric conversion.
+				if (conversion.ReturnType != target)
+					conversion = FindImplicitNumber(source, access, target);
+				var value = Expression.Call(conversion, Lua.EnsureType(expr, source));
+				return ConvertWithRuntime(lua, value, value.Type, target);
+			}
+			Expression Left(Type target) => Operand(expr1, source1, conversion1, target);
+			Expression Right(Type target) => Operand(expr2, source2, conversion2, target);
+
+			if (op == ExpressionType.Power)
+				return Expression.Power(Left(typeof(double)), Right(typeof(double)));
+
+			if ((shift || bitwise) && (type1 == typeof(decimal) || type2 == typeof(decimal) || implicitConversion && floating))
+				throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, type1.Name, type2.Name);
+
+			if (shift && lua != null && (luaOperand || floating || lua.IntegerType != LuaIntegerType.Int64))
+			{
+				var integer = Lua.GetIntegerType(lua.NumberType);
+				var width = integer == typeof(long) ? 64 : integer == typeof(int) ? 32 : 16;
+				var result = Expression.Call(typeof(LuaEmit), nameof(LuaShift), null,
+					Left(IsFloatType(tc1) ? typeof(double) : typeof(long)),
+					Right(IsFloatType(tc2) ? typeof(double) : typeof(long)),
+					Expression.Constant(width), Expression.Constant(op == ExpressionType.RightShift));
+				return ConvertWithRuntime(lua, result, typeof(long),
+					integer == typeof(long) && luaOperand && !IsFloatType(tc1) && type1 != typeof(long) ? typeof(LuaInteger) : integer);
+			}
+
+			Type promoted;
+			if (shift)
+			{
+				if (tc2 is LuaEmitTypeCode.UInt32 or LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64)
+					throw new LuaEmitException(LuaEmitException.OperatorNotDefined, op, type1.Name, type2.Name);
+				promoted = LiftIntegerType(type1.IsEnum ? Enum.GetUnderlyingType(type1) : type1);
+			}
+			else if (comparison)
+			{
+				promoted = type1 == typeof(decimal) || type2 == typeof(decimal) || type1 == typeof(char) || type2 == typeof(char)
+					? PromoteNumbers(op, type1, type2)
+					: LiftType(type1, tc1, type2, tc2, false);
+				if (promoted == typeof(LuaInteger))
+					promoted = typeof(long);
+				if (promoted.IsEnum)
+					promoted = Enum.GetUnderlyingType(promoted);
+
+				// Widen to double for smaller integers. Large integers require exact comparisons.
+				if (IsLuaNumber(type1) && IsLuaNumber(type2) && IsFloatType(GetTypeCode(promoted))
+					&& (IsIntegerType(tc1) || IsIntegerType(tc2)))
+				{
+					if (tc1 is LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64 || tc2 is LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64)
+					{
+						var a = Left(EqualityOperandType(tc1));
+						var b = Right(EqualityOperandType(tc2));
+						if (op is ExpressionType.Equal or ExpressionType.NotEqual)
+						{
+							var equal = Expression.Call(typeof(LuaEmit), nameof(EqualNumbers), null, a, b);
+							return op == ExpressionType.Equal ? equal : Expression.Not(equal);
+						}
+						if (!floating)
+							// Decimal can represent both signed and unsigned 64-bit integers exactly.
+							return Expression.MakeBinary(op, Expression.Convert(a, typeof(decimal)), Expression.Convert(b, typeof(decimal)));
+						if (tc1 == LuaEmitTypeCode.Int64 && IsFloatType(tc2) || tc2 == LuaEmitTypeCode.Int64 && IsFloatType(tc1))
+							return Expression.Call(typeof(LuaEmit), nameof(Ordered), null, a, b, Expression.Constant(op));
+					}
+					promoted = typeof(double);
+				}
+			}
+			else if (op == ExpressionType.Divide && luaOperand && !floating && type1 != typeof(decimal) && type2 != typeof(decimal))
+				promoted = Lua.GetFloatType(lua.NumberType);
+			else if (Nullable.GetUnderlyingType(type1) != null || Nullable.GetUnderlyingType(type2) != null)
+				promoted = LiftType(type1, tc1, type2, tc2, false);
+			else
+			{
+				promoted = PromoteNumbers(op, type1, type2);
+				if (bitwise && floating)
+					promoted = LiftIntegerType(promoted);
+			}
+
+			var left = Left(promoted);
+			var right = Right(shift ? typeof(int) : promoted);
+			var floor = (GetTypeCode(promoted) & LuaEmitTypeCode.UnsignedFlag) == 0 && Nullable.GetUnderlyingType(promoted) == null;
+			Expression value = op switch
+			{
+				Lua.IntegerDivide when floor => Expression.Call(typeof(LuaEmit), nameof(LuaFloorDivide), null, left, right),
+				Lua.IntegerDivide => Expression.Divide(left, right),
+				ExpressionType.Modulo when floor && promoted != typeof(decimal) && (luaOperand || floating && !implicitConversion) => Expression.Call(typeof(LuaEmit), nameof(LuaModulo), null, left, right),
+				_ => Expression.MakeBinary(op, left, right)
+			};
+
+			if (!comparison && type1.IsEnum && (type1 == type2 || shift))
+				return Expression.Convert(value, type1);
+
+			// A genuine CLR long stays a long even when its value would fit into an int.
+			if (luaOperand && value.Type == typeof(long) && !floating && type1 != typeof(long) && type2 != typeof(long))
+				return ConvertWithRuntime(lua, value, typeof(long), typeof(LuaInteger));
+			return value;
+		}
 
 		private static Expression BinaryOperationArithmeticExpression(Lua lua, ExpressionType op, Expression expr1, Type type1, Expression expr2, Type type2, Type type1org, Type type2org, LuaMemberAccess access)
 		{
 			var liftAllowed = true;
 			var tc1 = GetTypeCode(type1);
 			var tc2 = GetTypeCode(type2);
-			var isArithmetic1 = IsArithmeticType(tc1);
-			var isArithmetic2 = IsArithmeticType(tc2);
+			var isArithmetic1 = IsNumericOperand(type1);
+			var isArithmetic2 = IsNumericOperand(type2);
 
-			if (isArithmetic1 && isArithmetic2) // both are arithmetic --> simple arithmetic operation
-			{
-				Type typeOp;
-				var shift = false;
-				var compact = lua?.IntegerType == LuaIntegerType.Int64
-					&& (type1 == typeof(int) || expr1 is WidenedInteger)
-					&& (type2 == typeof(int) || expr2 is WidenedInteger);
+			if (isArithmetic1 && isArithmetic2)
+				return NumericOperation(lua, op, expr1, type1, expr2, type2, access);
 
-				#region -- Get the type for the operation --
-
-				switch (op)
-				{
-					case ExpressionType.And:
-					case ExpressionType.ExclusiveOr:
-					case ExpressionType.Or:
-						// both type should the same
-						typeOp = LiftIntegerType(lua, LiftType(type1, tc1, type2, tc2, false));
-						break;
-
-					case ExpressionType.LeftShift:
-					case ExpressionType.RightShift:
-						if (lua != null && type1.IsPrimitive && type2.IsPrimitive)
-						{
-							typeOp = Lua.GetIntegerType(lua.NumberType);
-							var width = typeOp == typeof(long) ? 64 : typeOp == typeof(int) ? 32 : 16;
-							var result = Expression.Call(typeof(LuaEmit), nameof(LuaShift), null,
-								ConvertWithRuntime(lua, expr1, type1, IsFloatType(tc1) ? typeof(double) : typeof(long)),
-								ConvertWithRuntime(lua, expr2, type2, IsFloatType(tc2) ? typeof(double) : typeof(long)),
-								Expression.Constant(width), Expression.Constant(op == ExpressionType.RightShift));
-							return typeOp == typeof(long) && (type1 == typeof(int) || expr1 is WidenedInteger)
-								? new WidenedInteger(result)
-								: Lua.EnsureType(result, typeOp);
-						}
-
-						// Keep CLR shift conversions for enum and nullable operands.
-						typeOp = LiftIntegerType(lua, type1);
-						shift = true;
-						break;
-
-					case ExpressionType.Add:
-					case ExpressionType.Subtract:
-					case ExpressionType.Multiply:
-					case ExpressionType.Modulo:
-					case Lua.IntegerDivide when type1.IsPrimitive && type2.IsPrimitive:
-						typeOp = compact ? typeof(long) : LiftType(type1, tc1, type2, tc2, false);
-						switch (GetTypeCode(typeOp))
-						{
-							case LuaEmitTypeCode.SByte:
-							case LuaEmitTypeCode.Byte:
-								typeOp = LiftTypeNext(lua, typeOp);
-								break;
-						}
-						break;
-
-					case ExpressionType.Divide:
-						// both types must be a float type
-						if (type1 == typeof(double) || type2 == typeof(double))
-							typeOp = typeof(double);
-						else if (type1 == typeof(float) || type2 == typeof(float))
-							typeOp = typeof(float);
-						else if (lua == null)
-							typeOp = typeof(double);
-						else
-							typeOp = Lua.GetFloatType(lua.NumberType);
-						break;
-
-					case Lua.IntegerDivide:
-						// Keep existing CLR enum and nullable conversions.
-						typeOp = LiftIntegerType(lua, LiftType(type1, tc1, type2, tc2, false));
-						switch (GetTypeCode(typeOp))
-						{
-							case LuaEmitTypeCode.SByte:
-							case LuaEmitTypeCode.Byte:
-								typeOp = LiftTypeNext(lua, typeOp);
-								break;
-						}
-						op = ExpressionType.Divide;
-						break;
-
-					case ExpressionType.LessThan:
-					case ExpressionType.LessThanOrEqual:
-					case ExpressionType.GreaterThan:
-					case ExpressionType.GreaterThanOrEqual:
-						if (type1 == typeof(long) && IsFloatType(tc2) || type2 == typeof(long) && IsFloatType(tc1))
-							return Expression.Call(typeof(LuaEmit), nameof(Ordered), null,
-								ConvertWithRuntime(lua, expr1, type1, EqualityOperandType(tc1)),
-								ConvertWithRuntime(lua, expr2, type2, EqualityOperandType(tc2)),
-								Expression.Constant(op));
-						goto case ExpressionType.Equal;
-					case ExpressionType.Equal:
-					case ExpressionType.NotEqual:
-						typeOp = LiftType(type1, tc1, type2, tc2, false);
-						break;
-
-					default:
-						throw new InvalidOperationException("no typeOp");
-				}
-
-				#endregion
-
-				#region -- simple enum safe operation --
-
-				Type typeEnum = null;
-				if (typeOp.GetTypeInfo().IsEnum)
-				{
-					if (type1.GetTypeInfo().IsEnum && type2.GetTypeInfo().IsEnum &&
-							op != ExpressionType.Equal &&
-							op != ExpressionType.NotEqual &&
-							op != ExpressionType.LessThan &&
-							op != ExpressionType.LessThanOrEqual &&
-							op != ExpressionType.GreaterThan &&
-							op != ExpressionType.GreaterThanOrEqual)
-					{
-						typeEnum = typeOp; // save enum
-					}
-					typeOp = Enum.GetUnderlyingType(typeOp);
-				}
-
-				// Widen to double for smaller integers. If promotion would lose 64-bit
-				// integer precision, emit a typed comparison without boxing either value.
-				if (op is ExpressionType.Equal or ExpressionType.NotEqual && type1.IsPrimitive && type2.IsPrimitive
-					&& (typeOp == typeof(double) || typeOp == typeof(float)) && (IsIntegerType(tc1) || IsIntegerType(tc2)))
-				{
-					if (tc1 is LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64 || tc2 is LuaEmitTypeCode.Int64 or LuaEmitTypeCode.UInt64)
-					{
-						var equal = Expression.Call(typeof(LuaEmit), nameof(EqualNumbers), null,
-							ConvertWithRuntime(lua, expr1, type1, EqualityOperandType(tc1)),
-							ConvertWithRuntime(lua, expr2, type2, EqualityOperandType(tc2)));
-						return op == ExpressionType.Equal ? equal : Expression.Not(equal);
-					}
-					typeOp = typeof(double);
-				}
-
-				var left = ConvertWithRuntime(lua, expr1, type1, typeOp);
-				var right = ConvertWithRuntime(lua, expr2, type2, shift ? typeof(int) : typeOp);
-				// Signed and floating-point Lua numbers need floor semantics for both // and %.
-				var useFloor = type1.IsPrimitive && type2.IsPrimitive && (GetTypeCode(typeOp) & LuaEmitTypeCode.UnsignedFlag) == 0;
-				Expression expr = op switch
-				{
-					Lua.IntegerDivide when useFloor => Expression.Call(typeof(LuaEmit), nameof(LuaFloorDivide), null, left, right),
-					Lua.IntegerDivide => Expression.Divide(left, right),
-					ExpressionType.Modulo when useFloor => Expression.Call(typeof(LuaEmit), nameof(LuaModulo), null, left, right),
-					_ => Expression.MakeBinary(op, left, right)
-				};
-
-				// convert to enum
-				if (typeEnum != null)
-					expr = Expression.Convert(expr, typeEnum);
-
-				return compact && expr.Type == typeof(long) ? new WidenedInteger(expr) : expr;
-
-				#endregion
-			}
-
-			#region -- Find the the binary operator --
-
+			// A declared operator on either operand takes precedence over converting
+			// the operands to built-in numbers.
 			var operationName = GetOperationMethodName(op);
 			if (!String.IsNullOrEmpty(operationName))
 			{
-				// create a list of all operators
-				var members = LuaType.GetType(type1).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, operationName, false, access);
-				var operatorMethodInfo = FindMethod(members, new CallInfo(2), null, new Type[] { type1, type2 }, t => t, false);
+				IEnumerable<MethodInfo> Operators(Type type)
+					=> LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, operationName, false, access);
 
-				if (operatorMethodInfo != null)
+				var members = (type1 == type2 ? Operators(type1) : Operators(type1).Concat(Operators(type2)).Distinct()).ToArray();
+				MethodInfo Resolve(Type integerType)
+					=> FindMethod(members, new CallInfo(2), null, new[] {
+						type1 == typeof(LuaInteger) ? integerType : type1,
+						type2 == typeof(LuaInteger) ? integerType : type2
+					}, t => t, false);
+
+				Expression Call(MethodInfo method, Expression a, Expression b)
 				{
-					// Get the argumentslist
-					var parameters = operatorMethodInfo.GetParameters();
-					if (op == Lua.IntegerDivide)
-						op = ExpressionType.Divide;
+					var parameters = method.GetParameters();
+					var first = type1;
+					var second = type2;
+					return TryConvertWithRuntime(lua, ref a, ref first, parameters[0].ParameterType, access)
+						&& TryConvertWithRuntime(lua, ref b, ref second, parameters[1].ParameterType, access)
+						? Expression.Call(method, GuardArgument(a, method), GuardArgument(b, method)) : null;
+				}
 
-					if ((op == ExpressionType.Equal || op == ExpressionType.NotEqual) &&
-						!type1.GetTypeInfo().IsClass && type2.GetTypeInfo().IsClass)
+				var method = Resolve(typeof(long));
+				if (type1 == typeof(LuaInteger) || type2 == typeof(LuaInteger))
+				{
+					var small = Resolve(typeof(int));
+					if (method != null && small != null && small != method)
 					{
-						// no convert, because of the default value
-					}
-					else
-					{
-						// Check if the arguments are valid
-						var exprOperatorArgument1 = expr1;
-						var typeOperatorArgument1 = type1;
-						var exprOperatorArgument2 = expr2;
-						var typeOperatorArgument2 = type2;
-
-						if (TryConvertWithRuntime(lua, ref exprOperatorArgument1, ref typeOperatorArgument1, parameters[0].ParameterType, access) &&
-							TryConvertWithRuntime(lua, ref exprOperatorArgument2, ref typeOperatorArgument2, parameters[1].ParameterType, access))
+						// Overload choice depends on the integer's value. Evaluate each
+						// operand once, in source order, before checking the range.
+						var a = Expression.Variable(type1);
+						var b = Expression.Variable(type2);
+						var smallCall = Call(small, a, b);
+						var wideCall = Call(method, a, b);
+						if (smallCall != null && wideCall != null)
 						{
-							return Expression.MakeBinary(op,
-								exprOperatorArgument1,
-								exprOperatorArgument2,
-								true,
-								operatorMethodInfo
-							);
+							var fits = IsInt32Argument(type1 == typeof(LuaInteger) ? a : b);
+							var resultType = smallCall.Type == wideCall.Type ? smallCall.Type : typeof(object);
+							return Expression.Block(new[] { a, b },
+								Expression.Assign(a, Lua.EnsureType(expr1, type1)), Expression.Assign(b, Lua.EnsureType(expr2, type2)),
+								Expression.Condition(fits, Lua.EnsureType(smallCall, resultType), Lua.EnsureType(wideCall, resultType)));
 						}
 					}
+					method ??= small;
 				}
+				if (method != null && !(op is ExpressionType.Equal or ExpressionType.NotEqual && !type1.IsClass && type2.IsClass)
+					&& Call(method, expr1, expr2) is Expression call)
+					return call;
 			}
 
-			#endregion
+			if (op is not (ExpressionType.Equal or ExpressionType.NotEqual))
+			{
+				var first = isArithmetic1 ? null : FindImplicitNumber(type1, access);
+				var second = isArithmetic2 ? null : FindImplicitNumber(type2, access);
+				if ((isArithmetic1 || first != null) && (isArithmetic2 || second != null))
+					return NumericOperation(lua, op, expr1, type1, expr2, type2, access, first, second);
+			}
 
 			#region -- null compares --
 
@@ -1817,6 +1668,7 @@ namespace Neo.IronLua
 				case ExpressionType.Divide:
 				case Lua.IntegerDivide:
 				case ExpressionType.Modulo:
+				case ExpressionType.Power:
 					if (lua != null && isArithmetic1 && type2 == typeof(string))
 					{
 						return DynamicExpression.Dynamic(lua.GetBinaryOperationBinder(op), typeof(object),
@@ -1859,6 +1711,10 @@ namespace Neo.IronLua
 							return Expression.MakeBinary(op, compare, Expression.Constant(0));
 						}
 
+						if ((type1 == typeof(LuaInteger) || type2 == typeof(LuaInteger))
+							&& CompareLuaInteger(lua, op, expr1, type1, expr2, type2) is Expression comparison)
+							return comparison;
+
 						var isExact = false;
 						var compareInterface = GetComparableInterface(type1, type2, ref isExact);
 						if (!isExact)
@@ -1867,21 +1723,7 @@ namespace Neo.IronLua
 							var compareInterface2 = GetComparableInterface(type2, type1, ref isExact2);
 							if (isExact2)
 							{
-								switch (op)
-								{
-									case ExpressionType.LessThan:
-										op = ExpressionType.GreaterThanOrEqual;
-										break;
-									case ExpressionType.LessThanOrEqual:
-										op = ExpressionType.GreaterThan;
-										break;
-									case ExpressionType.GreaterThan:
-										op = ExpressionType.LessThanOrEqual;
-										break;
-									case ExpressionType.GreaterThanOrEqual:
-										op = ExpressionType.LessThan;
-										break;
-								}
+								op = ReverseComparison(op);
 								return BinaryOperationCompareToExpression(lua, compareInterface2, op, expr2, type2, expr1, type1);
 							}
 						}
@@ -1946,7 +1788,7 @@ namespace Neo.IronLua
 
 			#region -- Try to lift type --
 
-			if (liftAllowed && type1 != type2)
+			if (liftAllowed && type1 != type2 && !isArithmetic1 && !isArithmetic2)
 			{
 				if (TryConvertWithRuntime(lua, ref expr1, ref type1, type2, access))
 					return BinaryOperationArithmeticExpression(lua, op, expr1, type1, expr2, type2, type1org, type2org, access);
@@ -2052,51 +1894,10 @@ namespace Neo.IronLua
 			}
 		} // func LiftTypeSigned
 
-		private static Type LiftTypeNext(Lua runtime, Type type)
-		{
-			switch (GetTypeCode(type))
-			{
-				case LuaEmitTypeCode.SByte:
-					return typeof(short);
-				case LuaEmitTypeCode.Byte:
-					return typeof(ushort);
-				case LuaEmitTypeCode.Int16:
-					return typeof(int);
-				case LuaEmitTypeCode.UInt16:
-					return typeof(uint);
-				case LuaEmitTypeCode.Int32:
-					return typeof(long);
-				case LuaEmitTypeCode.UInt32:
-					return typeof(ulong);
-				default:
-					if (runtime == null)
-						return typeof(double);
-					else
-						return Lua.GetFloatType(runtime.NumberType);
-			}
-		} // func LiftTypeNext
-
-		private static Type LiftIntegerType(Lua lua, Type type)
-		{
-			switch (GetTypeCode(type))
-			{
-				case LuaEmitTypeCode.SByte:
-				case LuaEmitTypeCode.Byte:
-				case LuaEmitTypeCode.Int16:
-				case LuaEmitTypeCode.UInt16:
-				case LuaEmitTypeCode.Int32:
-				case LuaEmitTypeCode.UInt32:
-				case LuaEmitTypeCode.Int64:
-				case LuaEmitTypeCode.UInt64:
-					return type;
-				case LuaEmitTypeCode.Single:
-					return typeof(int);
-				case LuaEmitTypeCode.Double:
-					return typeof(long);
-				default:
-					return lua == null ? typeof(int) : Lua.GetIntegerType(lua.NumberType);
-			}
-		} // func LiftIntegerType
+		private static Type LiftIntegerType(Type type)
+			=> type == typeof(LuaInteger) || type == typeof(double) ? typeof(long)
+				: type == typeof(float) || type == typeof(char) || GetTypeCode(type) < LuaEmitTypeCode.Int32 ? typeof(int)
+				: type;
 
 		#endregion
 
@@ -2130,16 +1931,12 @@ namespace Neo.IronLua
 					return new[] { method };
 			}
 
-			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaTable) &&
-				String.Equals(name, nameof(LuaTable.concat), ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-				return new[] { ((Func<object[], string>)LuaTable.LuaConcat).Method };
-
-			// These Lua entry points need the original operands before the typed
-			// CLR methods would coerce the format string or numeric arguments.
-			if (search == LuaMethodEnumerate.Static && (type.Type == typeof(LuaLibraryMath) || type.Type == typeof(LuaLibraryString)))
+			// Lua entry points preserve original operands and results even through aliases.
+			if (library && (type.Type == typeof(LuaTable) || type.Type == typeof(LuaLibraryMath) || type.Type == typeof(LuaLibraryString)))
 			{
 				var flags = BindingFlags.Public | BindingFlags.Static | (ignoreCase ? BindingFlags.IgnoreCase : 0);
-				var handlers = type.Type == typeof(LuaLibraryMath) ? typeof(LuaLibraryMath.LuaFunctions) : typeof(LuaPack);
+				var handlers = type.Type == typeof(LuaTable) ? typeof(LuaTable.LuaFunctions)
+					: type.Type == typeof(LuaLibraryMath) ? typeof(LuaLibraryMath.LuaFunctions) : typeof(LuaPack);
 				var method = handlers.GetMethod(name, flags);
 				if (method != null)
 					return new[] { method };
@@ -2282,6 +2079,8 @@ namespace Neo.IronLua
 						}
 
 						result = Expression.MakeMemberAccess(GetReceiver(target, targetType, propertyInfo.GetMethod, getter: true), memberInfo);
+						if (propertyInfo.DeclaringType == typeof(LuaLibraryMath) && result.Type == typeof(long))
+							result = Convert(result, typeof(long), typeof(LuaInteger), null);
 						return LuaTryGetMemberReturn.ValidExpression;
 					}
 					else if (memberInfo is EventInfo eventInfo)
@@ -2375,6 +2174,23 @@ namespace Neo.IronLua
 
 		#endregion
 
+		// Constants can be ranked while parsing. For computed integers, reuse
+		// the dynamic call site only when the value can change the signature.
+		private static bool HasComputedInteger(Expression[] arguments)
+			=> arguments.Any(a => a.Type == typeof(LuaInteger) && a is not ConstantExpression)
+				&& !arguments.Any(a => a.Type.IsByRefLike);
+
+		internal static bool NeedsIntegerDispatch(Expression instance, string name, Expression[] arguments)
+		{
+			if (!HasComputedInteger(arguments) || IsDynamicType(instance.Type) && instance is not ConstantExpression { Value: LuaType })
+				return false;
+			var type = (instance as ConstantExpression)?.Value as LuaType;
+			var members = GetMemberCandidates(type ?? LuaType.GetType(instance.Type),
+				type == null ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Static, name, false, LuaMemberAccess.All);
+			using var iterator = members.GetEnumerator();
+			return iterator.MoveNext() && (iterator.Current is MethodInfo { ContainsGenericParameters: true } || iterator.MoveNext());
+		}
+
 		// Direct type aliases and dynamic LuaType calls must rank the same constructors.
 		internal static Expression NewObject<T>(Lua runtime, Type type, CallInfo callInfo, T[] arguments,
 			Func<T, Expression> getExpr, Func<T, Type> getType, bool isParse, LuaMemberAccess module)
@@ -2385,6 +2201,11 @@ namespace Neo.IronLua
 
 			var constructors = type.GetTypeInfo().DeclaredConstructors.Where(c => !c.IsStatic
 				&& (c.CallingConvention & CallingConventions.VarArgs) == 0 && LuaMemberAccess.CanAccess(c, module));
+			if (!type.IsByRefLike && arguments is Expression[] expressions && HasComputedInteger(expressions) && constructors.Skip(1).Any())
+			{
+				var args = expressions.Prepend(Expression.Constant(LuaType.GetType(type)));
+				return Lua.EnsureType(LuaModuleBinder.Dynamic(module?.Module, runtime.GetInvokeBinder(callInfo), args), type);
+			}
 			var ci = type.IsValueType && arguments.Length == 0
 				? constructors.FirstOrDefault(c => c.GetParameters().Length == 0)
 				: FindMember(constructors, callInfo, arguments, getType, false);
@@ -2451,6 +2272,13 @@ namespace Neo.IronLua
 					).ToArray();
 
 				var callInfo = new CallInfo(arguments.Length);
+				if (properties.Length > 1 && !instanceType.IsByRefLike && arguments is Expression[] expressions && HasComputedInteger(expressions))
+				{
+					var args = expressions.Prepend(instance);
+					return forWrite
+						? LuaModuleBinder.Dynamic(module?.Module, runtime.GetSetIndexMember(callInfo), args.Append(getExpr(setTo)))
+						: LuaModuleBinder.Dynamic(module?.Module, runtime.GetGetIndexMember(callInfo), args);
+				}
 				var piIndex = FindMember(properties, callInfo, arguments, getType, false);
 
 				if (piIndex == null)
@@ -2502,8 +2330,13 @@ namespace Neo.IronLua
 			return true;
 		}
 
+		private static object BoxIntegerArgument(LuaInteger integer, Delegate target)
+			=> IsLuaTransport(target) ? integer : LuaInteger.Compact(integer.Value);
+
 		internal static object CheckObject(object value, Delegate target)
 		{
+			if (value is LuaInteger integer && !IsLuaTransport(target))
+				return LuaInteger.Compact(integer.Value);
 			if (LuaStruct.IsSnapshot(value) && !IsLuaTransport(target))
 				throw new LuaRuntimeException($"Cannot pass a readonly {value.GetType().Name} as a CLR object. Use clone(value) to supply a writable copy.", 1, true);
 			return value;
@@ -2511,10 +2344,18 @@ namespace Neo.IronLua
 
 		private static object[] CheckObjects(object[] values, Delegate target)
 		{
+			object[] converted = null;
 			if (values != null)
-				foreach (var value in values)
-					CheckObject(value, target);
-			return values;
+				for (var i = 0; i < values.Length; i++)
+				{
+					var value = CheckObject(values[i], target);
+					if (ReferenceEquals(value, values[i]))
+						continue;
+					// A normal-form argument may be a shared array.
+					converted ??= (object[])values.Clone();
+					converted[i] = value;
+				}
+			return converted ?? values;
 		}
 
 		// An index key is passed to the accessor. Only the assigned value is stored.
@@ -2532,6 +2373,12 @@ namespace Neo.IronLua
 				return Expression.Block(value, Lua.ThrowExpression($"Cannot store a scoped view in '{member.Name}'.", type));
 			if (!LuaStruct.CanHoldBox(packed ? type.GetElementType() : type))
 				return value;
+			if (!packed && value is UnaryExpression { NodeType: ExpressionType.Convert } box && box.Operand.Type == typeof(LuaInteger))
+			{
+				var integer = Expression.Call(typeof(LuaEmit), nameof(BoxIntegerArgument), null,
+					box.Operand, target ?? Expression.Constant(null, typeof(Delegate)));
+				return Lua.EnsureType(integer, type);
+			}
 			var checkedValue = Expression.Call(typeof(LuaEmit), packed ? nameof(CheckObjects) : nameof(CheckObject), null,
 				value, target ?? Expression.Constant(null, typeof(Delegate)));
 			return Lua.EnsureType(checkedValue, type);
@@ -2541,10 +2388,18 @@ namespace Neo.IronLua
 		{
 			var views = new Parser.TemporaryViews();
 
-			Expression BindArgument(T argument, Type type)
+			Expression BindArgument(T argument, Type type, ParameterInfo parameter)
 			{
 				var value = getExpr(argument);
 				var source = getType(argument);
+				// Compact directly into the CLR box. Lua delegates and library
+				// functions must still receive the original Lua integer.
+				if (source == typeof(LuaInteger) && LuaStruct.CanHoldBox(type) && delegateTarget == null
+					&& parameter.Member.DeclaringType?.Assembly != typeof(Lua).Assembly)
+				{
+					var number = Expression.Field(Lua.EnsureType(value, source), nameof(LuaInteger.Value));
+					return Lua.EnsureType(Expression.Call(typeof(LuaInteger), nameof(LuaInteger.Compact), null, number), type);
+				}
 				// A DLR rule may see a string through an object expression. Cast
 				// inside the rule so the span never crosses a dynamic call site.
 				if (type == typeof(ReadOnlySpan<char>))
@@ -2612,7 +2467,7 @@ namespace Neo.IronLua
 				}
 				else if (argumentsIndex < argumentsCount) // positional argument exists
 				{
-					argumentExpression = BindArgument(arguments[argumentsIndex], parameterType);
+					argumentExpression = BindArgument(arguments[argumentsIndex], parameterType, parameter);
 					if (argumentsWorkedWith != null)
 						argumentsWorkedWith[argumentsIndex] = true;
 					argumentsIndex++;
@@ -2663,7 +2518,7 @@ namespace Neo.IronLua
 					if (nameIndex >= 0) // named argument for the parameter exists
 					{
 						argumentsIndex = positionalArguments + nameIndex;
-						argumentExpression = BindArgument(arguments[argumentsIndex], parameterType);
+						argumentExpression = BindArgument(arguments[argumentsIndex], parameterType, parameter);
 						argumentsWorkedWith[argumentsIndex] = true;
 					}
 					else if (parameter.IsParamArray())
@@ -2730,7 +2585,7 @@ namespace Neo.IronLua
 
 					// collect all arguments that are left
 					for (; argumentsIndex < argumentsCount; argumentsIndex++)
-						collectedArguments.Add(ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), arrayType, module));
+						collectedArguments.Add(BindArgument(arguments[argumentsIndex], arrayType, lastParameter));
 
 					// the last argument is a LuaResult
 					if (lastArgumentIsValues)
@@ -3193,6 +3048,18 @@ namespace Neo.IronLua
 
 		#endregion
 
+		internal static bool FitsInt32(LuaInteger integer)
+			=> integer.Value is >= int.MinValue and <= int.MaxValue;
+
+		internal static Expression IsInt32Argument(Expression integer)
+			=> Expression.Call(typeof(LuaEmit), nameof(FitsInt32), null, Lua.EnsureType(integer, typeof(LuaInteger)));
+
+		private static Type IntegerArgumentType(LuaInteger integer)
+			=> FitsInt32(integer) ? typeof(int) : typeof(long);
+
+		internal static Type ClrArgumentType(object value)
+			=> value is LuaInteger integer ? IntegerArgumentType(integer) : value?.GetType();
+
 		public static MethodInfo FindMethod<TARG>(IEnumerable<MethodInfo> members, CallInfo callInfo, TARG instance, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall)
 			where TARG : class
 			=> FindMember(members, callInfo, arguments, getType, isMemberCall, instance == null ? null : getType(instance));
@@ -3206,6 +3073,8 @@ namespace Neo.IronLua
 				{
 					null or DynamicMetaObject { HasValue: true, Value: null } => null,
 					ConstantExpression { Value: null } literal when literal.Type == typeof(object) => null,
+					ConstantExpression { Value: LuaInteger literal } => IntegerArgumentType(literal),
+					DynamicMetaObject { Value: LuaInteger integer } => IntegerArgumentType(integer),
 					_ => getType(argument)
 				};
 
@@ -3216,11 +3085,11 @@ namespace Neo.IronLua
 				arguments[^1] is DynamicMetaObject { Value: ILuaValues values })
 			{
 				var types = arguments.Take(arguments.Length - 1).Select(ArgumentType)
-					.Concat(values.Values.Select(v => v?.GetType())).ToArray();
+					.Concat(LuaResult.RawValues(values).Select(ClrArgumentType)).ToArray();
 				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType);
 			}
 
-			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, getType);
+			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, a => ArgumentType(a) ?? getType(a));
 			var typesForCall = match.IsLastArgumentIsExpandable ? null : arguments.Select(ArgumentType).ToArray();
 			var inferenceTypes = typesForCall;
 			var applicable = new List<ClrOverload>();
@@ -3544,6 +3413,16 @@ namespace Neo.IronLua
 				 getType,
 				 allowDynamic, module: module
 			 );
+			// A public library method keeps its CLR signature when called by a host.
+			// Only the Lua invocation exposes its result as a Lua number.
+			if (methodInfo.DeclaringType == typeof(LuaLibraryString) || methodInfo.DeclaringType == typeof(LuaPack)
+				|| methodInfo.DeclaringType == typeof(LuaPatternFunctions) || methodInfo.DeclaringType == typeof(LuaPatternFunctions.Methods))
+			{
+				if (result.Type == typeof(int))
+					return ConvertWithRuntime(lua, result, result.Type, typeof(LuaInteger));
+				if (result.Type == typeof(LuaResult))
+					return Expression.Call(result, nameof(LuaResult.WithLuaIntegers), null);
+			}
 			return result;
 		} // func InvokeMethod
 

@@ -153,10 +153,10 @@ namespace Neo.IronLua
 			while (position < last)
 			{
 				if (Decode(bytes, ref position, lax) < 0)
-					return new LuaResult(null, position + 1);
+					return new LuaResult(null, new LuaInteger(position + 1));
 				count++;
 			}
-			return new LuaResult(count);
+			return new LuaResult(new LuaInteger(count));
 		}
 
 		private static LuaResult codepoint([LuaArgumentList] params object[] args)
@@ -184,7 +184,7 @@ namespace Neo.IronLua
 				int code = Decode(bytes, ref position, lax);
 				if (code < 0)
 					throw Error(Invalid);
-				values[count++] = code;
+				values[count++] = new LuaInteger(code);
 			}
 			Array.Resize(ref values, count);
 			return new LuaResult(LuaResult.CopyMode.None, values);
@@ -259,7 +259,7 @@ namespace Neo.IronLua
 			int code = Decode(bytes, ref position, lax);
 			if (code < 0 || Continuation(bytes, position))
 				throw Error(Invalid);
-			return new LuaResult(start + 1, code);
+			return new LuaResult(new LuaInteger(start + 1), new LuaInteger(code));
 		}
 	}
 }

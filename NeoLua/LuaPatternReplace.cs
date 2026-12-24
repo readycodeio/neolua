@@ -81,7 +81,10 @@ namespace Neo.IronLua
 				if (matcher.CaptureCount == 0)
 					args[0] = matcher.Text(start, end);
 				for (var i = 0; i < matcher.CaptureCount; i++)
-					args[i] = matcher.Capture(i);
+				{
+					var capture = matcher.Capture(i);
+					args[i] = capture is int position ? new LuaInteger(position) : capture;
+				}
 				value = calls.InvokeDirect(replacement, args)[0];
 			}
 			if (value is null or false)

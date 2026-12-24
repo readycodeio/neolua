@@ -55,8 +55,10 @@ namespace Neo.IronLua
 			private Expression GetValuesExpression()
 				=> Expression.Property(Expression.Convert(Expression, typeof(LuaResult)), Lua.ResultValuesPropertyInfo);
 
-			private Expression GetFirstResultExpression()
-				=> LuaEmit.GetResultExpression(Expression, 0);
+			private Expression GetFirstResultExpression(CallSiteBinder binder)
+				=> binder is ILuaBinder
+					? LuaEmit.GetResultExpression(Expression, 0)
+					: Expression.Property(Expression.Convert(Expression, typeof(LuaResult)), nameof(LuaResult.Value));
 
 			private DynamicMetaObject GetTargetDynamicCall(CallSiteBinder binder, Type typeReturn, Expression[] exprs)
 			{
@@ -69,7 +71,7 @@ namespace Neo.IronLua
 			private DynamicMetaObject GetTargetDynamicCall(CallSiteBinder binder, Type typeReturn)
 			{
 				return GetTargetDynamicCall(binder, typeReturn,
-					new Expression[] { GetFirstResultExpression() }
+					new Expression[] { GetFirstResultExpression(binder) }
 				);
 			} // func GetTargetDynamicCall
 
@@ -78,7 +80,7 @@ namespace Neo.IronLua
 				return GetTargetDynamicCall(binder, typeReturn,
 					new Expression[]
 					{
-						GetFirstResultExpression(),
+						GetFirstResultExpression(binder),
 						Lua.EnsureType(arg.Expression, typeof(object))
 					}
 				);
@@ -87,7 +89,7 @@ namespace Neo.IronLua
 			private DynamicMetaObject GetTargetDynamicCall(CallSiteBinder binder, Type typeReturn, DynamicMetaObject[] args)
 			{
 				return GetTargetDynamicCall(binder, typeReturn,
-					LuaEmit.CreateDynamicArgs(GetFirstResultExpression(), typeof(object), args, mo => mo.Expression, mo => mo.LimitType)
+					LuaEmit.CreateDynamicArgs(GetFirstResultExpression(binder), typeof(object), args, mo => mo.Expression, mo => mo.LimitType)
 				);
 			} // func GetTargetDynamicCall
 
@@ -100,7 +102,7 @@ namespace Neo.IronLua
 				else if (binder.Type == typeof(object[]))
 					return new DynamicMetaObject(GetValuesExpression(), restrictions, v.result);
 				else
-					return new DynamicMetaObject(DynamicExpression.Dynamic(binder, binder.Type, GetFirstResultExpression()), restrictions);
+					return new DynamicMetaObject(DynamicExpression.Dynamic(binder, binder.Type, GetFirstResultExpression(binder)), restrictions);
 			} // func BindConvert
 
 			public override DynamicMetaObject BindGetIndex(GetIndexBinder binder, DynamicMetaObject[] indexes)
@@ -109,7 +111,7 @@ namespace Neo.IronLua
 			public override DynamicMetaObject BindSetIndex(SetIndexBinder binder, DynamicMetaObject[] indexes, DynamicMetaObject value)
 			{
 				return GetTargetDynamicCall(binder, binder.ReturnType,
-					LuaEmit.CreateDynamicArgs(GetFirstResultExpression(), typeof(object), indexes, value, mo => mo.Expression, mo => mo.LimitType)
+					LuaEmit.CreateDynamicArgs(GetFirstResultExpression(binder), typeof(object), indexes, value, mo => mo.Expression, mo => mo.LimitType)
 				);
 			} // func BindSetIndex
 
@@ -190,8 +192,40 @@ namespace Neo.IronLua
 			}
 		} // func ToString
 
+		// Only materialize CLR numbers when results leave Lua. A result list can
+		// be shared with a Lua caller, so never replace its original slots.
+		private object[] HostValues()
+		{
+			object[] converted = null;
+			for (var i = 0; i < result.Length; i++)
+			{
+				if (result[i] is LuaInteger integer)
+				{
+					converted ??= (object[])result.Clone();
+					converted[i] = LuaInteger.Compact(integer.Value);
+				}
+			}
+			return converted ?? result;
+		}
+
+		// Only used for fresh library results such as byte offsets and captures.
+		internal LuaResult WithLuaIntegers()
+		{
+			for (var i = 0; i < result.Length; i++)
+				if (result[i] is int n)
+					result[i] = new LuaInteger(n);
+				else if (result[i] is long wide)
+					result[i] = new LuaInteger(wide);
+			return this;
+		}
+
+		// Keep raw results in Lua calls, including a Lua delegate passed back by a host.
+		internal object Raw(int index) => (uint)index < result.Length ? result[index] : null;
+		internal static object[] RawValues(ILuaValues values)
+			=> values is LuaResult r ? r.result : values.Values;
+
 		private static object GetObject(object v)
-			=> v is ILuaValues lv ? lv.Value : v;
+			=> v is LuaResult r ? r.Raw(0) : v is ILuaValues lv ? lv.Value : v;
 
 		private static object[] CopyResult(object[] values)
 		{
@@ -199,10 +233,10 @@ namespace Neo.IronLua
 			if (values == null || values.Length == 0)
 				return emptyArray;
 			else if (values.Length == 1 && values[0] is ILuaValues lv) // Only on element, that is a result no copy necessary
-				return lv.Values;
+				return RawValues(lv);
 			else if (values[values.Length - 1] is ILuaValues lv2) // is the last result an an result -> concat the arrays
 			{
-				var l = lv2.Values;
+				var l = RawValues(lv2);
 				var n = new object[values.Length - 1 + l.Length];
 
 				// copy the first values
@@ -363,7 +397,7 @@ namespace Neo.IronLua
 		#region -- ICollection --------------------------------------------------------
 
 		void System.Collections.ICollection.CopyTo(Array array, int index)
-			=> result.CopyTo(array, index);
+			=> Values.CopyTo(array, index);
 
 		bool System.Collections.ICollection.IsSynchronized => false;
 		object System.Collections.ICollection.SyncRoot => null;
@@ -373,11 +407,11 @@ namespace Neo.IronLua
 		/// <summary>Return values.</summary>
 		/// <param name="index"></param>
 		/// <returns></returns>
-		public object this[int index] => index >= 0 && index < result.Length ? result[index] : null;
-		/// <summary>Access to the raw-result values.</summary>
-		public object[] Values => result;
+		public object this[int index] => LuaInteger.ToClr(Raw(index));
+		/// <summary>Return the result values as CLR objects.</summary>
+		public object[] Values => HostValues();
 		/// <summary>First value.</summary>
-		public object Value => result.Length > 0 ? result[0] : null;
+		public object Value => this[0];
 		/// <summary>Get's the number of results.</summary>
 		public int Count => result.Length;
 
@@ -393,7 +427,7 @@ namespace Neo.IronLua
 		/// <param name="r"></param>
 		/// <returns></returns>
 		public static implicit operator object[] (LuaResult r)
-			=> r == null ? emptyArray : r.result;
+			=> r == null ? emptyArray : r.Values;
 
 		/// <summary></summary>
 		/// <param name="v"></param>

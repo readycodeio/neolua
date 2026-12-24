@@ -867,12 +867,21 @@ namespace Neo.IronLua
 				  .Merge(GetSimpleRestriction(target));
 			}
 
-			for (var i = 0; i < args.Length; i++)
-				restrictions = restrictions.Merge(GetSimpleRestriction(args[i]));
+			foreach (var arg in args)
+			{
+				restrictions = restrictions.Merge(GetSimpleRestriction(arg));
+				// One Lua integer type can select two different CLR signatures.
+				if (matchResults && arg.Value is LuaInteger integer)
+				{
+					var small = LuaEmit.IsInt32Argument(arg.Expression);
+					restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+						LuaEmit.FitsInt32(integer) ? small : Expression.Not(small)));
+				}
+			}
 
 			if (matchResults && args.Length > 0 && args[^1].Value is ILuaValues values)
 			{
-				var types = values.Values.Select(v => v?.GetType()).ToArray();
+				var types = LuaResult.RawValues(values).Select(LuaEmit.ClrArgumentType).ToArray();
 				restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
 					Expression.Call(typeof(Lua), nameof(MatchesResultTypes), null, args[^1].Expression, Expression.Constant(types))));
 			}
@@ -883,9 +892,9 @@ namespace Neo.IronLua
 		{
 			if (value is not ILuaValues list || list.Count != types.Length)
 				return false;
-			var items = list.Values;
+			var items = LuaResult.RawValues(list);
 			for (var i = 0; i < items.Length; i++)
-				if (items[i]?.GetType() != types[i])
+				if (LuaEmit.ClrArgumentType(items[i]) != types[i])
 					return false;
 			return true;
 		}
@@ -894,8 +903,11 @@ namespace Neo.IronLua
 		{
 			if (mo.HasValue && mo.Value == null)
 				return BindingRestrictions.GetInstanceRestriction(mo.Expression, null);
-			else
-				return BindingRestrictions.GetTypeRestriction(mo.Expression, mo.LimitType);
+			// TypeEqual on a non-public type loads a Type from the rule's closure.
+			// A value type is sealed, so an is-test is the same exact type check.
+			if (mo.LimitType == typeof(LuaInteger))
+				return BindingRestrictions.GetExpressionRestriction(Expression.TypeIs(mo.Expression, typeof(LuaInteger)));
+			return BindingRestrictions.GetTypeRestriction(mo.Expression, mo.LimitType);
 		} // func GetSimpleRestriction
 
 		internal static Expression ThrowExpression(string message, Type type = null)
@@ -923,10 +935,6 @@ namespace Neo.IronLua
 					: $"A scoped view '{returnType.Name}' requires a matching typed value.";
 				return Expression.Block(expr, ThrowExpression(message, returnType));
 			}
-			// Widen for arithmetic, then keep the compact CLR representation when
-			// boxing a computed integer. Direct host values retain their own types.
-			else if (returnType == typeof(object) && expr is LuaEmit.WidenedInteger)
-				return Expression.Call(typeof(Lua), nameof(BoxInteger), null, expr);
 			else if (!returnType.IsValueType && returnType.IsAssignableFrom(expr.Type) && LuaStruct.IsStruct(expr.Type))
 			{
 				var snapshot = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Box), new[] { expr.Type }, expr);

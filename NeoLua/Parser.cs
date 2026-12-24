@@ -985,9 +985,12 @@ namespace Neo.IronLua
 				throw ParseError(code.Current, Properties.Resources.rsParseEof);
 
 			// Create the function
+			Expression body = globalScope.ExpressionBlock;
+			if (!hasEnvironment && returnType == typeof(object))
+				body = Expression.Call(typeof(LuaInteger), nameof(LuaInteger.ToClr), null, body);
 			return typeDelegate is null ?
-				Expression.Lambda(globalScope.ExpressionBlock, chunkName, parameters) :
-				Expression.Lambda(typeDelegate, globalScope.ExpressionBlock, chunkName, parameters);
+				Expression.Lambda(body, chunkName, parameters) :
+				Expression.Lambda(typeDelegate, body, chunkName, parameters);
 		} // func ParseChunk
 
 		private static string CreateNameFromFile(string fileName)
@@ -1735,7 +1738,7 @@ namespace Neo.IronLua
 			{
 				var v = Lua.RtParseLuaNumber(number, runtime.FloatType == LuaFloatType.Double);
 				if (v != null)
-					return Expression.Constant(v);
+					return Expression.Constant(runtime.IntegerType == LuaIntegerType.Int64 ? v : LuaInteger.ToClr(v));
 				else
 					throw ParseError(t, String.Format(Properties.Resources.rsParseConvertNumberError, number));
 			}
@@ -2397,6 +2400,8 @@ namespace Neo.IronLua
 					if (loopStep.Type.IsByRefLike)
 						throw ParseError(tLoopVar, "Cannot use a scoped view as a numeric loop step.");
 				}
+				else if (loopStart.Type == typeof(LuaInteger))
+					loopStep = Expression.Constant(new LuaInteger(1));
 				else if (loopStart.Type == typeof(int))
 					loopStep = Expression.Constant(1);
 				else if (loopStart.Type == typeof(long))

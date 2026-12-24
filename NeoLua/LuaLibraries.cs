@@ -228,6 +228,9 @@ namespace Neo.IronLua
 		/// <param name="init"></param>
 		/// <returns></returns>
 		public static LuaResult gmatch(this string s, string pattern, int init)
+			=> MatchIterator(s, pattern, init, false);
+
+		internal static LuaResult MatchIterator(string s, string pattern, int init, bool forLua)
 		{
 			if (!translateRegEx)
 			{
@@ -254,7 +257,8 @@ namespace Neo.IronLua
 					{
 						var from = start;
 						start = lastEnd = end;
-						return PatternResult(matcher, from, end, find: false);
+						var match = PatternResult(matcher, from, end, find: false);
+						return forLua ? match.WithLuaIntegers() : match;
 					}
 				}
 				return LuaResult.Empty;
@@ -567,7 +571,7 @@ namespace Neo.IronLua
 	public static class LuaLibraryMath
 	{
 		private static bool IsInteger(object x)
-			=> x is int or long or byte or sbyte or short or ushort or uint or ulong and <= long.MaxValue;
+			=> x is LuaInteger or int or long or byte or sbyte or short or ushort or uint or ulong and <= long.MaxValue;
 
 		private static object IntegerOrFloat(double x)
 			=> LuaEmit.IsExactInteger(x) ? Lua.BoxInteger((long)x) : x;
@@ -620,8 +624,17 @@ namespace Neo.IronLua
 			{
 				if (args.Length == 0)
 					throw ArgumentError(nameof(tointeger), 1, "value expected");
-				return LuaLibraryMath.tointeger(args[0]) ?? new LuaResult((object)null);
+				return ToLuaInteger(args[0]) ?? new LuaResult((object)null);
 			}
+
+			public static object random(object m = null, object n = null)
+			{
+				var value = LuaLibraryMath.random(m, n);
+				return value is int integer ? new LuaInteger(integer) : value;
+			}
+
+			public static LuaResult frexp(double x)
+				=> LuaLibraryMath.frexp(x).WithLuaIntegers();
 
 			public static object max([LuaArgumentList] params object[] args)
 				=> Extremum(args, true);
@@ -942,6 +955,9 @@ namespace Neo.IronLua
 		/// <param name="x"></param>
 		/// <returns></returns>
 		public static object tointeger(object x)
+			=> LuaInteger.ToClr(ToLuaInteger(x));
+
+		internal static object ToLuaInteger(object x)
 		{
 			if (x is string text)
 				x = Lua.RtParseLuaNumber(text, true);
@@ -1598,6 +1614,8 @@ namespace Neo.IronLua
 						table.ContainsKey("sec") ? (int)table["sec"] : 0,
 						table.ContainsKey("isdst") ? (table.ContainsKey("isdst") == true) ? DateTimeKind.Local : DateTimeKind.Utc : DateTimeKind.Local
 					);
+				case LuaInteger seconds:
+					return unixStartTime.AddSeconds(seconds.Value);
 				case int i32:
 					return unixStartTime.AddSeconds(i32);
 				case long i64:

@@ -465,20 +465,20 @@ namespace Neo.IronLua
 			}
 
 			var library = (LuaLibraryPackage)LuaPackage;
-			var module = library.loaded[name];
+			var module = library.loaded.GetMemberValueCore(name);
 			if (module is not (null or false))
 				return new LuaResult(new[] { module });
 
 			if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
 				throw new LuaRuntimeException("C stack overflow", 1, true);
 
-			var loader = library.preload[name];
+			var loader = library.preload.GetMemberValueCore(name);
 			string data;
 			object result;
 			if (loader is Delegate or ILuaMethod)
 			{
 				data = ":preload:";
-				result = InvokeDirect(loader, new object[] { name, data })[0];
+				result = InvokeDirect(loader, new object[] { name, data }).Raw(0);
 			}
 			else
 			{
@@ -491,13 +491,15 @@ namespace Neo.IronLua
 				}
 
 				// The compiled chunk takes one array parameter for Lua's varargs.
-				result = DoChunk(chunk, new object[] { new object[] { name, data } })[0];
+				result = chunk.RunInModule(this, new object[] { new object[] { name, data } }).Raw(0);
 			}
 
 			// A loader can publish its own value in package.loaded and return nil.
 			if (result != null)
 				library.loaded[name] = result;
-			module = library.loaded[name] ??= true;
+			module = library.loaded.GetMemberValueCore(name);
+			if (module == null)
+				library.loaded[name] = module = true;
 			return new LuaResult(module, data);
 		} // func LuaRequire
 
@@ -587,7 +589,7 @@ namespace Neo.IronLua
 			if (e.MoveNext())
 			{
 				var k = (KeyValuePair<TKey, object>)e.Current;
-				return new LuaResult(k.Key, k.Value);
+				return new LuaResult(k.Key is int index ? new LuaInteger(index) : (object)k.Key, k.Value);
 			}
 			else
 			{
@@ -606,7 +608,7 @@ namespace Neo.IronLua
 			if (t == null)
 				throw new ArgumentNullException("#1");
 
-			var e = new ArrayIndexEnumerator(t.ArrayList).GetEnumerator(); // todo: possible memory leak if the enumeration does not reach the end
+			var e = new ArrayIndexEnumerator(t.LuaArrayValues).GetEnumerator(); // todo: possible memory leak if the enumeration does not reach the end
 			return new LuaResult(new Func<object, object, LuaResult>(PairsEnum<int>), e, e);
 		} // func ipairs
 
@@ -619,7 +621,7 @@ namespace Neo.IronLua
 			if (t == null)
 				throw new ArgumentNullException("#1");
 
-			var e = t.Members.GetEnumerator(); // todo: possible memory leak if the enumeration does not reach the end
+			var e = t.MembersGetEnumerator(forLua: true); // todo: possible memory leak if the enumeration does not reach the end
 			return new LuaResult(new Func<object, object, LuaResult>(PairsEnum<string>), e, e);
 		} // func LuaPairs
 
@@ -637,7 +639,7 @@ namespace Neo.IronLua
 				return new LuaResult(LuaResult.CopyMode.None, new object[] { NextFunction, t, null });
 
 			var result = t.InvokeDirect(handler, new object[] { t });
-			return new LuaResult(LuaResult.CopyMode.None, new object[] { result[0], result[1], result[2] });
+			return new LuaResult(LuaResult.CopyMode.None, new object[] { result.Raw(0), result.Raw(1), result.Raw(2) });
 		} // func LuaPairs
 
 		// Share the actual built-in function with pairs, even if a script rebinds next.
@@ -659,7 +661,7 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		[LuaMember("nextKey")]
 		private static object LuaNextKey(LuaTable t, object next)
-			=> t?.NextKey(next);
+			=> t != null && t.TryNext(next, out var key, out _) ? key : null;
 
 		/// <summary></summary>
 		[LuaMember("pcall")]
@@ -747,12 +749,11 @@ namespace Neo.IronLua
 		// In the final argument position a missing field contributes one nil, even to varargs.
 		[LuaMember("rawget")]
 		private static LuaResult LuaRawGetResult(LuaTable t, object index)
-			=> new LuaResult(LuaResult.CopyMode.None, new[] { LuaRawGet(t, index) });
+			=> new LuaResult(LuaResult.CopyMode.None, new[] { t.GetValueCore(index, true) });
 
 		/// <summary></summary>
 		/// <param name="v"></param>
 		/// <returns></returns>
-		[LuaMember("rawlen")]
 		public static int LuaRawLen(object v)
 		{
 			if (v == null)
@@ -762,6 +763,9 @@ namespace Neo.IronLua
 			else
 				return Lua.RtLength(v);
 		} // func LuaRawLen
+
+		[LuaMember("rawlen")]
+		private static LuaInteger LuaRawLength(object v) => new LuaInteger(LuaRawLen(v));
 
 		/// <summary></summary>
 		/// <param name="t"></param>
@@ -783,7 +787,7 @@ namespace Neo.IronLua
 		public static LuaResult LuaSelect(string index, [LuaArgumentList] params object[] values)
 		{
 			if (index == "#")
-				return new LuaResult(values.Length);
+				return new LuaResult(new LuaInteger(values.Length));
 			else
 			{
 				var idx = Convert.ToInt32(Lua.RtParseNumber(index, true) ?? 0);
@@ -941,7 +945,7 @@ namespace Neo.IronLua
 		{
 			if (v == null)
 				return "nil";
-			else if (v is int or long or double)
+			else if (v is LuaInteger or int or long or double)
 				return "number";
 			else if (v is string)
 				return "string";
@@ -1015,7 +1019,7 @@ namespace Neo.IronLua
 				{
 					error = Unwrap(error);
 					using var scope = new LuaErrorScope(error);
-					return InvokeDirect(handler, new[] { ErrorValue(error) })[0];
+					return InvokeDirect(handler, new[] { ErrorValue(error) }).Raw(0);
 				}
 				catch (Exception next)
 				{

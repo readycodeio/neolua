@@ -78,7 +78,7 @@ namespace LuaDLR.Test
 					return value
 				end
 				return arg("a", -1) << arg("b", -1), calls
-				""", long.MaxValue, "ab");
+				""", -1 << -1, "ab");
 		}
 	}
 }
