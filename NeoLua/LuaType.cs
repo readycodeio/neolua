@@ -682,48 +682,51 @@ namespace Neo.IronLua
 
 		#region -- Extensions ---------------------------------------------------------
 
-		private void RegisterExtension(MethodInfo mi, bool checkFirstParameter)
+		private static LuaType ExtensionOwner(Type receiver)
 		{
-			if (!mi.IsStatic || !LuaMemberAccess.CanAccess(mi, LuaMemberAccess.All))
+			if (!receiver.ContainsGenericParameters)
+				return GetType(receiver);
+			if (receiver.IsConstructedGenericType)
+				return GetType(receiver.GetGenericTypeDefinition().FullName);
+
+			// T and T[] have no named generic definition. Check these once on the
+			// original receiver, not again when walking its bases and interfaces.
+			return receiver.IsGenericParameter || receiver.IsArray ? clr : null;
+		}
+
+		private void RegisterExtension(MethodInfo method, bool genericReceiver)
+		{
+			if (!method.IsStatic || !LuaMemberAccess.CanAccess(method, LuaMemberAccess.All))
 				return;
 
-			// check the first argument of the method
-			var parameterInfo = mi.GetParameters();
-			if (checkFirstParameter && parameterInfo.Length == 0)
-				throw new ArgumentException(String.Format(Properties.Resources.rsTypeExtentionInvalidMethod, mi.DeclaringType.Name, mi.Name));
-
-			var firstType = parameterInfo[0].ParameterType;
-			if (firstType.FullName == null && firstType.IsConstructedGenericType) // generic extension
+			lock (currentTypeLock)
 			{
-				if (checkFirstParameter && GetType(firstType) != this)
-					throw new ArgumentException(String.Format(Properties.Resources.rsTypeExtentionInvalidMethod, mi.DeclaringType.Name, mi.Name));
-
-				lock (currentTypeLock)
-				{
-					if (genericExtensionMethods == null)
-						genericExtensionMethods = new List<MethodInfo>();
-
-					if (genericExtensionMethods.IndexOf(mi) == -1)
-						genericExtensionMethods.Add(mi);
-				}
+				var methods = genericReceiver
+					? genericExtensionMethods ??= new List<MethodInfo>()
+					: extensionMethods ??= new List<MethodInfo>();
+				if (!methods.Contains(method))
+					methods.Add(method);
 			}
-			else
+		}
+
+		private static IEnumerable<MethodInfo> GenericExtensions(LuaType owner, Type receiver,
+			Func<IEnumerable<MemberInfo>, IEnumerable<MemberInfo>> filter, LuaMemberAccess module)
+		{
+			MethodInfo[] extensions;
+			lock (currentTypeLock)
+				extensions = owner.genericExtensionMethods.ToArray();
+
+			foreach (MethodInfo method in filter == null ? extensions : filter(extensions))
 			{
-				if (checkFirstParameter && firstType != type)
-					throw new ArgumentException(String.Format(Properties.Resources.rsTypeExtentionInvalidMethod, mi.DeclaringType.Name, mi.Name));
-
-				lock (currentTypeLock)
-				{
-					// create the extensions
-					if (extensionMethods == null)
-						extensionMethods = new List<MethodInfo>();
-
-					// add the method
-					if (extensionMethods.IndexOf(mi) == -1)
-						extensionMethods.Add(mi);
-				}
+				var first = method.GetParameters()[0].ParameterType;
+				if (first.IsArray && (!receiver.IsArray || first.GetArrayRank() != receiver.GetArrayRank()))
+					continue;
+				if (first.IsConstructedGenericType && first.GetGenericTypeDefinition() != receiver.GetGenericTypeDefinition())
+					continue;
+				if (LuaMemberAccess.CanAccess(method, module))
+					yield return method;
 			}
-		} // proc RegisterExtension
+		}
 
 		#endregion
 
@@ -927,22 +930,15 @@ namespace Neo.IronLua
 							yield return (T)mi;
 				}
 
-				// Enum generic extensions
-				if (parent?.genericExtensionMethods is not null)
+				if (searchType != LuaMethodEnumerate.Static)
 				{
-					MemberInfo[] copyOfExtensionMethods;
-					lock (currentTypeLock)
-						copyOfExtensionMethods = parent.genericExtensionMethods.ToArray();
+					if (type.IsConstructedGenericType && parent?.genericExtensionMethods != null)
+						foreach (var method in GenericExtensions(parent, type, getDeclaredMembers, module))
+							yield return (T)(MemberInfo)method;
 
-					foreach (var mi in (getDeclaredMembers == null ? copyOfExtensionMethods : getDeclaredMembers(copyOfExtensionMethods)))
-					{
-						var methodInfo = (MethodInfo)mi;
-
-						// get first argument
-						var firstArgumentType = methodInfo.GetParameters()[0].ParameterType;
-						if (firstArgumentType.GetGenericTypeDefinition() == type.GetGenericTypeDefinition() && LuaMemberAccess.CanAccess(mi, module))
-							yield return (T)(MemberInfo)mi;
-					}
+					if (enumeratedTypes.Count == 1 && clr.genericExtensionMethods != null)
+						foreach (var method in GenericExtensions(clr, type, getDeclaredMembers, module))
+							yield return (T)(MemberInfo)method;
 				}
 			}
 
@@ -1545,7 +1541,8 @@ namespace Neo.IronLua
 						// build name
 						if (genericArguments.Count > 0)
 							sbTypeName.Append(',');
-						sbTypeName.Append(arg.Name);
+						// Match MakeGenericLuaType so typed locals share registered extensions.
+						sbTypeName.Append(arg.FullName);
 
 						// collect
 						genericArguments.Add(arg);
@@ -1749,23 +1746,10 @@ namespace Neo.IronLua
 			var typeInfo = type.GetTypeInfo();
 			if (typeInfo.IsSealed && typeInfo.IsAbstract)
 			{
-				// Enum all methods and register the extension methods
-				LuaType lastType = null;
-				foreach (var mi in typeInfo.DeclaredMethods)
+				foreach (var method in typeInfo.DeclaredMethods)
 				{
-					if (mi.GetCustomAttribute(typeof(ExtensionAttribute)) != null && mi.GetParameters().Length > 0)
-					{
-						// Get the lua type
-						var currentType = mi.GetParameters()[0].ParameterType;
-						if (currentType.ContainsGenericParameters)
-							continue; // we do not support generic types
-
-						if (lastType is null || currentType != lastType.Type)
-							lastType = GetType(currentType);
-
-						// register the method
-						lastType.RegisterExtension(mi, false);
-					}
+					if (method.IsDefined(typeof(ExtensionAttribute), false) && method.GetParameters() is { Length: > 0 } parameters)
+						RegisterMethodExtension(method, parameters[0].ParameterType);
 				}
 			}
 			else
@@ -1780,8 +1764,11 @@ namespace Neo.IronLua
 			if (parameterInfo == null || parameterInfo.Length == 0)
 				throw new ArgumentNullException();
 
-			GetType(parameterInfo[0].ParameterType).RegisterExtension(mi, true);
+			RegisterMethodExtension(mi, parameterInfo[0].ParameterType);
 		} // proc RegisterMethodExtension
+
+		private static void RegisterMethodExtension(MethodInfo method, Type receiver)
+			=> ExtensionOwner(receiver)?.RegisterExtension(method, receiver.ContainsGenericParameters);
 
 		/// <summary></summary>
 		/// <param name="typeToExtent"></param>
@@ -2129,7 +2116,7 @@ namespace Neo.IronLua
 					binder.CallInfo,
 					args,
 					mo => mo.LimitType,
-					val.Instance != null, val.Instance?.GetType()
+					val.Instance != null, val.Instance == null ? null : val.Type
 				);
 
 				if (mi == null)
