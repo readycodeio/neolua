@@ -363,6 +363,16 @@ namespace Neo.IronLua
 			/// <summary>Access to the Lua-Binders</summary>
 			public virtual Lua Runtime => parent.Runtime;
 			private GlobalScope Root => this as GlobalScope ?? parent.Root;
+
+			public ParameterExpression AddressOf(ParameterExpression local)
+				=> (Root.References ??= new ReferenceLocals(Root)).Address(local, GetStructType(local) ?? local.Type);
+
+			public void RecordConversion(BinaryExpression assignment, Expression input)
+				=> (Root.AssignmentInputs ??= new Dictionary<BinaryExpression, Expression>()).Add(assignment, input);
+
+			public int?[] FindAliases(List<Expression> arguments)
+				=> Root.References?.FindAliases(arguments);
+
 			public Expression Module => Root.ModuleValue;
 
 			public Expression BindMember(Func<LuaMemberAccess, Expression> bind)
@@ -570,6 +580,8 @@ namespace Neo.IronLua
 			/// <summary>Access to the binders</summary>
 			public override Lua Runtime => runtime;
 			internal Expression ModuleParameter { get; set; }
+			internal ReferenceLocals References { get; set; }
+			internal Dictionary<BinaryExpression, Expression> AssignmentInputs { get; set; }
 			private Dictionary<Assembly, ParameterExpression> accessTests;
 			private ParameterExpression moduleLocal;
 			private Func<Expression> getModule;
@@ -717,6 +729,17 @@ namespace Neo.IronLua
 
 			public CallInfo CallInfo
 				=> callInfo.Value;
+
+			public bool HasReferences { get; private set; }
+			public int?[] Aliases { get; private set; }
+
+			// Resolve local identity before debug information wraps the final argument.
+			public void ResolveReferences(Scope scope)
+			{
+				HasReferences = arguments.Exists(static arg => arg.Type == typeof(LuaReference));
+				if (HasReferences)
+					Aliases = scope.FindAliases(arguments);
+			}
 
 			public void TrackViews(ref TemporaryViews views)
 			{
@@ -988,9 +1011,10 @@ namespace Neo.IronLua
 			Expression body = globalScope.ExpressionBlock;
 			if (!hasEnvironment && returnType == typeof(object))
 				body = Expression.Call(typeof(LuaInteger), nameof(LuaInteger.ToClr), null, body);
-			return typeDelegate is null ?
+			var chunk = typeDelegate is null ?
 				Expression.Lambda(body, chunkName, parameters) :
 				Expression.Lambda(typeDelegate, body, chunkName, parameters);
+			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
 		} // func ParseChunk
 
 		private static string CreateNameFromFile(string fileName)
@@ -1261,9 +1285,16 @@ namespace Neo.IronLua
 				throw ParseError(token, $"Attempt to assign to const variable '{local.Name}'.");
 			if (local.Type.IsByRefLike && scope.IsOuterLocal(local))
 				throw ParseError(token, $"Cannot store a scoped view in the outer local '{local.Name}'.");
-			return Expression.Assign(local, scope.GetStructType(local) is Type declared
+			var declared = scope.GetStructType(local);
+			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
 				: ConvertExpression(scope, token, input, local.Type));
+
+			// A callback may be parsed before the first ref use. Remember the
+			// original input when a typed assignment could coerce it.
+			if (declared != null || (local.Type != typeof(object) && !local.Type.IsByRefLike && local.Type != input.Type))
+				scope.RecordConversion(assignment, input);
+			return assignment;
 		}
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
@@ -1711,7 +1742,9 @@ namespace Neo.IronLua
 
 				// parse the expression
 				var tFirst = code.Current;
-				var expr = ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug);
+				var expr = tFirst.Typ == LuaToken.Identifier && tFirst.Value == "ref" && code.LookAhead.Typ == LuaToken.Identifier
+					? ParseReferenceArgument(scope, code)
+					: ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug);
 
 				if (tName is null)
 					argumentsList.AddPositionalArgument(tFirst, expr);
@@ -1722,6 +1755,7 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.Comma, code, true);
 			}
 			code.Next();
+			argumentsList.ResolveReferences(scope);
 			return argumentsList;
 		} // func ParseArgumentList
 

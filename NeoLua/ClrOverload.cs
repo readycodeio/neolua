@@ -32,7 +32,7 @@ namespace Neo.IronLua
 		internal MemberInfo Member { get; }
 
 		internal static ClrOverload TryCreate(MemberInfo declaration, MemberInfo member,
-			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver)
+			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, LuaReference[] references)
 		{
 			var extension = receiver != null && member is MethodInfo { IsStatic: true };
 			var offset = extension ? 1 : 0;
@@ -50,10 +50,14 @@ namespace Neo.IronLua
 			{
 				var parameter = parameters[p];
 				var type = parameter.ParameterType;
-				// Lua synthesizes out arguments and returns ref values. Keep those
-				// calls on the Lua binder when no by-value signature applies.
+				// Marker matching happens before ranking. Compare the underlying
+				// element types, retaining the existing readonly-only fallback.
 				if (type.IsByRef)
-					return null;
+				{
+					if (references == null)
+						return null;
+					type = type.GetElementType();
+				}
 
 				var index = p;
 				if (p >= positional)
@@ -75,6 +79,26 @@ namespace Neo.IronLua
 				}
 
 				var source = extension && index == 0 ? receiver : arguments[index - offset];
+				if (LuaEmit.RequiresReference(parameter))
+				{
+					var slot = references[index - offset];
+					if (slot.StorageType != typeof(object) && slot.StorageType != type)
+						return null;
+					if (parameter.IsOut && !parameter.IsIn)
+					{
+						// The previous contents of an out variable are irrelevant.
+						targets[index] = parameter.ParameterType;
+						continue;
+					}
+					// A CLR numeric conversion would create a different location.
+					// Only a Lua integer can adapt its width for the duration of a call.
+					if (slot.IsLuaInteger
+						? type.IsEnum || Type.GetTypeCode(type) is < TypeCode.SByte or > TypeCode.UInt64
+						: !type.IsAssignableFrom(source))
+						return null;
+					targets[index] = type;
+					continue;
+				}
 				if (pack && p == parameters.Length - 1 && names.Count == 0 &&
 					(count != parameters.Length || !CanConvert(source, type)))
 				{
@@ -129,6 +153,8 @@ namespace Neo.IronLua
 				if (left == right)
 					continue;
 				identical = false;
+				if (left.IsByRef || right.IsByRef)
+					continue;
 				var source = extension && i == 0 ? receiver : arguments[extension ? i - 1 : i];
 				if (source == right || source != left && BetterTarget(right, left))
 					return false;

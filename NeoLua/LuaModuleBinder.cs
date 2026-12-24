@@ -15,14 +15,39 @@ namespace Neo.IronLua
 		internal CallSiteBinder Binder { get; }
 		public override System.Type ReturnType => Binder is ConvertBinder convert ? convert.Type : typeof(object);
 
-		internal LuaModuleBinder(CallSiteBinder binder)
-			=> Binder = binder;
+		// The value still participates in overload selection as an ordinary input.
+		// A selected in/ref readonly parameter can instead use the sibling address.
+		internal sealed class LocalInput : DynamicMetaObject
+		{
+			internal DynamicMetaObject Reference { get; }
 
-		internal static DynamicExpression Dynamic(Expression module, CallSiteBinder binder, IEnumerable<Expression> args)
+			internal LocalInput(DynamicMetaObject input, DynamicMetaObject reference)
+				: base(input.Expression, input.Restrictions, input.Value)
+				=> Reference = reference;
+		}
+
+		private readonly int?[] aliases;
+
+		internal LuaModuleBinder(CallSiteBinder binder, int?[] aliases = null)
+		{
+			Binder = binder;
+			this.aliases = aliases;
+		}
+
+		internal static DynamicExpression Dynamic(Expression module, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null)
 		{
 			if (module == null)
-				return Expression.Dynamic(binder, binder is ConvertBinder convert ? convert.Type : typeof(object), args);
-			var wrapped = binders.GetValue(binder, b => new LuaModuleBinder(b));
+			{
+				// Standalone lambdas need the same dispatch guard as module calls.
+				if (binder is not (InvokeBinder or InvokeMemberBinder) || !args.Any(a => a.Type == typeof(LuaReference)))
+					return Expression.Dynamic(binder, binder is ConvertBinder convert ? convert.Type : typeof(object), args);
+				module = Expression.Constant(null, typeof(Assembly));
+			}
+			// CallInfo equality ignores local identity. An aliasing site needs its
+			// own rules even if argument types, count and names all match.
+			var wrapped = aliases == null
+				? binders.GetValue(binder, b => new LuaModuleBinder(b))
+				: new LuaModuleBinder(binder, aliases);
 			return Expression.Dynamic(wrapped, wrapped.ReturnType, args.Append(module));
 		}
 
@@ -50,7 +75,22 @@ namespace Neo.IronLua
 				Lua.LuaConvertBinder b => new Lua.LuaConvertBinder(b.Lua, b.Type, module),
 				_ => throw new System.InvalidOperationException()
 			};
-			var rule = binder.Bind(target, args[..^1]);
+			// Custom dispatchers, including LuaTable.OnCall, accept arbitrary
+			// objects. Bind a ref call to an actual CLR signature instead.
+			if (binder is InvokeBinder or InvokeMemberBinder &&
+				target.Value is IDynamicMetaObjectProvider and not (LuaMethod or LuaOverloadedMethod or LuaType) &&
+				args.Any(a => a.Value is LuaReference))
+				target = new DynamicMetaObject(target.Expression, target.Restrictions, target.Value);
+
+			var inputs = args[..^1];
+			if (aliases != null)
+			{
+				var offset = inputs.Length - aliases.Length; // table calls prepend self
+				for (var i = 0; i < aliases.Length; i++)
+					if (aliases[i] is int index)
+						inputs[offset + i] = new LocalInput(inputs[offset + i], inputs[offset + index]);
+			}
+			var rule = binder.Bind(target, inputs);
 			var guard = BindingRestrictions.GetInstanceRestriction(identity.Expression, module);
 			return new DynamicMetaObject(rule.Expression, guard.Merge(rule.Restrictions));
 		}

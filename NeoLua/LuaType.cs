@@ -444,6 +444,10 @@ namespace Neo.IronLua
 				}
 				else if (type.IsArray) // is this a array type -> initialize the array
 				{
+					if (args.Any(a => a.Value is LuaReference))
+						return new DynamicMetaObject(Lua.ThrowExpression("An array initializer cannot accept ref arguments.", binder.ReturnType),
+							BindingRestrictions.GetInstanceRestriction(Expression, Value).Merge(Lua.GetMethodSignatureRestriction(null, args)));
+
 					var module = Expression.Constant((binder as ILuaBinder)?.Module, typeof(Assembly));
 					Expression expr;
 					if (args.Length == 1)
