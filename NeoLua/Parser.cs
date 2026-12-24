@@ -735,7 +735,7 @@ namespace Neo.IronLua
 		// Keep operand evaluation in its original order, including short-circuit
 		// expressions. The first completed temporary starts the guard. A yield
 		// while computing its initializer is still legal.
-		private struct TemporaryViews
+		internal struct TemporaryViews
 		{
 			private ParameterExpression active;
 

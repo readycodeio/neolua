@@ -884,13 +884,24 @@ namespace Neo.IronLua
 		private static object GetArgument(ILuaValues values, int index)
 			=> values[values is LuaVarArg ? index + 1 : index];
 
-		public static Expression GetResultExpression(Lua lua, Expression target, int index, Type returnType, Expression defaultReturn, LuaMemberAccess module = null)
-		{
-			Expression getExpression = Expression.Call(typeof(LuaEmit), nameof(GetArgument), null, target, Expression.Constant(index));
+		private const string StringSpanError = "A scoped view 'ReadOnlySpan<char>' requires a string.";
 
-			// ?? operator
-			if (defaultReturn != null)
-				getExpression = Expression.Coalesce(getExpression, defaultReturn);
+		private static ReadOnlySpan<char> GetStringSpan(object value)
+			=> value is string text ? text.AsSpan() : throw new LuaRuntimeException(StringSpanError, 1, true);
+
+		// Only the string travels in a result list. An omitted optional argument
+		// supplies the default span, while an explicit nil is still a type error.
+		private static ReadOnlySpan<char> GetStringSpanArgument(ILuaValues values, int index, bool optional)
+			=> optional && index >= values.Count ? default : GetStringSpan(GetArgument(values, index));
+
+		private static Expression GetResultExpression(Lua lua, Expression target, int index, Type returnType, ParameterInfo parameter, LuaMemberAccess module)
+		{
+			if (returnType == typeof(ReadOnlySpan<char>))
+				return Expression.Call(typeof(LuaEmit), nameof(GetStringSpanArgument), null, target,
+					Expression.Constant(index), Expression.Constant(parameter.IsOptional));
+
+			Expression getExpression = Expression.Call(typeof(LuaEmit), nameof(GetArgument), null, target, Expression.Constant(index));
+			getExpression = Expression.Coalesce(getExpression, GetDefaultParameterExpression(parameter, returnType));
 
 			// convert to return type
 			return ConvertWithRuntime(lua, getExpression, getExpression.Type, returnType, module);
@@ -2402,15 +2413,22 @@ namespace Neo.IronLua
 
 		public static Expression SetIndex<TARG>(Lua runtime, TARG instance, TARG[] arguments, TARG setTo, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, LuaMemberAccess module)
 			where TARG : class
-		{
-			var exprIndexAccess = GetIndexAccess(runtime, getExpr(instance), getType(instance), arguments, getExpr, getType, isParse, module, forWrite: true);
-			var value = ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), exprIndexAccess.Type, module);
-			return Expression.Assign(exprIndexAccess, GuardArgument(value, (exprIndexAccess as IndexExpression)?.Indexer));
-		} // func SetIndex
+			=> GetIndexAccess(runtime, getExpr(instance), getType(instance), arguments, getExpr, getType, isParse, module, setTo);
 
-		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, LuaMemberAccess module, bool forWrite = false)
+		private static Expression GetIndexAccess<TARG>(Lua runtime, Expression instance, Type instanceType, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool isParse, LuaMemberAccess module, TARG setTo = null)
 			where TARG : class
 		{
+			var forWrite = setTo != null;
+
+			// The lifetime guard for an implicit span key must surround the entire assignment.
+			Expression Access(IndexExpression index)
+			{
+				if (!forWrite)
+					return index;
+				var value = ConvertWithRuntime(runtime, getExpr(setTo), getType(setTo), index.Type, module);
+				return Expression.Assign(index, GuardArgument(value, index.Indexer));
+			}
+
 			if (typeof(Array).GetTypeInfo().IsAssignableFrom(instanceType.GetTypeInfo())) // type is an array
 			{
 				// create index as integers
@@ -2418,7 +2436,7 @@ namespace Neo.IronLua
 				for (var i = 0; i < indexes.Length; i++)
 					indexes[i] = ConvertWithRuntime(runtime, getExpr(arguments[i]), getType(arguments[i]), typeof(int), module);
 
-				return Expression.ArrayAccess(ConvertWithRuntime(runtime, instance, instanceType, instanceType), indexes);
+				return Access(Expression.ArrayAccess(ConvertWithRuntime(runtime, instance, instanceType, instanceType), indexes));
 			}
 			else // try find a property
 			{
@@ -2444,7 +2462,7 @@ namespace Neo.IronLua
 				else
 				{
 					return BindParameter(runtime,
-						  args => Expression.MakeIndex(GetReceiver(instance, instanceType, forWrite ? piIndex.SetMethod : piIndex.GetMethod, getter: !forWrite), piIndex, args),
+						  args => Access(Expression.MakeIndex(GetReceiver(instance, instanceType, forWrite ? piIndex.SetMethod : piIndex.GetMethod, getter: !forWrite), piIndex, args)),
 						  piIndex.GetIndexParameters(),
 						  callInfo,
 						  arguments,
@@ -2499,6 +2517,10 @@ namespace Neo.IronLua
 			return values;
 		}
 
+		// An index key is passed to the accessor. Only the assigned value is stored.
+		private static MemberInfo ParameterOwner(ParameterInfo parameter)
+			=> parameter.Member is PropertyInfo property ? property.GetMethod ?? property.SetMethod : parameter.Member;
+
 		// Apply the object rule at the selected CLR boundary, never during
 		// ordinary Lua conversions. Inspect the completed array after expansion.
 		internal static Expression GuardArgument(Expression value, MemberInfo member, Expression target = null, bool packed = false)
@@ -2517,14 +2539,36 @@ namespace Neo.IronLua
 
 		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null, LuaMemberAccess module = null)
 		{
-			// A default, expanded result list or dynamic value cannot supply the
-			// managed reference inside a view. Require a direct typed argument.
+			var views = new Parser.TemporaryViews();
+
+			Expression BindArgument(T argument, Type type)
+			{
+				var value = getExpr(argument);
+				var source = getType(argument);
+				// A DLR rule may see a string through an object expression. Cast
+				// inside the rule so the span never crosses a dynamic call site.
+				if (type == typeof(ReadOnlySpan<char>))
+				{
+					if (source == typeof(string))
+						return views.Track(Expression.Convert(Lua.EnsureType(value, source), type));
+					if (source == typeof(object))
+						return views.Track(Expression.Call(typeof(LuaEmit), nameof(GetStringSpan), null, value));
+					if (typeof(ILuaValues).IsAssignableFrom(source))
+						return views.Track(Expression.Call(typeof(LuaEmit), nameof(GetStringSpanArgument), null,
+							Lua.EnsureType(value, typeof(ILuaValues)), Expression.Constant(0), Expression.Constant(false)));
+				}
+				return ConvertWithRuntime(lua, value, source, type, module);
+			}
+
+			// Other views require a direct typed argument. A string can supply
+			// a ReadOnlySpan<char> in either a named or a positional argument.
 			for (var i = 0; i < parameterInfo.Length; i++)
 			{
 				var type = parameterInfo[i].ParameterType;
 				if (type.IsByRef && type.GetElementType().IsByRefLike)
 					return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
-				if (type.IsByRefLike && (callInfo.ArgumentNames.Count != 0 || i >= arguments.Length || getType(arguments[i]) != type))
+				if (type.IsByRefLike && type != typeof(ReadOnlySpan<char>) &&
+					(callInfo.ArgumentNames.Count != 0 || i >= arguments.Length || getType(arguments[i]) != type))
 					return Lua.ThrowExpression($"A scoped view '{type.Name}' requires a matching typed argument.");
 			}
 			for (var i = callInfo.ArgumentNames.Count == 0 ? parameterInfo.Length : 0; i < arguments.Length; i++)
@@ -2568,33 +2612,33 @@ namespace Neo.IronLua
 				}
 				else if (argumentsIndex < argumentsCount) // positional argument exists
 				{
-					argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType, module);
+					argumentExpression = BindArgument(arguments[argumentsIndex], parameterType);
 					if (argumentsWorkedWith != null)
 						argumentsWorkedWith[argumentsIndex] = true;
 					argumentsIndex++;
 				}
 				else if (lastArgumentStretchCount > 0) // stretch LuaResult
 				{
-					argumentExpression = GetResultExpression(lua, varLuaValues, lastArgumentStretchCount++, parameterType, GetDefaultParameterExpression(parameter, parameterType), module);
+					argumentExpression = views.Track(GetResultExpression(lua, varLuaValues, lastArgumentStretchCount++, parameterType, parameter, module));
 				}
 				else if (lastArgumentIsValues) // start stretch of LuaValues
 				{
 					varLuaValues = Expression.Variable(typeof(ILuaValues), "#values");
-					argumentExpression = GetResultExpression(
+					argumentExpression = views.Track(GetResultExpression(
 						lua,
 						Expression.Assign(varLuaValues, ConvertWithRuntime(null, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), typeof(ILuaValues))),
 						0,
 						parameterType,
-						GetDefaultParameterExpression(parameter, parameterType), module
-					);
+						parameter, module
+					));
 
 					lastArgumentStretchCount = 1;
 					argumentsIndex++; // move of last
 				}
 				else // No arguments left, if we have a default value, set it or use the default of the type
-					argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
+					argumentExpression = views.Track(GetDefaultParameterExpression(parameter, parameterType));
 
-				argumentExpression = GuardArgument(argumentExpression, parameter.Member, delegateTarget);
+				argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
 				// Create a variable for the byref parameters
 				if (parameter.ParameterType.IsByRef)
 					TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
@@ -2619,17 +2663,17 @@ namespace Neo.IronLua
 					if (nameIndex >= 0) // named argument for the parameter exists
 					{
 						argumentsIndex = positionalArguments + nameIndex;
-						argumentExpression = ConvertWithRuntime(lua, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), parameterType, module);
+						argumentExpression = BindArgument(arguments[argumentsIndex], parameterType);
 						argumentsWorkedWith[argumentsIndex] = true;
 					}
 					else if (parameter.IsParamArray())
 						argumentExpression = Expression.NewArrayInit(parameterType.GetElementType());
 					else // set default
 					{
-						argumentExpression = GetDefaultParameterExpression(parameter, parameterType);
+						argumentExpression = views.Track(GetDefaultParameterExpression(parameter, parameterType));
 					}
 
-					argumentExpression = GuardArgument(argumentExpression, parameter.Member, delegateTarget);
+					argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
 					// Create a variable for the byref parameters
 					if (parameter.ParameterType.IsByRef)
 						TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
@@ -2719,7 +2763,7 @@ namespace Neo.IronLua
 			if (variablesToReturn.Count > 0 || varLuaValues != null || (forParse && argumentsLeft)) // we have variables or arguments are left out
 			{
 				// add the call
-				var exprCall = emitCall(argumentExpressions);
+				var exprCall = views.Guard(emitCall(argumentExpressions));
 				ParameterExpression varReturn = null;
 				if (exprCall.Type != typeof(void) && (argumentsLeft || variablesToReturn.Count > 0)) // create a return variable, if we have variables or arguments left
 				{
@@ -2779,7 +2823,7 @@ namespace Neo.IronLua
 				}
 			}
 			else
-				return emitCall(argumentExpressions);
+				return views.Guard(emitCall(argumentExpressions));
 			#endregion
 		} // func BindParameter
 
@@ -2793,9 +2837,11 @@ namespace Neo.IronLua
 		} // proc TransformArgumentToVariable
 
 		private static Expression GetDefaultParameterExpression(ParameterInfo parameter, Type typeParameter)
-			=> parameter.IsOptional ?
-				(Expression)Expression.Constant(parameter.DefaultValue, typeParameter) :
-				(Expression)Expression.Default(typeParameter);
+		{
+			if (typeParameter == typeof(ReadOnlySpan<char>))
+				return parameter.IsOptional ? Expression.Default(typeParameter) : Lua.ThrowExpression(StringSpanError, typeParameter);
+			return parameter.IsOptional ? Expression.Constant(parameter.DefaultValue, typeParameter) : Expression.Default(typeParameter);
+		}
 
 		#endregion
 
@@ -3197,7 +3243,8 @@ namespace Neo.IronLua
 				if (isMemberCall && receiverType != null && member is MethodInfo { IsStatic: true, IsGenericMethodDefinition: true })
 				{
 					var receiver = parameters[0].ParameterType;
-					if (!receiver.IsAssignableFrom(receiverType) || receiverType.IsArray && !ClrOverload.CanConvert(receiverType, receiver))
+					if (!ClrOverload.IsStringSpanConversion(receiverType, receiver) &&
+						(!receiver.IsAssignableFrom(receiverType) || receiverType.IsArray && !ClrOverload.CanConvert(receiverType, receiver)))
 						continue;
 				}
 

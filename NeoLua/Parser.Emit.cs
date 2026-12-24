@@ -402,6 +402,16 @@ namespace Neo.IronLua
 					LuaEmit.SetIndex(runtime, instance, indexes, set, getExpressionFunction, getExpressionTypeFunction, true, module)), tStart);
 		} // func IndexSetExpression
 
+		private static Expression DynamicCallArgument(Scope scope, Token start, CallInfo call, Expression argument, int index, bool forceObject)
+		{
+			// Only the final positional argument may expand to multiple values.
+			if (index == call.ArgumentCount - 1 && call.ArgumentNames.Count == 0)
+				return Lua.EnsureType(argument, typeof(object));
+			if (argument.Type == typeof(LuaVarArg))
+				return GetResultExpression(scope.Runtime, start, argument, 0);
+			return ConvertObjectExpression(scope.Runtime, start, argument, forceObject);
+		}
+
 		private static Expression InvokeExpression(Scope scope, Token tStart, Expression instance, InvokeResult result, ArgumentsList arguments, bool lParse)
 		{
 			var invoke = typeof(Delegate).IsAssignableFrom(instance.Type) ? instance.Type.GetMethod("Invoke") : null;
@@ -418,15 +428,14 @@ namespace Neo.IronLua
 			else if (LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType
 				|| (hasStructSignature && !invoke.GetParameters().Any(p => p.ParameterType.IsByRefLike)))
 			{
-				// fallback is a dynamic call
+				var args = arguments.Expressions;
+				var operands = new Expression[args.Length + 1];
+				operands[0] = ConvertExpression(scope.Runtime, tStart, instance, typeof(object));
+				for (var i = 0; i < args.Length; i++)
+					operands[i + 1] = DynamicCallArgument(scope, tStart, arguments.CallInfo, args[i], i, true);
 				return EnsureInvokeResult(scope, tStart,
-					ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo),
-						new Expression[] { ConvertExpression(scope.Runtime, tStart, instance, typeof(object)) }.Concat(
-							from c in arguments.Expressions select Lua.EnsureType(c, typeof(object))
-						)
-					),
-					result, instance, null
-				);
+					ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands),
+					result, instance, null);
 			}
 			else if (invoke != null)
 			{
@@ -493,12 +502,7 @@ namespace Neo.IronLua
 				dynamicArguments[0] = ConvertObjectExpression(scope.Runtime, tStart, instance, false);
 
 				for (var i = 0; i < args.Length; i++)
-				{
-					// Only the final positional argument may expand to multiple values.
-					dynamicArguments[i + 1] = i == args.Length - 1 && arguments.CallInfo.ArgumentNames.Count == 0
-						? Lua.EnsureType(args[i], typeof(object))
-						: ConvertObjectExpression(scope.Runtime, tStart, args[i], args[i].Type.IsByRefLike);
-				}
+					dynamicArguments[i + 1] = DynamicCallArgument(scope, tStart, arguments.CallInfo, args[i], i, args[i].Type.IsByRefLike);
 
 				return DynamicMemberCall(scope, tStart, memberName, arguments.CallInfo, dynamicArguments, result, instance);
 			}

@@ -196,11 +196,18 @@ namespace Neo.IronLua
 				return false;
 			if (CanConvert(left, right))
 				return true;
+			// For a string, C# prefers the span over other implicit conversions.
+			// An identity conversion to string has already won in BetterThan.
+			if (left == typeof(ReadOnlySpan<char>))
+				return true;
 			left = Nullable.GetUnderlyingType(left) ?? left;
 			right = Nullable.GetUnderlyingType(right) ?? right;
 			return (left == typeof(sbyte) || left == typeof(short) || left == typeof(int) || left == typeof(long)) &&
 				(right == typeof(byte) || right == typeof(ushort) || right == typeof(uint) || right == typeof(ulong));
 		}
+
+		internal static bool IsStringSpanConversion(Type source, Type target)
+			=> source == typeof(string) && target == typeof(ReadOnlySpan<char>);
 
 		// Avoid Lua's automatic string, enum and numeric coercions here.
 		internal static bool CanConvert(Type source, Type target)
@@ -210,7 +217,7 @@ namespace Neo.IronLua
 			if (source == null)
 				return !target.IsValueType || Nullable.GetUnderlyingType(target) != null;
 			if (source.IsByRefLike || target.IsByRefLike)
-				return false;
+				return IsStringSpanConversion(source, target);
 			if (target.IsAssignableFrom(source))
 			{
 				// The CLR also allows, for example, int[] as uint[] or
