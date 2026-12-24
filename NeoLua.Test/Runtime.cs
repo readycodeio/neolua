@@ -166,8 +166,10 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestRuntimeLua09()
 		{
-			TestCode("return bit32.extract(0xFF00, 8, 8);", (uint)0xFF);
-			TestCode("return bit32.replace(0x0FFF, -1, 8, 8);", (uint)0xFFFF);
+			TestCode("return bit32.extract(0xFF00, 8, 8);", 0xFF);
+			TestCode("return bit32.replace(0x0FFF, -1, 8, 8);", 0xFFFF);
+			Assert.AreEqual(0xFFU, LuaLibraryBit32.extract(0xFF00, 8, 8));
+			Assert.AreEqual(0xFFFFU, LuaLibraryBit32.replace(0x0FFF, uint.MaxValue, 8, 8));
 		} // proc TestRuntimeLua09
 
 		[TestMethod]

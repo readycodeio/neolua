@@ -451,7 +451,7 @@ namespace Neo.IronLua
 			["utf8"] = LuaUtf8Module,
 			["math"] = (object)LuaLibraryMath,
 			["debug"] = (object)LuaLibraryDebug,
-			["bit32"] = (object)LuaLibraryBit32
+			["bit32"] = LuaBit32Library
 		};
 
 		[LuaMember("require")]
@@ -913,7 +913,7 @@ namespace Neo.IronLua
 
 		internal static bool IsStaticLibrary(Type type)
 			=> type == typeof(LuaLibraryString) || type == typeof(LuaLibraryMath) || type == typeof(LuaTable)
-				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug) || type == typeof(LuaLibraryBit32);
+				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug);
 
 		// Opaque identities survive moving GC without retaining the objects or exposing addresses.
 		private static readonly ConditionalWeakTable<object, string> objectIds = new();
@@ -1050,8 +1050,10 @@ namespace Neo.IronLua
 		[LuaMember("coroutine")]
 		private LuaTable LuaLibraryCoroutine => coroutine ??= LuaThread.CreateLibrary();
 
+		private LuaTable bit32;
+
 		[LuaMember("bit32")]
-		private static dynamic LuaLibraryBit32 => LuaType.GetType(typeof(LuaLibraryBit32));
+		private LuaTable LuaBit32Library => bit32 ??= LuaBit32Module.CreateLibrary();
 
 		[LuaMember("debug")]
 		private static dynamic LuaLibraryDebug => LuaType.GetType(typeof(LuaLibraryDebug));

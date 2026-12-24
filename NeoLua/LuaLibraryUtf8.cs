@@ -48,43 +48,18 @@ namespace Neo.IronLua
 			=> new LuaRuntimeException(message, 1, true);
 
 		private static LuaRuntimeException ArgumentError(string name, int index, string reason)
-		{
-			var function = name == null ? "?" : "utf8." + name;
-			return Error($"bad argument #{index} to '{function}' ({reason})");
-		}
-
-		private static string ArgumentType(object value)
-			=> (value as LuaTable)?.MetaTable?.GetMemberValue("__name", rawGet: true) as string
-				?? LuaGlobal.LuaTypeTest(value);
-
-		// Lua's numeric coercion accepts ASCII whitespace only. A non-ASCII
-		// byte must not disappear when the CLR parser trims its input.
-		private static object Number(object value)
-			=> value is string text
-				? (System.Text.Ascii.IsValid(text) ? Lua.RtParseLuaNumber(text, true) : null)
-				: value;
+			=> LuaLibraryArguments.Error("utf8", name, index, reason);
 
 		private static string Subject(string name, object[] args)
 		{
 			if (args.Length == 0)
 				throw ArgumentError(name, 1, "string expected, got no value");
 			return LuaTable.ConcatString(args[0])
-				?? throw ArgumentError(name, 1, $"string expected, got {ArgumentType(args[0])}");
+				?? throw ArgumentError(name, 1, $"string expected, got {LuaLibraryArguments.ArgumentType(args[0])}");
 		}
 
 		private static long Integer(string name, object[] args, int index, long? fallback = null)
-		{
-			if (fallback.HasValue && (index > args.Length || args[index - 1] == null))
-				return fallback.Value;
-			if (index > args.Length)
-				throw ArgumentError(name, index, "number expected, got no value");
-			var value = args[index - 1];
-			var number = Number(value);
-			if (number == null || !LuaEmit.IsLuaNumber(number.GetType()))
-				throw ArgumentError(name, index, $"number expected, got {ArgumentType(value)}");
-			return Convert.ToInt64(LuaLibraryMath.tointeger(number)
-				?? throw ArgumentError(name, index, "number has no integer representation"));
-		}
+			=> LuaLibraryArguments.Integer("utf8", name, args, index, fallback);
 
 		private static long Position(long index, int length)
 			=> index >= 0 ? index : Math.Max(0, length + index + 1);
@@ -246,7 +221,7 @@ namespace Neo.IronLua
 		{
 			var bytes = LuaString.Bytes(Subject(null, args)); // The iterator has no library name.
 			// lua_tointeger returns 0 for absent or non-integer controls.
-			long previous = args.Length < 2 ? 0 : Convert.ToInt64(LuaLibraryMath.tointeger(Number(args[1])));
+			long previous = args.Length < 2 ? 0 : Convert.ToInt64(LuaLibraryMath.tointeger(LuaLibraryArguments.Number(args[1])));
 			if (previous < 0 || previous >= bytes.Length)
 				return LuaResult.Empty;
 			int position = (int)previous;
