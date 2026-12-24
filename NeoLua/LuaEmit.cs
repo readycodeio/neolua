@@ -2417,11 +2417,16 @@ namespace Neo.IronLua
 
 			// Other views require a direct typed argument. A string can supply
 			// a ReadOnlySpan<char> in either a named or a positional argument.
+			var lastByRef = -1;
 			for (var i = 0; i < parameterInfo.Length; i++)
 			{
 				var type = parameterInfo[i].ParameterType;
-				if (type.IsByRef && type.GetElementType().IsByRefLike)
-					return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
+				if (type.IsByRef)
+				{
+					if (type.GetElementType().IsByRefLike)
+						return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
+					lastByRef = i;
+				}
 				if (type.IsByRefLike && type != typeof(ReadOnlySpan<char>) &&
 					(callInfo.ArgumentNames.Count != 0 || i >= arguments.Length || getType(arguments[i]) != type))
 					return Lua.ThrowExpression($"A scoped view '{type.Name}' requires a matching typed argument.");
@@ -2494,10 +2499,6 @@ namespace Neo.IronLua
 					argumentExpression = views.Track(GetDefaultParameterExpression(parameter, parameterType));
 
 				argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
-				// Create a variable for the byref parameters
-				if (parameter.ParameterType.IsByRef)
-					TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
-
 				argumentExpressions[parameterIndex] = argumentExpression;
 				parameterIndex++;
 			}
@@ -2529,10 +2530,6 @@ namespace Neo.IronLua
 					}
 
 					argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
-					// Create a variable for the byref parameters
-					if (parameter.ParameterType.IsByRef)
-						TransformArgumentToVariable(ref argumentExpression, parameterType, parameterIndex, callBlock, variablesToReturn);
-
 					argumentExpressions[parameterIndex] = argumentExpression;
 					parameterIndex++;
 				}
@@ -2615,10 +2612,12 @@ namespace Neo.IronLua
 
 			#region -- emit call block --
 			var argumentsLeft = argumentsWorkedWith == null ? argumentsIndex < arguments.Length : Array.Exists(argumentsWorkedWith, c => c == false); // not argumentsCount, because we include really all arguments, also the last LuaValues must be executed
+			var exprCall = views.Guard(lastByRef < 0
+				? emitCall(argumentExpressions)
+				: BindByRefCall(parameterInfo, argumentExpressions, lastByRef, callInfo, emitCall, variablesToReturn));
 			if (variablesToReturn.Count > 0 || varLuaValues != null || (forParse && argumentsLeft)) // we have variables or arguments are left out
 			{
 				// add the call
-				var exprCall = views.Guard(emitCall(argumentExpressions));
 				ParameterExpression varReturn = null;
 				if (exprCall.Type != typeof(void) && (argumentsLeft || variablesToReturn.Count > 0)) // create a return variable, if we have variables or arguments left
 				{
@@ -2678,18 +2677,60 @@ namespace Neo.IronLua
 				}
 			}
 			else
-				return views.Guard(emitCall(argumentExpressions));
+				return exprCall;
 			#endregion
 		} // func BindParameter
 
-		private static void TransformArgumentToVariable(ref Expression argumentExpression, Type parameterType, int parameterIndex, List<Expression> callBlock, List<ParameterExpression> variablesToReturn)
+		private static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int lastByRef,
+			CallInfo call, Func<Expression[], Expression> emitCall, List<ParameterExpression> outputs)
 		{
-			var r = Expression.Variable(parameterType, "r" + parameterIndex.ToString());
-			variablesToReturn.Add(r);
-			if (argumentExpression != null)
-				callBlock.Add(Expression.Assign(r, argumentExpression));
-			argumentExpression = r;
-		} // proc TransformArgumentToVariable
+			// Materialize inputs through the last byref in evaluation order. Hoisting
+			// only the references would evaluate them before earlier value arguments.
+			var inputs = new List<ParameterExpression>();
+			var body = new List<Expression>();
+			var names = call.ArgumentNames;
+			var named = names.Count == 0 ? null : new Expression[names.Count];
+			var count = named == null ? lastByRef + 1 : parameters.Length;
+			for (var i = 0; i < count; i++)
+			{
+				var parameter = parameters[i];
+				var type = parameter.ParameterType;
+				var slot = Expression.Variable(type.IsByRef ? type.GetElementType() : type, parameter.Name);
+				// in and ref readonly need addressable storage but produce no result.
+				// A temporary also prevents implicit write-back to a property setter.
+				if (type.IsByRef && (!parameter.IsIn || parameter.IsOut))
+					outputs.Add(slot);
+				else
+					inputs.Add(slot);
+
+				if (arguments[i] != null)
+				{
+					var assign = Expression.Assign(slot, arguments[i]);
+					var index = names.IndexOf(parameter.Name);
+					if (index < 0)
+						body.Add(assign);
+					else
+						named[index] = assign;
+				}
+				arguments[i] = slot;
+			}
+			if (named != null)
+				foreach (var assign in named)
+					if (assign != null)
+						body.Add(assign);
+			var invocation = emitCall(arguments);
+			// Evaluate a reference receiver before the inputs, including a getter or
+			// factory with side effects. Keep value receivers in their original storage.
+			if (invocation is MethodCallExpression method && method.Object != null && !method.Object.Type.IsValueType)
+			{
+				var receiver = Expression.Variable(method.Object.Type, "#receiver");
+				inputs.Add(receiver);
+				body.Insert(0, Expression.Assign(receiver, method.Object));
+				invocation = method.Update(receiver, method.Arguments);
+			}
+			body.Add(invocation);
+			return Expression.Block(inputs, body);
+		}
 
 		private static Expression GetDefaultParameterExpression(ParameterInfo parameter, Type typeParameter)
 		{
