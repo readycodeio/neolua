@@ -1294,15 +1294,11 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		public LuaFile popen(string program, string mode = "r")
 		{
-			LuaLibraryOS.SplitCommand(program, out var fileName, out var arguments);
-
-			var psi = new ProcessStartInfo(fileName, arguments)
-			{
-				RedirectStandardOutput = mode.IndexOf('r') >= 0,
-				RedirectStandardInput = mode.IndexOf('w') >= 0,
-				UseShellExecute = false,
-				CreateNoWindow = true
-			};
+			var psi = LuaLibraryOS.CreateProcessStartInfo(program);
+			psi.RedirectStandardOutput = mode.IndexOf('r') >= 0;
+			psi.RedirectStandardInput = mode.IndexOf('w') >= 0;
+			psi.UseShellExecute = false;
+			psi.CreateNoWindow = true;
 
 			if (psi.RedirectStandardOutput)
 				psi.StandardOutputEncoding = defaultEncoding;
@@ -1626,36 +1622,27 @@ namespace Neo.IronLua
 			return time2 - time1;
 		} // func difftime
 
-		internal static void SplitCommand(string command, out string fileName, out string arguments)
+		internal static ProcessStartInfo CreateProcessStartInfo(string command)
 		{
-			// check the parameter
-			if (command == null)
-				throw new ArgumentNullException(nameof(command));
-			command = command.Trim();
-			if (command.Length == 0)
+			if (string.IsNullOrWhiteSpace(command))
 				throw new ArgumentNullException(nameof(command));
 
-			// split the command
+			// NeoLua treats a quoted executable as a direct process invocation.
+			command = command.Trim();
 			if (command[0] == '"')
 			{
 				var pos = command.IndexOf('"', 1);
-				if (pos == -1)
-				{
-					fileName = command;
-					arguments = null;
-				}
-				else
-				{
-					fileName = command.Substring(1, pos - 1).Trim();
-					arguments = command.Substring(pos + 1).Trim();
-				}
+				return pos < 0
+					? new ProcessStartInfo(command)
+					: new ProcessStartInfo(command.Substring(1, pos - 1).Trim(), command.Substring(pos + 1).Trim());
 			}
-			else
-			{
-				fileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
-				arguments = "/c " + command;
-			}
-		} // proc SplitCommand
+
+			if (OperatingSystem.IsWindows())
+				return new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c " + command);
+
+			// Pass the entire script as one argument so only the shell interprets its quotes.
+			return new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", command } };
+		}
 
 		public static LuaResult execute(string command, Func<string, LuaResult> output, Func<string, LuaResult> error)
 		{
@@ -1663,12 +1650,9 @@ namespace Neo.IronLua
 				return new LuaResult(true);
 			try
 			{
-				SplitCommand(command, out var fileName, out var arguments);
-				var psi = new ProcessStartInfo(fileName, arguments)
-				{
-					RedirectStandardOutput = output != null,
-					RedirectStandardError = error != null,
-				};
+				var psi = CreateProcessStartInfo(command);
+				psi.RedirectStandardOutput = output != null;
+				psi.RedirectStandardError = error != null;
 
 				psi.UseShellExecute = !psi.RedirectStandardOutput && !psi.RedirectStandardError;
 				psi.CreateNoWindow = !psi.UseShellExecute;

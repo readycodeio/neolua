@@ -250,18 +250,13 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void FindMemberStringCombine()
 		{
-			//TestMethodInfoForArguments(typeof(Path), nameof(Path.Combine),
-			//	CreateCallInfo(typeof(string), typeof(object)),
-			//	CreateSignature(typeof(string), typeof(string))
-			//);
-
 			TestCode(Lines(
 				"local Path <const> = clr.System.IO.Path;",
 				"local FileInfo <const> = clr.System.IO.FileInfo;",
-				"local fi : FileInfo = FileInfo('c:\\\\b.txt');",
+				"local fi : FileInfo = FileInfo('b.txt');",
 				"local t = { p = 'a.txt' };",
 				"return Path.Combine(fi.DirectoryName, t.p);"
-				), "c:\\a.txt"
+				), Path.GetFullPath("a.txt")
 			);
 		}
 	}

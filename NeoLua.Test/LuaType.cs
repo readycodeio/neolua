@@ -592,9 +592,9 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void OverloadTest03()
 		{
-			var fi = new DirectoryInfo("c:\\").GetFiles();
+			var fi = new DirectoryInfo(AppContext.BaseDirectory).GetFiles();
 			TestCode(Lines(
-				"local di = clr.System.IO.DirectoryInfo([[c:\\]]);",
+				"local di = clr.System.IO.DirectoryInfo(clr.System.AppContext.BaseDirectory);",
 				"local files = di:GetFiles();",
 				"return files.Length"), fi.Length);
 		}

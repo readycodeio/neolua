@@ -17,47 +17,49 @@ namespace LuaDLR.Test
 		public void TestExecute01()
 		{
 			// A stderr callback makes os.execute run both commands without opening a console.
-			TestCode("return os.execute('exit /b 0', nil, function(line) end)", true, "exit", 0);
+			var command = OperatingSystem.IsWindows() ? "exit /b 0" : "exit 0";
+			TestCode($"return os.execute([[{command}]], nil, function(line) end)", true, "exit", 0);
 		}
 
 		[TestMethod]
 		public void TestExecute02()
 		{
-			TestCode("return os.execute('\"cmd.exe\" /c exit /b 0', nil, function(line) end)", true, "exit", 0);
+			var command = OperatingSystem.IsWindows() ? "\"cmd.exe\" /c exit /b 0" : "\"/bin/sh\" -c \"exit 0\"";
+			TestCode($"return os.execute([[{command}]], nil, function(line) end)", true, "exit", 0);
 		}
+
 		[TestMethod]
 		public void TestExecute03()
 		{
-			string sBatch = Path.Combine(Path.GetDirectoryName(typeof(LuaLibs).Assembly.Location), "Lua", "Echo.bat");
-			ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c " + sBatch + " 2>&1");
+			var psi = LuaLibraryOS.CreateProcessStartInfo(GetEchoCommand() + " 2>&1");
 			psi.RedirectStandardOutput = true;
 			psi.UseShellExecute = false;
 			psi.CreateNoWindow = true;
 			using (Process p = Process.Start(psi))
 			{
-				string sLine;
-				while ((sLine = p.StandardOutput.ReadLine()) != null)
-					Debug.Print(sLine);
-
-				Debug.Print("ExitCode: {0}", p.ExitCode);
+				var lines = p.StandardOutput.ReadToEnd().ReplaceLineEndings("\n");
+				p.WaitForExit();
+				Assert.AreEqual(0, p.ExitCode);
+				Assert.AreEqual(echoOutput + "\nThis text goes to Standard Error", lines.TrimEnd());
 			}
 		}
 
-		private static string GetEchoBatch()
+		private static string GetEchoCommand()
 		{
-			var f = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(LuaLibs).Assembly.Location), "..\\..\\..\\Lua", "Echo.bat"));
-			return File.Exists(f)
-				? f
-				: throw new FileNotFoundException("Batch file missing.", f);
-		} // func GetEchoBatch
+			if (!OperatingSystem.IsWindows())
+				return "(echo 'This text goes to Standard Output'; echo; echo Line; echo 'This text goes to Standard Error' >&2)";
 
-		private const string echoOutput = "\nThis text goes to Standard Output\n\nLine";
+			var batch = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Lua", "Echo.bat"));
+			return $"call \"{batch}\"";
+		}
+
+		private const string echoOutput = "This text goes to Standard Output\n\nLine";
 
 		[TestMethod]
 		public void TestExecute04()
 		{
 			TestCode(Lines(
-				String.Format("do local f <close> = io.popen([[{0}]], 'r+')", GetEchoBatch()),
+				$"do local f <close> = io.popen([[{GetEchoCommand()}]], 'r+')",
 				"  local s = '';",
 				"  while true do",
 				"    local l = f:read();",
@@ -69,21 +71,21 @@ namespace LuaDLR.Test
 				"  end;",
 				"  return f:close(), s",
 				"end;"
-			), 0, echoOutput);
+			), 0, "\n" + echoOutput);
 		}
 
 		[TestMethod]
 		public void TestExecute05()
 		{
 			TestCode(Lines(
-				String.Format("do local f <close> = io.popen([[{0}]], 'r+')", GetEchoBatch()),
+				$"do local f <close> = io.popen([[{GetEchoCommand()}]], 'r+')",
 				"  local s = '';",
 				"  for l in f:lines() do",
 				"    s = s .. '\\n' .. l;",
 				"  end;",
 				"  return f:close(), s",
 				"end;"
-			), 0, echoOutput);
+			), 0, "\n" + echoOutput);
 		}
 
 		[TestMethod]

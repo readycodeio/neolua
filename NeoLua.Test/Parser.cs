@@ -345,9 +345,10 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestPosition01()
 		{
-			var t = Lines("return", "  break", "  'a'");
-			using (var lex = CreateLuaLexer(t))
+			foreach (var (newline, breakStart, stringStart) in new[] { ("\n", 9, 17), ("\r\n", 10, 19) })
 			{
+				var t = string.Join(newline, "return", "  break", "  'a'");
+				using var lex = CreateLuaLexer(t);
 				lex.Next();
 
 				Assert.AreEqual(1, lex.Current.Start.Line);
@@ -363,22 +364,22 @@ namespace LuaDLR.Test
 
 				Assert.AreEqual(2, lex.Current.Start.Line);
 				Assert.AreEqual(3, lex.Current.Start.Col);
-				Assert.AreEqual(10, lex.Current.Start.Index);
+				Assert.AreEqual(breakStart, lex.Current.Start.Index);
 
 				Assert.AreEqual(2, lex.Current.End.Line);
 				Assert.AreEqual(8, lex.Current.End.Col);
-				Assert.AreEqual(15, lex.Current.End.Index);
+				Assert.AreEqual(breakStart + 5, lex.Current.End.Index);
 				Assert.AreEqual("break", t.Substring((int)lex.Current.Start.Index, (int)lex.Current.End.Index - (int)lex.Current.Start.Index));
 
 				lex.Next();
 
 				Assert.AreEqual(3, lex.Current.Start.Line);
 				Assert.AreEqual(3, lex.Current.Start.Col);
-				Assert.AreEqual(19, lex.Current.Start.Index);
+				Assert.AreEqual(stringStart, lex.Current.Start.Index);
 
 				Assert.AreEqual(3, lex.Current.End.Line);
 				Assert.AreEqual(6, lex.Current.End.Col);
-				Assert.AreEqual(22, lex.Current.End.Index);
+				Assert.AreEqual(stringStart + 3, lex.Current.End.Index);
 				Assert.AreEqual("'a'", t.Substring((int)lex.Current.Start.Index, (int)lex.Current.End.Index - (int)lex.Current.Start.Index));
 			}
 		}
