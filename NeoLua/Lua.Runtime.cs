@@ -1322,7 +1322,7 @@ namespace Neo.IronLua
 		public static bool RtInvokeable(object ld)
 			=> ld is Delegate || ld is ILuaMethod || ld is IDynamicMetaObjectProvider;
 
-		internal static object RtInvokeSite(Func<CallInfo, CallSiteBinder> createInvokeBinder, Action<CallInfo, CallSite> updateCache, object[] args)
+		internal static LuaResult RtInvokeSite(Func<CallInfo, CallSiteBinder> createInvokeBinder, Action<CallInfo, CallSite> updateCache, object[] args)
 		{
 			if (args[0] == null)
 			{
