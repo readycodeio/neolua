@@ -771,8 +771,15 @@ namespace Neo.IronLua
 		} // func LuaRawLen
 
 		[LuaMember("rawlen")]
-		private static LuaInteger LuaRawLength(object v)
-			=> new LuaInteger(v is LuaTable table ? table.RawSequenceLength() : LuaRawLen(v));
+		private static LuaInteger LuaRawLength([LuaArgumentList] params object[] args)
+		{
+			if (args.Length == 0 || args[0] is null)
+			{
+				var actual = args.Length == 0 ? "no value" : "nil";
+				throw new LuaRuntimeException($"bad argument #1 to 'rawlen' (table or string expected, got {actual})", 1, true);
+			}
+			return new LuaInteger(args[0] is LuaTable table ? table.RawSequenceLength() : LuaRawLen(args[0]));
+		}
 
 		/// <summary></summary>
 		/// <param name="t"></param>
