@@ -82,7 +82,17 @@ namespace Neo.IronLua
 		private static object ExportLocation<T>(LuaBorrow slot) where T : struct, IBoxable
 		{
 			var writable = ((Shape)slot.Tag).Writable;
-			return LuaStruct.RequireBox(writable ? Address<T>(slot, true).BoxMutable() : Read<T>(slot).Box(), writable);
+			// A direct conversion can consume the location without ever
+			// assigning it to a local that would guard its lifetime.
+			LuaThread.EnterViewScope();
+			try
+			{
+				return LuaStruct.RequireBox(writable ? Address<T>(slot, true).BoxMutable() : Read<T>(slot).Box(), writable);
+			}
+			finally
+			{
+				LuaThread.LeaveViewScope();
+			}
 		}
 
 		internal static object Export(LuaBorrow slot)

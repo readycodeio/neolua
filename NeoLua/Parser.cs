@@ -2829,12 +2829,13 @@ namespace Neo.IronLua
 				// The iterator state outlives each individual loop body.
 				var iteratorScope = new Scope(scope);
 				var loopScope = new LoopScope(iteratorScope);
-				var names = new List<(Token Name, Type Type)> { (tLoopVar, typeLoopVar) };
+				var names = new List<(Token Name, Type Type, bool Infer)> { (tLoopVar, typeLoopVar, inferLoopVar) };
 				while (code.Current.Typ == LuaToken.Comma)
 				{
 					code.Next();
+					var infer = code.LookAhead.Typ != LuaToken.Colon;
 					ParseIdentifierAndType(scope, code, out tLoopVar, out typeLoopVar);
-					names.Add((tLoopVar, typeLoopVar));
+					names.Add((tLoopVar, typeLoopVar, infer));
 				}
 
 				// Keep CLR arrays intact. StartForLoop expands actual Lua result lists.
@@ -2845,8 +2846,15 @@ namespace Neo.IronLua
 				var iteration = names.Count == 1 && explist.Length == 1
 					? TypedIteration.TryCreate(scope, explist[0]) : null;
 				if (inferLoopVar && iteration?.Current.Type.IsByRefLike == true)
-					names[0] = (tLoopVar, iteration.Current.Type);
-				var loopVars = names.Select(v => loopScope.RegisterVariable(loopScope.CreateLocal(v.Type, v.Name.Value))).ToList();
+					names[0] = (tLoopVar, iteration.Current.Type, true);
+				var loopVars = new List<ParameterExpression>(names.Count);
+				foreach (var (name, type, infer) in names)
+				{
+					var local = loopScope.RegisterVariable(loopScope.CreateLocal(type, name.Value));
+					if (!infer && type == typeof(object))
+						scope.Root.ObjectLocals.Add(local);
+					loopVars.Add(local);
+				}
 
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);

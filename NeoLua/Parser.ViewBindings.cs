@@ -21,12 +21,22 @@ namespace Neo.IronLua
 			var name = writable ? nameof(IBoxable.BoxMutable) : nameof(IBoxable.Box);
 			var map = type.GetInterfaceMap(typeof(IBoxable));
 			var method = map.TargetMethods[Array.FindIndex(map.InterfaceMethods, m => m.Name == name)];
-			Expression call = Expression.Call(value, method);
-			if (!writable && !LuaEmit.IsReadOnly(type, method))
+			Expression Invoke(Expression target)
+			{
+				var hook = Expression.Call(target, method);
+				return type.IsByRefLike ? GuardViewScope(hook) : hook;
+			}
+
+			// A producer may yield until it returns the view. Evaluate it once
+			// before guarding the hook. Keep a writable caller's actual address.
+			Expression call;
+			if (!writable && (type.IsByRefLike && value is not ParameterExpression || !LuaEmit.IsReadOnly(type, method)))
 			{
 				var copy = Expression.Variable(type);
-				call = Expression.Block(new[] { copy }, Expression.Assign(copy, value), Expression.Call(copy, method));
+				call = Expression.Block(new[] { copy }, Expression.Assign(copy, value), Invoke(copy));
 			}
+			else
+				call = Invoke(value);
 			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.RequireBox), null, call, Expression.Constant(writable));
 		}
 
