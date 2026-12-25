@@ -775,7 +775,7 @@ namespace Neo.IronLua
 		} // func frexp
 
 		/// <summary>The value HUGE_VAL, a value larger than or equal to any other numerical value (http://www.lua.org/manual/5.3/manual.html#pdf-math.huge).</summary>
-		public static double huge => Double.MaxValue;
+		public static double huge => Double.PositiveInfinity;
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-math.ldexp </summary>
 		/// <param name="m"></param>
