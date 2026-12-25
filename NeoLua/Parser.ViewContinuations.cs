@@ -25,9 +25,11 @@ namespace Neo.IronLua
 			internal readonly ParameterExpression[] Stores;
 			internal readonly int ScopeDepth;
 			internal readonly BoxTarget Destination;
-			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null, int scopeDepth = 0, BoxTarget destination = BoxTarget.Object)
-				=> (Body, Operation, Requested, Stores, ScopeDepth, Destination) =
-					(body, operation, requested, stores ?? Array.Empty<ParameterExpression>(), scopeDepth, destination);
+			internal readonly string VariableName;
+			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null,
+				int scopeDepth = 0, BoxTarget destination = BoxTarget.Object, string variableName = null)
+				=> (Body, Operation, Requested, Stores, ScopeDepth, Destination, VariableName) =
+					(body, operation, requested, stores ?? Array.Empty<ParameterExpression>(), scopeDepth, destination, variableName);
 
 			public override ExpressionType NodeType => ExpressionType.Extension;
 			public override Type Type => Requested ?? Body.Type;
@@ -35,7 +37,7 @@ namespace Neo.IronLua
 			protected override Expression VisitChildren(ExpressionVisitor visitor)
 			{
 				var body = visitor.Visit(Body);
-				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores, ScopeDepth, Destination);
+				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores, ScopeDepth, Destination, VariableName);
 			}
 		}
 
@@ -135,7 +137,7 @@ namespace Neo.IronLua
 						var export = region.Requested == typeof(object);
 						var method = region.Destination == BoxTarget.TableOperand ? nameof(LuaBorrow.TableOperand) : nameof(LuaBorrow.Export);
 						Expression result = export ? Expression.Call(typeof(LuaBorrow), method, null, slot)
-							: Lua.ThrowExpression("A scoped view requires a matching typed value.", region.Type);
+							: Lua.ThrowExpression(LuaBorrow.RebindError(region.VariableName, region.Type, null), region.Type);
 						for (int i = 0; i < views.Length; i++)
 							if (export || views[i].Type == region.Type)
 								result = Expression.Condition(Expression.ReferenceEqual(Expression.Field(slot, nameof(LuaBorrow.Tag)),
@@ -221,14 +223,16 @@ namespace Neo.IronLua
 				foreach (var parent in path)
 				{
 					if (parent == frame)
-						return new ViewRegion(result, frame.Operation, frame.Requested, scopeDepth: frame.ScopeDepth, destination: frame.Destination);
+						return new ViewRegion(result, frame.Operation, frame.Requested, scopeDepth: frame.ScopeDepth,
+							destination: frame.Destination, variableName: frame.VariableName);
 					if (child != null)
 					{
 						switch (parent)
 						{
 							case ViewRegion operation:
 								if (!producer)
-									result = new ViewRegion(result, operation.Operation, operation.Requested, destination: operation.Destination);
+									result = new ViewRegion(result, operation.Operation, operation.Requested,
+										destination: operation.Destination, variableName: operation.VariableName);
 								producer = false;
 								break;
 							case BlockExpression block:

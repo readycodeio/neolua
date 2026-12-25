@@ -123,10 +123,17 @@ namespace Neo.IronLua
 		// locations can still replace ordinary Lua values and vice versa.
 		private Type ViewType => Tag is Shape shape && shape.Type.IsByRefLike ? shape.Type : null;
 
-		internal static void CheckRebind(LuaBorrow target, LuaBorrow source)
+		internal static string RebindError(string name, Type target, Type source)
+			=> target?.IsByRefLike == true
+				? $"Cannot assign a value of an incompatible type to variable '{name}', whose type is pinned to '{target.Name}'."
+				: $"Cannot assign ref struct '{source.Name}' to variable '{name}' because it has an incompatible type.";
+
+		internal static void CheckRebind(LuaBorrow target, LuaBorrow source, string name)
 		{
-			if (target.ViewType != source.ViewType)
-				throw new LuaRuntimeException("Cannot assign a scoped view unless both values are views of the same type.", null);
+			var current = target.ViewType;
+			var incoming = source.ViewType;
+			if (current != incoming)
+				throw new LuaRuntimeException(RebindError(name, current, incoming), null);
 		}
 
 		internal static object Capture(LuaBorrow slot)

@@ -17,7 +17,7 @@ namespace Neo.IronLua
 			var contracts = type.GetInterfaces();
 			if (!contracts.Contains(typeof(IBoxable)))
 				return Expression.Block(value, Lua.ThrowExpression(destination != BoxTarget.Object
-					? $"Cannot store ref struct '{type.Name}' in a table."
+					? $"Cannot store ref struct '{type.Name}' in a table. Consider implementing 'IBoxable' on '{type.Name}'."
 					: $"Cannot convert ref struct '{type.Name}' to 'object'. Consider implementing 'IBoxable' on '{type.Name}'."));
 
 			// A ref struct cannot be cast to the interface. Use the actual
