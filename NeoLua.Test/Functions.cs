@@ -188,11 +188,15 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 			  "local f : LuaDLR.Test.Functions.GetByrefDelegate = clr.LuaDLR.Test.Functions.GetByref;",
-			  "return f(1)"
+			  "local a, b, c = nil, 1, nil;",
+			  "f(ref a, ref b, ref c);",
+			  "return a, b, c"
 			  ), 2, 3, 4);
 			TestCode(Lines(
 			  "local f : LuaDLR.Test.Functions.GetByrefDelegate = clr.LuaDLR.Test.Functions.GetByref;",
-			  "return f(0, 1)"
+			  "local a, b, c = 1, 0, 'old';",
+			  "f(ref a, ref b, ref c);",
+			  "return a, b, c"
 			  ), 1, 2, 3);
 		}
 
@@ -301,7 +305,7 @@ namespace LuaDLR.Test
 			{
 				l.PrintExpressionTree = Console.Out;
 				dynamic g = l.CreateEnvironment();
-				TestResult(g.dochunk("return p:ParamOut(1, 2);", "dummy", "p", new TestParam()), 1, 1, 2);
+				TestResult(g.dochunk("local b, c = 2, nil; local n = p:ParamOut(1, ref b, ref c); return n, b, c;", "dummy", "p", new TestParam()), 1, 1, 2);
 			}
 		}
 

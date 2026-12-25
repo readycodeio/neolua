@@ -336,7 +336,11 @@ namespace Neo.IronLua
 						if (mi != null)
 						{
 							var typeParameters = mi.GetParameters();
-							if (typeParameters.Length != methodParameters.Length)
+							// A cached delegate rule must use Invoke's names and passing
+							// modes even when the target method names its parameters differently.
+							if (typeParameters.Any(p => p.ParameterType.IsByRef))
+								parameters = typeParameters;
+							else if (typeParameters.Length != methodParameters.Length)
 							{
 								parameters = new ParameterInfo[typeParameters.Length];
 
@@ -870,6 +874,16 @@ namespace Neo.IronLua
 			foreach (var arg in args)
 			{
 				restrictions = restrictions.Merge(GetSimpleRestriction(arg));
+				// Different locals and successive calls can share a DLR rule only
+				// while both the storage constraint and overload input still agree.
+				if (arg.Value is LuaReference slot)
+				{
+					var expression = Expression.Convert(arg.Expression, typeof(LuaReference));
+					restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(
+						Expression.Call(expression, nameof(LuaReference.MatchesSignature), null,
+							Expression.Constant(slot.StorageType, typeof(Type)), Expression.Constant(slot.BindingType, typeof(Type)),
+							Expression.Constant(slot.IsLuaInteger))));
+				}
 				// One Lua integer type can select two different CLR signatures.
 				if (matchResults && arg.Value is LuaInteger integer)
 				{

@@ -2384,14 +2384,68 @@ namespace Neo.IronLua
 			return Lua.EnsureType(checkedValue, type);
 		}
 
+		private static Type ArgumentType(ParameterInfo parameter)
+			=> !parameter.ParameterType.IsByRef ? parameter.ParameterType
+				: RequiresReference(parameter) ? typeof(LuaReference) : parameter.ParameterType.GetElementType();
+
 		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null, LuaMemberAccess module = null)
 		{
+			// Delegates and previously selected methods can bypass overload resolution.
+			if (!MatchesReferences(parameterInfo, callInfo, arguments, getType))
+			{
+				if (parameterInfo.Any(p => p.ParameterType.IsByRef && p.ParameterType.GetElementType().IsByRefLike))
+					return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
+				return Lua.ThrowExpression("Use ref only for writable ref or out parameters, including every output.");
+			}
+
 			var views = new Parser.TemporaryViews();
+
+			static bool ReadonlyStruct(ParameterInfo parameter, Type type)
+				=> parameter.ParameterType.IsByRef && parameter.IsIn && !parameter.IsOut
+					&& LuaStruct.IsStruct(type) && Nullable.GetUnderlyingType(type) == null;
+
+			// A matching in/ref readonly input can alias a writable argument. Keep
+			// that box, but still use a temporary for snapshots and conversions.
+			Expression ReadonlyBox(Expression value, Type type)
+			{
+				var box = Expression.Variable(typeof(object), "#input");
+				return Expression.Block(new[] { box },
+					Expression.Assign(box, value),
+					Expression.Condition(Expression.TypeIs(box, type),
+						Expression.Call(typeof(LuaStruct), nameof(LuaStruct.CopySnapshot), null, box),
+						Expression.Convert(ConvertWithRuntime(lua, box, typeof(object), type, module), typeof(object))));
+			}
+
+			Expression BindResult(Expression values, int index, Type type, ParameterInfo parameter)
+				=> ReadonlyStruct(parameter, type)
+					? ReadonlyBox(GetResultExpression(lua, values, index, typeof(object), parameter, module), type)
+					: views.Track(GetResultExpression(lua, values, index, type, parameter, module));
+
+			bool SameElementType(DynamicMetaObject reference, Type parameterType)
+			{
+				var names = callInfo.ArgumentNames;
+				var positional = arguments.Length - names.Count;
+				var index = Array.FindIndex(arguments, arg => ReferenceEquals(arg, reference));
+				if (index >= positional)
+				{
+					var name = names[index - positional];
+					index = Array.FindIndex(parameterInfo, p => p.Name == name);
+				}
+				return index >= 0 && index < parameterInfo.Length && parameterInfo[index].ParameterType == parameterType;
+			}
 
 			Expression BindArgument(T argument, Type type, ParameterInfo parameter)
 			{
 				var value = getExpr(argument);
 				var source = getType(argument);
+				if (type == typeof(LuaReference))
+					return Lua.EnsureType(value, type);
+				if (argument is LuaModuleBinder.LocalInput alias && parameter.ParameterType.IsByRef &&
+					SameElementType(alias.Reference, parameter.ParameterType))
+					return Lua.EnsureType(alias.Reference.Expression, typeof(LuaReference));
+				if (ReadonlyStruct(parameter, type) && !value.Type.IsValueType
+					&& (source == type || source.IsAssignableFrom(type) || typeof(ILuaValues).IsAssignableFrom(source)))
+					return ReadonlyBox(ConvertWithRuntime(lua, value, source, typeof(object), module), type);
 				// Compact directly into the CLR box. Lua delegates and library
 				// functions must still receive the original Lua integer.
 				if (source == typeof(LuaInteger) && LuaStruct.CanHoldBox(type) && delegateTarget == null
@@ -2417,7 +2471,7 @@ namespace Neo.IronLua
 
 			// Other views require a direct typed argument. A string can supply
 			// a ReadOnlySpan<char> in either a named or a positional argument.
-			var lastByRef = -1;
+			var hasByRef = false;
 			for (var i = 0; i < parameterInfo.Length; i++)
 			{
 				var type = parameterInfo[i].ParameterType;
@@ -2425,7 +2479,10 @@ namespace Neo.IronLua
 				{
 					if (type.GetElementType().IsByRefLike)
 						return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
-					lastByRef = i;
+					if (type.GetElementType().IsPointer || type.GetElementType().IsFunctionPointer ||
+						(RequiresReference(parameterInfo[i]) && Nullable.GetUnderlyingType(type.GetElementType()) != null))
+						return Lua.ThrowExpression("Unsupported managed reference parameter type.");
+					hasByRef = true;
 				}
 				if (type.IsByRefLike && type != typeof(ReadOnlySpan<char>) &&
 					(callInfo.ArgumentNames.Count != 0 || i >= arguments.Length || getType(arguments[i]) != type))
@@ -2436,8 +2493,6 @@ namespace Neo.IronLua
 					return Lua.ThrowExpression("A scoped view requires a matching positional argument list.");
 
 			var argumentExpressions = new Expression[parameterInfo.Length]; // argument-array for the call
-			var variablesToReturn = new List<ParameterExpression>(); // variables the are needed for the call
-			var callBlock = new List<Expression>(); // expression of the call block, for the call
 
 			var argumentsWorkedWith = callInfo.ArgumentNames.Count != 0 ? new bool[arguments.Length] : null;
 			var positionalArguments = arguments.Length - callInfo.ArgumentNames.Count; // number of positional arguments
@@ -2449,28 +2504,18 @@ namespace Neo.IronLua
 
 			var parameterIndex = 0; // index of the parameter, that is processed
 			var lastParameterIsArray = parameterInfo.Length > 0 && argumentsWorkedWith == null && parameterInfo[parameterInfo.Length - 1].ParameterType.IsArray; // is the last argument a array
-			var parameterCount = lastParameterIsArray ? parameterInfo.Length - 1 : (argumentsWorkedWith == null ? parameterInfo.Length : positionalArguments); // number of "normal" parameters
+			var parameterCount = lastParameterIsArray ? parameterInfo.Length - 1 : (argumentsWorkedWith == null ? parameterInfo.Length : Math.Min(positionalArguments, parameterInfo.Length)); // number of "normal" parameters
 
 			ParameterExpression varLuaValues = null;
-
-			if (argumentsWorkedWith != null)
-			{
-				for (var i = 0; i < argumentsWorkedWith.Length; i++)
-					argumentsWorkedWith[i] = false;
-			}
 
 			#region -- fill all match parameters to arguments, positional --
 			while (parameterIndex < parameterCount)
 			{
 				Expression argumentExpression = null;
 				var parameter = parameterInfo[parameterIndex];
-				var parameterType = parameter.ParameterType.IsByRef ? parameter.ParameterType.GetElementType() : parameter.ParameterType;
+				var parameterType = ArgumentType(parameter);
 
-				if (parameter.IsOut && !parameter.IsIn) // out-param no value needed
-				{
-					argumentExpression = null;
-				}
-				else if (argumentsIndex < argumentsCount) // positional argument exists
+				if (argumentsIndex < argumentsCount) // positional argument exists
 				{
 					argumentExpression = BindArgument(arguments[argumentsIndex], parameterType, parameter);
 					if (argumentsWorkedWith != null)
@@ -2479,18 +2524,17 @@ namespace Neo.IronLua
 				}
 				else if (lastArgumentStretchCount > 0) // stretch LuaResult
 				{
-					argumentExpression = views.Track(GetResultExpression(lua, varLuaValues, lastArgumentStretchCount++, parameterType, parameter, module));
+					argumentExpression = BindResult(varLuaValues, lastArgumentStretchCount++, parameterType, parameter);
 				}
 				else if (lastArgumentIsValues) // start stretch of LuaValues
 				{
 					varLuaValues = Expression.Variable(typeof(ILuaValues), "#values");
-					argumentExpression = views.Track(GetResultExpression(
-						lua,
+					argumentExpression = BindResult(
 						Expression.Assign(varLuaValues, ConvertWithRuntime(null, getExpr(arguments[argumentsIndex]), getType(arguments[argumentsIndex]), typeof(ILuaValues))),
 						0,
 						parameterType,
-						parameter, module
-					));
+						parameter
+					);
 
 					lastArgumentStretchCount = 1;
 					argumentsIndex++; // move of last
@@ -2498,7 +2542,8 @@ namespace Neo.IronLua
 				else // No arguments left, if we have a default value, set it or use the default of the type
 					argumentExpression = views.Track(GetDefaultParameterExpression(parameter, parameterType));
 
-				argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
+				if (!ReadonlyStruct(parameter, parameterType))
+					argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
 				argumentExpressions[parameterIndex] = argumentExpression;
 				parameterIndex++;
 			}
@@ -2513,7 +2558,7 @@ namespace Neo.IronLua
 				{
 					Expression argumentExpression = null;
 					var parameter = parameterInfo[parameterIndex];
-					var parameterType = parameter.ParameterType.IsByRef ? parameter.ParameterType.GetElementType() : parameter.ParameterType;
+					var parameterType = ArgumentType(parameter);
 
 					var nameIndex = callInfo.ArgumentNames.IndexOf(parameter.Name);
 					if (nameIndex >= 0) // named argument for the parameter exists
@@ -2529,7 +2574,8 @@ namespace Neo.IronLua
 						argumentExpression = views.Track(GetDefaultParameterExpression(parameter, parameterType));
 					}
 
-					argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
+					if (!ReadonlyStruct(parameter, parameterType))
+						argumentExpression = GuardArgument(argumentExpression, ParameterOwner(parameter), delegateTarget);
 					argumentExpressions[parameterIndex] = argumentExpression;
 					parameterIndex++;
 				}
@@ -2611,122 +2657,112 @@ namespace Neo.IronLua
 			}
 
 			#region -- emit call block --
-			var argumentsLeft = argumentsWorkedWith == null ? argumentsIndex < arguments.Length : Array.Exists(argumentsWorkedWith, c => c == false); // not argumentsCount, because we include really all arguments, also the last LuaValues must be executed
-			var exprCall = views.Guard(lastByRef < 0
-				? emitCall(argumentExpressions)
-				: BindByRefCall(parameterInfo, argumentExpressions, lastByRef, callInfo, emitCall, variablesToReturn));
-			if (variablesToReturn.Count > 0 || varLuaValues != null || (forParse && argumentsLeft)) // we have variables or arguments are left out
+			var extras = new List<(int Index, Expression Value)>();
+			if (forParse)
 			{
-				// add the call
-				ParameterExpression varReturn = null;
-				if (exprCall.Type != typeof(void) && (argumentsLeft || variablesToReturn.Count > 0)) // create a return variable, if we have variables or arguments left
-				{
-					varReturn = Expression.Variable(exprCall.Type, "#return");
-					callBlock.Add(Expression.Assign(varReturn, exprCall));
-					variablesToReturn.Insert(0, varReturn);
-				}
-				else // add the call normally
-					callBlock.Add(exprCall);
-
-				// argument left
-				if (argumentsLeft)
-				{
-					var firstExtra = callBlock.Count;
-					if (argumentsWorkedWith == null)
-					{
-						for (; argumentsIndex < arguments.Length; argumentsIndex++)
-							callBlock.Add(getExpr(arguments[argumentsIndex]));
-					}
-					else
-					{
-						for (var i = 0; i < argumentsWorkedWith.Length; i++)
-						{
-							if (!argumentsWorkedWith[i])
-								callBlock.Add(getExpr(arguments[i]));
-						}
-					}
-
-					// The return value is already live while evaluating surplus
-					// arguments, before the enclosing expression can guard it.
-					if (varReturn?.Type.IsByRefLike == true)
-						Parser.GuardViewSuffix(callBlock, firstExtra);
-				}
-
-				// create the variable definition
-				var varValuesExists = varLuaValues != null ? 1 : 0;
-				var variables = new ParameterExpression[variablesToReturn.Count + varValuesExists];
-				variablesToReturn.CopyTo(variables, varValuesExists);
-				if (varValuesExists > 0)
-					variables[0] = varLuaValues;
-
-				if (variablesToReturn.Count == 0) // no multi or return variables results
-				{
-					return Expression.Block(argumentsLeft ? typeof(void) : exprCall.Type, variables, callBlock);
-				}
-				else if (variablesToReturn.Count == 1) // only one return or variable
-				{
-					callBlock.Add(variablesToReturn[0]);
-					return Expression.Block(variablesToReturn[0].Type, variables, callBlock);
-				}
-				else // multi result return
-				{
-					callBlock.Add(Expression.New(Lua.ResultConstructorInfoArgN, Expression.NewArrayInit(typeof(object),
-						from v in variablesToReturn select ConvertWithRuntime(null, v, v.Type, typeof(object)))));
-
-					return Expression.Block(typeof(LuaResult), variables, callBlock);
-				}
+				for (var i = argumentsWorkedWith == null ? argumentsIndex : 0; i < arguments.Length; i++)
+					if (argumentsWorkedWith == null || !argumentsWorkedWith[i])
+						extras.Add((i, getExpr(arguments[i])));
 			}
-			else
-				return exprCall;
+
+			var exprCall = views.Guard(hasByRef
+				? BindByRefCall(parameterInfo, argumentExpressions, positionalArguments, callInfo.ArgumentNames, extras, emitCall)
+				: emitCall(argumentExpressions));
+			if (!hasByRef && extras.Count > 0)
+			{
+				var body = new List<Expression>();
+				var result = exprCall.Type == typeof(void) ? null : Expression.Variable(exprCall.Type, "#return");
+				body.Add(result == null ? exprCall : Expression.Assign(result, exprCall));
+				foreach (var extra in extras)
+					body.Add(extra.Value);
+				if (result?.Type.IsByRefLike == true)
+					Parser.GuardViewSuffix(body, 1);
+				if (result != null)
+					body.Add(result);
+				exprCall = Expression.Block(exprCall.Type, result == null ? Array.Empty<ParameterExpression>() : new[] { result }, body);
+			}
+			return varLuaValues == null ? exprCall : Expression.Block(new[] { varLuaValues }, exprCall);
 			#endregion
 		} // func BindParameter
 
-		private static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int lastByRef,
-			CallInfo call, Func<Expression[], Expression> emitCall, List<ParameterExpression> outputs)
+		private static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int positional,
+			IList<string> names, List<(int Index, Expression Value)> extras, Func<Expression[], Expression> emitCall)
 		{
-			// Materialize inputs through the last byref in evaluation order. Hoisting
-			// only the references would evaluate them before earlier value arguments.
+			// Evaluate each input once, in source order, before acquiring any
+			// addresses. This includes named arguments and surplus Lua arguments.
 			var inputs = new List<ParameterExpression>();
 			var body = new List<Expression>();
-			var names = call.ArgumentNames;
-			var named = names.Count == 0 ? null : new Expression[names.Count];
-			var count = named == null ? lastByRef + 1 : parameters.Length;
-			for (var i = 0; i < count; i++)
+			var named = new Expression[names.Count];
+			var references = new List<(ParameterExpression Slot, Type Element, bool IsOut)>();
+			for (var i = 0; i < parameters.Length; i++)
 			{
 				var parameter = parameters[i];
 				var type = parameter.ParameterType;
-				var slot = Expression.Variable(type.IsByRef ? type.GetElementType() : type, parameter.Name);
-				// in and ref readonly need addressable storage but produce no result.
-				// A temporary also prevents implicit write-back to a property setter.
-				if (type.IsByRef && (!parameter.IsIn || parameter.IsOut))
-					outputs.Add(slot);
+				var slot = Expression.Variable(arguments[i].Type, parameter.Name);
+				inputs.Add(slot);
+				var assign = Expression.Assign(slot, arguments[i]);
+				var index = i < positional ? -1 : names.IndexOf(parameter.Name);
+				if (index < 0)
+					body.Add(assign);
 				else
-					inputs.Add(slot);
+					named[index] = assign;
 
-				if (arguments[i] != null)
+				if (type.IsByRef && slot.Type == typeof(LuaReference))
 				{
-					var assign = Expression.Assign(slot, arguments[i]);
-					var index = names.IndexOf(parameter.Name);
-					if (index < 0)
-						body.Add(assign);
-					else
-						named[index] = assign;
+					var element = type.GetElementType();
+					if (RequiresReference(parameter))
+						references.Add((slot, element, parameter.IsOut && !parameter.IsIn));
+					arguments[i] = LuaReference.Address(slot, element);
 				}
-				arguments[i] = slot;
+				else if (type.IsByRef && slot.Type == typeof(object) && type.GetElementType().IsValueType)
+					arguments[i] = Expression.Unbox(slot, type.GetElementType());
+				else
+					arguments[i] = slot;
 			}
-			if (named != null)
-				foreach (var assign in named)
-					if (assign != null)
-						body.Add(assign);
+			foreach (var extra in extras)
+				if (extra.Index < positional)
+					body.Add(extra.Value);
+				else
+					named[extra.Index - positional] = extra.Value;
+			foreach (var assign in named)
+				if (assign != null)
+					body.Add(assign);
+
 			var invocation = emitCall(arguments);
-			// Evaluate a reference receiver before the inputs, including a getter or
-			// factory with side effects. Keep value receivers in their original storage.
-			if (invocation is MethodCallExpression method && method.Object != null && !method.Object.Type.IsValueType)
+			// Evaluate a receiver before the inputs. A mutable value receiver
+			// needs the address of the original box, not a local copy.
+			if (invocation is MethodCallExpression method && method.Object != null)
 			{
-				var receiver = Expression.Variable(method.Object.Type, "#receiver");
-				inputs.Add(receiver);
-				body.Insert(0, Expression.Assign(receiver, method.Object));
-				invocation = method.Update(receiver, method.Arguments);
+				var unbox = method.Object as UnaryExpression;
+				var target = unbox?.NodeType == ExpressionType.Unbox ? unbox.Operand : method.Object;
+				if (!target.Type.IsValueType)
+				{
+					var receiver = Expression.Variable(target.Type, "#receiver");
+					inputs.Add(receiver);
+					body.Insert(0, Expression.Assign(receiver, target));
+					invocation = method.Update(target == method.Object ? receiver : unbox.Update(receiver), method.Arguments);
+				}
+			}
+
+			if (references.Count != 0)
+			{
+				// Enter initialized refs first in case one is also an out destination.
+				// Failed setup restores earlier bindings. Once the host starts, even
+				// an exception must preserve all writes through the managed addresses.
+				var started = Expression.Variable(typeof(bool), "#started");
+				inputs.Add(started);
+				body.Add(Expression.Assign(started, Expression.Constant(false)));
+				invocation = Expression.Block(Expression.Assign(started, Expression.Constant(true)), invocation);
+				foreach (var reference in references.OrderBy(r => r.IsOut).Reverse())
+				{
+					var owner = Expression.Variable(typeof(bool), "#owner");
+					var enter = Expression.Call(reference.Slot, nameof(LuaReference.Enter), null,
+						Expression.Constant(reference.Element, typeof(Type)), Expression.Constant(reference.IsOut));
+					var release = Expression.IfThenElse(started,
+						Expression.Call(reference.Slot, nameof(LuaReference.Exit), null, owner),
+						Expression.Call(reference.Slot, nameof(LuaReference.Abort), null, owner));
+					invocation = Expression.Block(new[] { owner }, Expression.Assign(owner, enter), Expression.TryFinally(invocation, release));
+				}
 			}
 			body.Add(invocation);
 			return Expression.Block(inputs, body);
@@ -3095,6 +3131,41 @@ namespace Neo.IronLua
 		internal static Expression IsInt32Argument(Expression integer)
 			=> Expression.Call(typeof(LuaEmit), nameof(FitsInt32), null, Lua.EnsureType(integer, typeof(LuaInteger)));
 
+		internal static bool RequiresReference(ParameterInfo parameter)
+			=> parameter.ParameterType.IsByRef && (!parameter.IsIn || parameter.IsOut);
+
+		// Pair every writable parameter with exactly one explicit marker, including
+		// named arguments. A marker must never fall through into a params array.
+		internal static bool MatchesReferences<T>(ParameterInfo[] parameters, CallInfo call, T[] arguments,
+			Func<T, Type> getType, int offset = 0)
+		{
+			var names = call.ArgumentNames;
+			var positional = arguments.Length - names.Count;
+			var matched = 0;
+			for (var p = 0; p < parameters.Length; p++)
+			{
+				if (!RequiresReference(parameters[p]))
+					continue;
+				var index = p - offset;
+				if (index < 0)
+					return false;
+				if (index >= positional)
+				{
+					var named = names.IndexOf(parameters[p].Name);
+					if (named < 0)
+						return false;
+					index = positional + named;
+				}
+				if (getType(arguments[index]) != typeof(LuaReference))
+					return false;
+				matched++;
+			}
+			foreach (var argument in arguments)
+				if (getType(argument) == typeof(LuaReference))
+					matched--;
+			return matched == 0;
+		}
+
 		private static Type IntegerArgumentType(LuaInteger integer)
 			=> FitsInt32(integer) ? typeof(int) : typeof(long);
 
@@ -3105,7 +3176,7 @@ namespace Neo.IronLua
 			where TARG : class
 			=> FindMember(members, callInfo, arguments, getType, isMemberCall, instance == null ? null : getType(instance));
 
-		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null)
+		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null, LuaReference[] references = null)
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
 		{
@@ -3119,6 +3190,14 @@ namespace Neo.IronLua
 					_ => getType(argument)
 				};
 
+			for (var i = 0; i < arguments.Length; i++)
+			{
+				if (arguments[i] is not DynamicMetaObject { Value: LuaReference slot })
+					continue;
+				references ??= new LuaReference[arguments.Length];
+				references[i] = slot;
+			}
+
 			// BindParameter expands the final result list. Resolve against those
 			// same values, not the ILuaValues container. The DLR rule guards the
 			// list's length and element types in GetMethodSignatureRestriction.
@@ -3127,27 +3206,45 @@ namespace Neo.IronLua
 			{
 				var types = arguments.Take(arguments.Length - 1).Select(ArgumentType)
 					.Concat(LuaResult.RawValues(values).Select(ClrArgumentType)).ToArray();
-				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType);
+				if (references != null)
+					Array.Resize(ref references, types.Length);
+				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, references);
 			}
 
 			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, a => ArgumentType(a) ?? getType(a));
 			var typesForCall = match.IsLastArgumentIsExpandable ? null : arguments.Select(ArgumentType).ToArray();
+			if (references != null && typesForCall != null)
+			{
+				for (var i = 0; i < references.Length; i++)
+					if (references[i] != null)
+						typesForCall[i] = references[i].BindingType;
+			}
 			var inferenceTypes = typesForCall;
 			var applicable = new List<ClrOverload>();
 			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
 			MemberMatchInfo<TMEMBERTYPE> best = null;
+			TMEMBERTYPE modifierMismatch = null;
 			foreach (var member in members)
 			{
 				var closed = member;
 				if (member is MethodInfo { ContainsGenericParameters: true } method)
 				{
 					inferenceTypes ??= arguments.Select(ArgumentType).ToArray();
-					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null) as TMEMBERTYPE;
+					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null, references) as TMEMBERTYPE;
 					if (closed == null)
 						continue;
 				}
 
 				var parameters = GetMemberParameter(closed, false);
+				var offset = isMemberCall && closed is MethodInfo { IsStatic: true } ? 1 : 0;
+				if (!MatchesReferences(parameters, callInfo, arguments, getType, offset))
+				{
+					// Keep an otherwise unresolved method for BindParameter to
+					// report a catchable modifier error even on typed receivers.
+					if (closed is MethodBase)
+						modifierMismatch ??= closed;
+					continue;
+				}
 				// Open extension registrations only identify the generic definition.
 				// The closed receiver must match even when Lua falls back to coercing arguments.
 				if (isMemberCall && receiverType != null && member is MethodInfo { IsStatic: true, IsGenericMethodDefinition: true })
@@ -3163,7 +3260,7 @@ namespace Neo.IronLua
 				if (parameters.Length == 1 && IsLuaArgumentList(parameters[0]))
 					return closed;
 				if (typesForCall != null && closed is MethodBase or PropertyInfo &&
-					ClrOverload.TryCreate(member, closed, parameters, callInfo, typesForCall, receiverType) is ClrOverload overload)
+					ClrOverload.TryCreate(member, closed, parameters, callInfo, typesForCall, receiverType, references) is ClrOverload overload)
 					applicable.Add(overload);
 
 				// Keep the Lua ranking for conversions, missing/extra arguments and
@@ -3176,10 +3273,10 @@ namespace Neo.IronLua
 					(candidate, best) = (best ?? new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length), candidate);
 				}
 			}
-			return applicable.Count == 0 ? best?.CurrentMember : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
+			return applicable.Count == 0 ? best?.CurrentMember ?? modifierMismatch : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
 		} // func FindMember
 
-		private static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType)
+		private static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType, LuaReference[] references)
 		{
 			if (!method.IsGenericMethodDefinition)
 				return null;
@@ -3190,6 +3287,8 @@ namespace Neo.IronLua
 
 			void Infer(Type parameter, Type actual)
 			{
+				if (parameter.IsByRef)
+					parameter = parameter.GetElementType();
 				if (actual == null || !parameter.ContainsGenericParameters)
 					return;
 				for (var i = 0; i < generic.Length; i++)
@@ -3210,6 +3309,14 @@ namespace Neo.IronLua
 				}
 			}
 
+			Type InferenceType(ParameterInfo parameter, int index)
+			{
+				// An out variable contributes its declared type, never its old value.
+				if (parameter.IsOut && !parameter.IsIn && references?[index] is LuaReference slot)
+					return slot.StorageType == typeof(object) ? null : slot.StorageType;
+				return arguments[index];
+			}
+
 			var position = 0;
 			if (receiverType != null)
 			{
@@ -3223,7 +3330,7 @@ namespace Neo.IronLua
 			for (var i = 0; i < positional && position < parameters.Length; i++)
 			{
 				var type = parameters[position].ParameterType;
-				var actual = arguments[i];
+				var actual = InferenceType(parameters[position], i);
 				if (pack && position == parameters.Length - 1)
 				{
 					if (singleArray && actual?.IsArray == true && type.GetArrayRank() == actual.GetArrayRank())
@@ -3238,7 +3345,7 @@ namespace Neo.IronLua
 			{
 				var index = Array.FindIndex(parameters, position, p => p.Name == callInfo.ArgumentNames[i]);
 				if (index >= 0)
-					Infer(parameters[index].ParameterType, arguments[positional + i]);
+					Infer(parameters[index].ParameterType, InferenceType(parameters[index], positional + i));
 			}
 
 			for (var i = 0; i < inferred.Length; i++)
