@@ -544,7 +544,7 @@ namespace Neo.IronLua
 			/// <returns>Access to the argument</returns>
 			public ParameterExpression RegisterParameter(Type type, string name)
 			{
-				if (type.IsByRefLike)
+				if (type.IsByRefLike || type.IsByRef && type.GetElementType().IsByRefLike)
 					viewScopeStart = 0;
 				var parameter = Expression.Parameter(type, name);
 				RegisterBinding(name, parameter);
@@ -665,6 +665,8 @@ namespace Neo.IronLua
 			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
 			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
+			internal bool HasViewReceivers { get; set; }
+			internal HashSet<Expression> Iterators { get; } = new();
 			internal HashSet<Expression> KnownBorrows { get; } = new();
 			internal Dictionary<BinaryExpression, Expression> AssignmentInputs { get; set; }
 			private Dictionary<Assembly, ParameterExpression> accessTests;
@@ -916,6 +918,8 @@ namespace Neo.IronLua
 
 			public Expression GenerateSet(Scope scope, Expression exprToSet)
 			{
+				if (Instance?.Type.IsByRefLike == true)
+					scope.Root.HasViewReceivers = true;
 				var views = TrackViews();
 				Expression expr;
 				if (Instance != null && Member is null && Indices != null && Arguments is null)
@@ -965,6 +969,8 @@ namespace Neo.IronLua
 
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
+				if (Instance?.Type.IsByRefLike == true)
+					scope.Root.HasViewReceivers = true;
 				var views = TrackViews();
 				var receiver = Instance?.Type.IsByRefLike == true
 					&& (Indices?.Any(i => i.Type.IsByRefLike) == true || Arguments?.Expressions.Any(a => a.Type.IsByRefLike) == true)
@@ -1132,6 +1138,8 @@ namespace Neo.IronLua
 			// Infer proven value reads while the original member operations are
 			// visible. Address-taken locals always need their own storage.
 			chunk = globalScope.Inference?.Optimize(chunk, globalScope.References) ?? chunk;
+			if (globalScope.HasViewReceivers)
+				chunk = (LambdaExpression)new ViewBindings(globalScope.Iterators).Visit(chunk);
 			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
 			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
 		} // func ParseChunk

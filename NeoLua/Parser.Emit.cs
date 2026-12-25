@@ -261,6 +261,8 @@ namespace Neo.IronLua
 					case LuaTrySetMemberReturn.None:
 						throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type.Name, memberName);
 					case LuaTrySetMemberReturn.NotWritable:
+						if (instance.Type.IsByRefLike)
+							return Expression.Block(instance, set, Lua.ThrowExpression($"Member '{memberName}' is not writable on a scoped view."));
 						if (LuaStruct.IsStruct(instance.Type) || instance.Type.GetRuntimeProperties().Any(p =>
 							p.Name == memberName && LuaStruct.IsStruct(p.PropertyType) && LuaMemberAccess.CanAccess(p, module)))
 							return Expression.Block(instance, set, Lua.ThrowExpression(

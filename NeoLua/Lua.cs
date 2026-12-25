@@ -392,7 +392,7 @@ namespace Neo.IronLua
 			{
 				var p = parameters[i];
 
-				if (p.ParameterType.IsByRef)
+				if (p.ParameterType.IsByRef && (p.IsOut || !p.ParameterType.GetElementType().IsByRefLike))
 					throw new ArgumentException(Properties.Resources.rsDelegateCouldNotHaveOut);
 
 				arguments[i] = new KeyValuePair<string, Type>(

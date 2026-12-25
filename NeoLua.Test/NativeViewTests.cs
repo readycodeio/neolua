@@ -12,8 +12,8 @@ namespace LuaDLR.Test
 		{
 			public readonly ref int Slot;
 			public View(ref int value) => Slot = ref value;
-			public int Value { get => Slot; set => Slot = value; }
-			public int Read() => Slot;
+			public readonly int Value { get => Slot; set => Slot = value; }
+			public readonly int Read() => Slot;
 			public ref int Reference => ref Slot;
 			public ref int GetReference() => ref Slot;
 			public int Local;
@@ -333,7 +333,7 @@ namespace LuaDLR.Test
 		[DataRow(true, "local copy : V = v; copy:Increment(); v = copy")]
 		[DataRow(true, "local n = v.Next")]
 		[DataRow(true, "local n = v[1]")]
-		public void HostCallbackMutatesTheOriginalViewParameter(bool debug, string operation)
+		public void ByValueCallbackProtectsOwnStateAndPreservesLinkedEdits(bool debug, string operation)
 		{
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
@@ -349,9 +349,15 @@ namespace LuaDLR.Test
 					return v.Local
 				end)
 				""", "visit.lua", debug ? new LuaCompileOptions { DebugEngine = new ExpressionDebugger() } : null);
-			var result = env.DoChunk(chunk);
-			Assert.AreEqual(1, result.Count);
-			Assert.AreEqual(1, result[0]);
+			if (operation.StartsWith("local n = "))
+			{
+				// Non-readonly getters operate on a defensive copy.
+				var result = env.DoChunk(chunk);
+				Assert.AreEqual(1, result.Count);
+				Assert.AreEqual(0, result[0]);
+			}
+			else
+				StringAssert.Contains(Assert.ThrowsExactly<LuaRuntimeException>(() => env.DoChunk(chunk)).Message, "immutable");
 			Assert.AreEqual(2, host.Current.Value);
 		}
 
