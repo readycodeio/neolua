@@ -2,7 +2,9 @@
 
 Run Lua scripts in a .NET 10 application. A script can call C# methods, pass a Lua function to C# as a callback and work with .NET objects directly.
 
-**Neolithos** created NeoLua. Neolithos and the original contributors built the C# compiler, its integration with the .NET Dynamic Language Runtime (DLR), the Lua libraries and the original C# interface. **ReadyCode** maintains this fork for ReadyM. Our work focuses on Lua 5.4 compatibility, predictable C# calls and access to structs and references. The library keeps the `Neo.IronLua` namespace and the [Apache 2.0 license](LICENSE.md).
+**Neolithos** created NeoLua. The original team wrote the Lua compiler in C#, integrated it with the .NET Dynamic Language Runtime (DLR) and built the Lua libraries and C# interface.
+
+**ReadyCode** maintains this fork for ReadyM. We extended Lua 5.4 compatibility, C# method selection and support for structs and references. The library keeps the `Neo.IronLua` namespace and the [Apache 2.0 license](LICENSE.md).
 
 ## Build and test the library
 
