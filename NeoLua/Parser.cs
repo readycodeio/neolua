@@ -1535,7 +1535,7 @@ namespace Neo.IronLua
 							scope.RegisterCandidate(registerLocals[0].Local);
 						scope.AddExpression(prefixes[0].GenerateSet(scope, input));
 						if (!isLocal && first.Instance is ParameterExpression target && first.Member == null && first.Indices == null
-							&& (input is ConstantExpression || LuaStruct.IsStruct(input.Type) || BorrowLowering.MayCarryLocation(input)))
+							&& !input.Type.IsByRefLike && !input.Type.IsByRef)
 							scope.RebindLocal(target, input);
 					}
 					else if (expr.Current is null) // No expression, assign null
