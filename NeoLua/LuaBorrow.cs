@@ -128,6 +128,11 @@ namespace Neo.IronLua
 				? $"Cannot assign a value of an incompatible type to variable '{name}', whose type is pinned to '{target.Name}'."
 				: $"Cannot assign ref struct '{source.Name}' to variable '{name}' because it has an incompatible type.";
 
+		// Copying a typed alias could detach a caller's reference. Even a
+		// matching type cannot make that copy safe.
+		internal static object RejectViewCopy(Type source, string name, LuaBorrow target)
+			=> throw new LuaRuntimeException(RebindError(name, target.ViewType, source), null);
+
 		internal static void CheckRebind(LuaBorrow target, LuaBorrow source, string name)
 		{
 			var current = target.ViewType;

@@ -220,6 +220,11 @@ namespace Neo.IronLua
 				if (!hasSlot)
 					storage.Add(local, slot = Expression.Variable(typeof(LuaBorrow), "#borrow"));
 				var rebind = hasSlot && root.BorrowLocals.Contains(local) && node.Right != Scope.ClearBinding && !root.Declared.ContainsKey(local);
+				// A static alias fails before CheckRebind. Supply the live slot
+				// so its diagnostic can still name the destination's pinned type.
+				if (rebind && right is MethodCallExpression copy && copy.Method.DeclaringType == typeof(LuaBorrow)
+					&& copy.Method.Name == nameof(LuaBorrow.RejectViewCopy))
+					right = copy.Update(null, new[] { copy.Arguments[0], copy.Arguments[1], slot });
 				if (rebind && value == null)
 					value = Value(right);
 				var temp = Expression.Variable(typeof(LuaBorrow));
