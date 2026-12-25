@@ -1249,6 +1249,10 @@ namespace Neo.IronLua
 		public static int RtLength(object v)
 			=> RtLengthCore(v, null);
 
+		internal static object LuaLength(object value, Assembly module, bool wide)
+			=> value is LuaTable table ? table.LuaLength(wide)
+				: wide ? (object)new LuaInteger(RtLengthCore(value, module)) : RtLengthCore(value, module);
+
 		private static int RtLengthCore(object v, Assembly module)
 		{
 			switch (v)
@@ -1302,11 +1306,13 @@ namespace Neo.IronLua
 		{
 			if (value is LuaResult r)
 			{
+				t.ListSize = startIndex - 1 + r.Count;
 				for (var i = 0; i < r.Count; i++)
 					t.SetArrayValue(startIndex++, r.Raw(i), true);
 			}
 			else if (value is LuaVarArg va)
 			{
+				t.ListSize = startIndex - 1 + va.Count;
 				for (var i = 1; i <= va.Count; i++)
 					t.SetArrayValue(startIndex++, va[i], true);
 			}

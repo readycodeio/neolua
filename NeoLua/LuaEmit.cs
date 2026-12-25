@@ -956,6 +956,9 @@ namespace Neo.IronLua
 			}
 			else if (op == ExpressionType.ArrayLength)
 			{
+				if (IsDynamicType(type))
+					return Expression.Call(typeof(Lua), nameof(Lua.LuaLength), null, Lua.EnsureType(expr, typeof(object)),
+						module ?? Expression.Default(typeof(Assembly)), Expression.Constant(lua?.IntegerType == LuaIntegerType.Int64));
 				var length = type.IsArray
 					? (Expression)Expression.ArrayLength(Lua.EnsureType(expr, type))
 					: Expression.Call(Lua.RuntimeLengthMethodInfo, Lua.EnsureType(expr, typeof(object)), module ?? Expression.Default(typeof(Assembly)));
