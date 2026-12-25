@@ -247,7 +247,7 @@ namespace Neo.IronLua
 			public bool IsConstLocal(ParameterExpression local)
 				=> constLocals?.Contains(local) == true || parent?.IsConstLocal(local) == true;
 
-			private static Expression WithCleanup(ParameterExpression local, List<Expression> statements)
+			private static Expression WithCleanup(ParameterExpression local, List<ParameterExpression> locals, List<Expression> statements)
 			{
 				var value = Lua.EnsureType(local, typeof(object));
 				var noError = Expression.Default(typeof(Exception));
@@ -262,7 +262,7 @@ namespace Neo.IronLua
 				var cleanup = Expression.Call(typeof(LuaClose), nameof(LuaClose.Close), null, value, error);
 				return Expression.Block(new[] { error },
 					Expression.Assign(error, noError), // Reset on every iteration, including backward jumps.
-					Expression.TryCatchFinally(Expression.Block(typeof(void), statements), cleanup,
+					Expression.TryCatchFinally(Expression.Block(typeof(void), locals, statements), cleanup,
 						Expression.Catch(caught, Expression.Empty(), filter)));
 			}
 
@@ -280,13 +280,11 @@ namespace Neo.IronLua
 					CloseViewScope(start);
 					var statements = block.GetRange(start, block.Count - start);
 					block.RemoveRange(start, statements.Count);
-					if (close != null)
-						block.Add(WithCleanup(close, statements));
-					else
-					{
-						block.Add(Expression.Block(variables.GetRange(firstLocal, count), statements));
-						variables.RemoveRange(firstLocal, count);
-					}
+					// Keep later bindings inside the protected body so their
+					// storage and suspension guards unwind before this closer.
+					var locals = variables.GetRange(firstLocal, count);
+					variables.RemoveRange(firstLocal, count);
+					block.Add(close != null ? WithCleanup(close, locals, statements) : Expression.Block(locals, statements));
 				}
 				CloseViewScope(0);
 			}
