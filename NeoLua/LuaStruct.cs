@@ -76,14 +76,28 @@ namespace Neo.IronLua
 			=> MarkBox(RuntimeHelpers.GetObjectValue(current), type);
 
 		internal static object RequireBox(object result, bool writable)
-			=> result ?? throw new LuaRuntimeException($"IBoxable.{(writable ? nameof(IBoxable.BoxMutable) : nameof(IBoxable.Box))}() returned null.", null);
+			=> result ?? throw new LuaRuntimeException(writable ? "IBoxableMutable.BoxMutable() returned null." : "IBoxable.Box() returned null.", null);
 
 		// Explicit object conversion can see a snapshot already carried in an
 		// internal CLR box. Host objects and previously exported handles keep
 		// their identity. A non-readonly hook must not mutate the snapshot.
+		private static object ExportSnapshot(object value)
+			=> RequireBox(((IBoxable)RuntimeHelpers.GetObjectValue(value)).Box(), false);
+
 		internal static object Export(object value)
-			=> value is IBoxable && IsSnapshot(value)
-				? RequireBox(((IBoxable)RuntimeHelpers.GetObjectValue(value)).Box(), false) : value;
+			=> value is IBoxable && IsSnapshot(value) ? ExportSnapshot(value) : value;
+
+		// The binder and final constructor field adjust result lists after
+		// conversion. A list returned by a provider is one value, unlike the
+		// original multiple results from a Lua call.
+		internal static object SingleBox(object box)
+			=> box is LuaResult or LuaVarArg ? new LuaResult(LuaResult.CopyMode.None, new[] { box }) : box;
+
+		internal static object TableOperand(object value)
+			=> value is IBoxable && IsSnapshot(value) ? SingleBox(ExportSnapshot(value)) : value;
+
+		// Separate marker for direct table writes, which need no adjustment.
+		internal static object TableValue(object value) => Export(value);
 
 		internal static object Box<T>(T value)
 			=> MarkBox(value, typeof(T));

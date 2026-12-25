@@ -239,6 +239,44 @@ namespace Neo.IronLua
 		private static Expression MemberGetExpression(Scope scope, Token tokenStart, Expression instance, string memberName)
 			=> MemberGetSandbox(scope, MemberGetExpressionCore(scope, tokenStart, instance, memberName), instance, memberName);
 
+		private static bool MayExport(Expression value)
+			=> value.Type.IsByRefLike || value.Type == typeof(object) || value.Type == typeof(LuaResult)
+				|| value.Type == typeof(LuaVarArg) || value.Type.IsValueType && typeof(IBoxable).IsAssignableFrom(value.Type);
+
+		private static Expression TableOperand(Scope scope, Token token, Expression isTable, Expression input, Expression ordinary)
+		{
+			// Assignments already stage computed operands. A typed producer can
+			// still reach this point directly, including as the last rawset argument.
+			// Emit its whole expression only once, after the key has been evaluated.
+			if (input.Type.IsByRefLike && input is not ParameterExpression)
+			{
+				var temp = Expression.Variable(input.Type);
+				return Expression.Block(new[] { temp }, Expression.Assign(temp, input),
+					Expression.Condition(isTable, ExportObject(scope, token, temp, BoxTarget.TableOperand), Lua.EnsureType(temp, typeof(object))));
+			}
+			return Expression.Condition(isTable, ExportObject(scope, token, input, BoxTarget.TableOperand), ordinary);
+		}
+
+		private static Expression DynamicSet(Scope scope, Token token, CallSiteBinder binder, Expression[] operands, Expression value)
+		{
+			// A single site may alternate between CLR receivers and Lua tables.
+			// Capture the receiver once, before the key and the right-hand side.
+			if (operands[0] == scope.Root.Environment || !MayExport(value))
+				return ModuleDynamic(scope, binder, operands);
+			// A member store on a local has no intervening key evaluation.
+			// Test the local directly without introducing another live borrow.
+			if (operands.Length == 2 && operands[0] is ParameterExpression)
+			{
+				operands[^1] = TableOperand(scope, token, Expression.TypeIs(operands[0], typeof(LuaTable)), value, operands[^1]);
+				return ModuleDynamic(scope, binder, operands);
+			}
+			var receiver = Expression.Variable(operands[0].Type);
+			var read = Expression.Assign(receiver, operands[0]);
+			operands[0] = receiver;
+			operands[^1] = TableOperand(scope, token, Expression.TypeIs(receiver, typeof(LuaTable)), value, operands[^1]);
+			return Expression.Block(new[] { receiver }, read, ModuleDynamic(scope, binder, operands));
+		}
+
 		private static Expression MemberSetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName, Expression set)
 		{
 			var lua = scope.Runtime;
@@ -247,10 +285,11 @@ namespace Neo.IronLua
 					(p.PropertyType.IsByRef || LuaStruct.IsStruct(p.PropertyType) && LuaEmit.IsDynamicType(set.Type)))
 				|| instance.Type.GetRuntimeFields().Any(f => f.Name == memberName && LuaStruct.IsStruct(f.FieldType))))
 			{
-				return ModuleDynamic(scope, lua.GetSetMemberBinder(memberName),
+				return DynamicSet(scope, tokenStart, lua.GetSetMemberBinder(memberName), new[]
+				{
 					ConvertObjectExpression(lua, tokenStart, instance, true),
 					ConvertObjectExpression(lua, tokenStart, set, true)
-				);
+				}, set);
 			}
 
 			return SafeExpression(() => scope.BindMember(module =>
@@ -374,6 +413,8 @@ namespace Neo.IronLua
 			var runtime = scope.Runtime;
 			if (instance.Type == typeof(LuaTable))
 			{
+				if (MayExport(set))
+					set = ExportObject(scope, tStart, set, BoxTarget.TableValue);
 				if (indexes.Length == 1)
 				{
 					var arg = indexes[0];
@@ -415,8 +456,8 @@ namespace Neo.IronLua
 			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
 				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.GetIndexParameters().Length != 0 &&
 					(p.PropertyType.IsByRef || LuaStruct.IsStruct(p.PropertyType) && LuaEmit.IsDynamicType(set.Type))))
-				return ModuleDynamic(scope, runtime.GetSetIndexMember(new CallInfo(indexes.Length)),
-					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, set, getExpressionFunction, getExpressionTypeFunction));
+				return DynamicSet(scope, tStart, runtime.GetSetIndexMember(new CallInfo(indexes.Length)),
+					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, set, getExpressionFunction, getExpressionTypeFunction), set);
 			else
 				return SafeExpression(() => scope.BindMember(module =>
 					LuaEmit.SetIndex(runtime, instance, indexes, set, getExpressionFunction, getExpressionTypeFunction, true, module)), tStart);
@@ -459,6 +500,25 @@ namespace Neo.IronLua
 				operands[0] = ConvertExpression(scope.Runtime, tStart, instance, typeof(object));
 				for (var i = 0; i < args.Length; i++)
 					operands[i + 1] = DynamicCallArgument(scope, tStart, arguments, args[i], i, true);
+				// A statically typed view cannot be passed to the DLR. Only the
+				// actual rawset built-in may consume its object representation.
+				if (args.Length == 3 && args[2].Type.IsByRefLike && !arguments.RequiresDynamicBinding
+					&& arguments.CallInfo.ArgumentNames.Count == 0)
+				{
+					var callable = Expression.Variable(operands[0].Type);
+					var table = Expression.Variable(operands[1].Type);
+					var read = Expression.Assign(callable, operands[0]);
+					var target = Expression.Assign(table, operands[1]);
+					var raw = Expression.Variable(typeof(bool));
+					var check = Expression.Assign(raw, Expression.AndAlso(Expression.TypeIs(table, typeof(LuaTable)),
+						Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.IsRawSet), null, callable)));
+					operands[0] = Expression.Condition(raw,
+						Expression.Constant((Func<LuaTable, object, object, LuaTable>)LuaGlobal.RawSetValue, typeof(object)), callable);
+					operands[1] = table;
+					operands[3] = TableOperand(scope, tStart, raw, args[2], operands[3]);
+					return Expression.Block(new[] { callable, table, raw }, read, target, check, EnsureInvokeResult(scope, tStart,
+						ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands), result, instance, null));
+				}
 				return EnsureInvokeResult(scope, tStart,
 					ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands, arguments.Aliases, arguments.Annotations),
 					result, instance, null);

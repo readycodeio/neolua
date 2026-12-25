@@ -1469,19 +1469,25 @@ namespace Neo.IronLua
 				Expression.Condition(Expression.TypeIs(value, declared), value, converted));
 		}
 
-		// Only a requested object conversion may export a view or borrow.
-		// Ordinary Lua transport, CLR argument checks and captures stay separate.
-		private static Expression ExplicitObject(Scope scope, Token token, Expression input)
+		// Table values and explicit object conversions may export a view or
+		// borrow. Ordinary Lua transport, CLR arguments and captures stay separate.
+		private static Expression ExportObject(Scope scope, Token token, Expression input, BoxTarget destination = BoxTarget.Object)
 		{
 			if (input.Type.IsByRefLike)
 			{
 				scope.Root.HasViewReceivers = true;
-				return new ViewRegion(input, requested: typeof(object));
+				return new ViewRegion(input, requested: typeof(object), destination: destination);
 			}
 			if (input.Type.IsValueType && typeof(IBoxable).IsAssignableFrom(input.Type))
-				return ExportValue(input, false);
+				return ExportValue(input, false, destination);
 			var value = ConvertExpression(scope, token, input, typeof(object));
-			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Export), null, value);
+			var method = destination switch
+			{
+				BoxTarget.TableOperand => nameof(LuaStruct.TableOperand),
+				BoxTarget.TableValue => nameof(LuaStruct.TableValue),
+				_ => nameof(LuaStruct.Export)
+			};
+			return Expression.Call(typeof(LuaStruct), method, null, value);
 		}
 
 		private static Expression AssignLocal(Scope scope, Token token, ParameterExpression local, Expression input)
@@ -1501,7 +1507,7 @@ namespace Neo.IronLua
 			}
 			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
-				: scope.Root.ObjectLocals.Contains(local) ? ExplicitObject(scope, token, input)
+				: scope.Root.ObjectLocals.Contains(local) ? ExportObject(scope, token, input)
 				: ConvertExpression(scope, token, input, local.Type));
 
 			// A callback may be parsed before the first ref use. Remember the
@@ -1674,13 +1680,11 @@ namespace Neo.IronLua
 						}
 
 						// Lua 5.4.9 stores right to left. Declarations still initialize in order.
+						var hasLocalStore = false;
 						var hasObjectStore = false;
 						for (var n = 0; n < prefixes.Count; n++)
 						{
 							var i = isLocal ? n : prefixes.Count - 1 - n;
-							if (prefixes[i] is { Instance: ParameterExpression local, Member: null, Indices: null }
-								&& scope.Root.ObjectLocals.Contains(local))
-								hasObjectStore = true;
 							Expression value;
 							if (i >= last && (tail.Type == typeof(LuaResult) || tail.Type == typeof(LuaVarArg)))
 								value = GetResultExpression(scope.Runtime, code.Current, tail, i - last);
@@ -1688,7 +1692,15 @@ namespace Neo.IronLua
 								value = assignTempVars[i + expressionVarOffset];
 							else
 								value = Expression.Default(typeof(object));
-							assignExprs.Add(prefixes[i].GenerateSet(scope, value));
+							var target = prefixes[i];
+							if (target is { Instance: ParameterExpression local, Member: null, Indices: null })
+							{
+								hasLocalStore = true;
+								hasObjectStore |= scope.Root.ObjectLocals.Contains(local);
+							}
+							else if (target.Instance != scope.Root.Environment && LuaEmit.IsDynamicType(target.Instance.Type) && MayExport(value))
+								hasObjectStore = true;
+							assignExprs.Add(target.GenerateSet(scope, value));
 						}
 
 						// Assignment evaluates all operands into temporaries before the
@@ -1696,13 +1708,13 @@ namespace Neo.IronLua
 						var firstView = assignTempVars.FindIndex(static temp => temp.Type.IsByRefLike);
 						if (firstView >= 0)
 							GuardViewSuffix(assignExprs, firstView + 1);
-						if (prefixes.Any(p => p.Instance is ParameterExpression && p.Member == null && p.Indices == null))
+						if (hasLocalStore)
 							(scope.Root.AssignmentTemps ??= new()).UnionWith(assignTempVars);
 						Expression assignment = Expression.Block(assignTempVars, assignExprs);
 						// A temporary may be the only storage for a dynamic view.
 						// Keep it typed through the stores, even when no destination
 						// local itself needs a borrow slot.
-						if (hasObjectStore)
+						if (hasLocalStore && hasObjectStore)
 						{
 							scope.Root.HasViewAccess = true;
 							assignment = new ViewRegion(assignment, operation: true);
@@ -2467,7 +2479,7 @@ namespace Neo.IronLua
 
 			FetchToken(LuaToken.BracketClose, code);
 
-			return luaType.Type == typeof(object) ? ExplicitObject(scope, t, expr) : ConvertExpression(scope, t, expr, luaType);
+			return luaType.Type == typeof(object) ? ExportObject(scope, t, expr) : ConvertExpression(scope, t, expr, luaType);
 		} // func ParsePrefixCast
 
 		private static void ParseIdentifierAndType(Scope scope, ILuaLexer code, out Token tokenName, out Type type)
@@ -3329,7 +3341,7 @@ namespace Neo.IronLua
 					scope.AddExpression(
 						Expression.Call(Lua.TableSetObjectsMethod,
 							tableVar,
-							Expression.Convert(expr, typeof(object)),
+							Expression.Call(typeof(LuaStruct), nameof(LuaStruct.TableOperand), null, Lua.EnsureType(expr, typeof(object))),
 							Expression.Constant(iIndex++, typeof(int))
 						)
 					);
