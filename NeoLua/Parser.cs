@@ -440,6 +440,15 @@ namespace Neo.IronLua
 
 			public Expression Module => Root.ModuleValue;
 
+			public void RecordCall(Token position)
+			{
+				var scope = this;
+				while (scope is not LambdaScope)
+					scope = scope.parent;
+				var frame = ((LambdaScope)scope).CallFrame ??= Expression.Variable(typeof(LuaCallFrame), "#frame");
+				AddExpression(Expression.Assign(Expression.Field(frame, nameof(LuaCallFrame.Line)), Expression.Constant(position.Start.Line)));
+			}
+
 			public Expression BindMember(Func<LuaMemberAccess, Expression> bind)
 				=> LuaMemberAccess.Bind(Root.ModuleParameter == null ? null : Root.AccessTest, bind, Root.GetModule);
 			/// <summary>Emit-Debug-Information</summary>
@@ -520,6 +529,7 @@ namespace Neo.IronLua
 #endif
 			private LabelTarget returnLabel;
 			private Expression returnDefaultValue;
+			internal ParameterExpression CallFrame;
 
 			#region -- Ctor -----------------------------------------------------------------
 
@@ -1028,6 +1038,7 @@ namespace Neo.IronLua
 				{
 					if (Arguments is null)
 						throw ParseError(Position, "function arguments expected");
+					scope.RecordCall(Position);
 					if (Arguments.Count > 0)
 					{
 						// First the arguments are pushed on the stack, and later comes the call, so we wrap the last parameter
@@ -1126,6 +1137,7 @@ namespace Neo.IronLua
 				throw ParseError(code.Current, "Cannot return a scoped view from a Lua function.");
 
 			// Get the name for the chunk and clean it from all unwanted chars
+			var source = new LuaSource(code.Current.Start.FileName);
 			var chunkName = CreateNameFromFile(code.Current.Start.FileName);
 			if ((globalScope.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods)
 				chunkName = Lua.RegisterUniqueName(chunkName);
@@ -1137,7 +1149,7 @@ namespace Neo.IronLua
 				throw ParseError(code.Current, Properties.Resources.rsParseEof);
 
 			// Create the function
-			Expression body = globalScope.ExpressionBlock;
+			Expression body = source.Track(globalScope.CallFrame, globalScope.ExpressionBlock);
 			if (!hasEnvironment && returnType == typeof(object))
 				body = Expression.Call(typeof(LuaInteger), nameof(LuaInteger.ToClr), null, body);
 			var chunk = typeDelegate is null ?
@@ -3143,6 +3155,7 @@ namespace Neo.IronLua
 		{
 			var parameters = new List<ParameterExpression>();
 			var scope = new LambdaScope(parent);
+			var start = code.Current.Start;
 
 			// Parse the parameter list.
 			FetchToken(LuaToken.BracketOpen, code);
@@ -3223,14 +3236,16 @@ namespace Neo.IronLua
 			// Parse the function body.
 			ParseBlock(scope, code);
 
+			var varargs = parameters.Count != 0 && parameters[^1].Name == csArgListP;
+			var source = new LuaSource(start.FileName, start.Line, code.Current.Start.Line, parameters.Count - (varargs ? 1 : 0), varargs);
 			FetchToken(LuaToken.KwEnd, code);
 			var lambda = Expression.Lambda(
-				discardResult ? Expression.Block(scope.ExpressionBlock, Expression.Empty()) : scope.ExpressionBlock,
+				source.Track(scope.CallFrame, discardResult ? Expression.Block(scope.ExpressionBlock, Expression.Empty()) : scope.ExpressionBlock),
 				(parent.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods ? Lua.RegisterUniqueName(name) : name,
 				parameters);
 			var registered = parent.Runtime.AllowsDump(parent.Options)
-				? Expression.Call(Expression.Constant(parent.Runtime), nameof(Lua.RegisterDumpFunction), new[] { lambda.Type }, lambda)
-				: Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda);
+				? Expression.Call(Expression.Constant(parent.Runtime), nameof(Lua.RegisterDumpFunction), new[] { lambda.Type }, lambda, Expression.Constant(source))
+				: Expression.Call(typeof(LuaEmit), nameof(LuaEmit.RegisterLuaFunction), new[] { lambda.Type }, lambda, Expression.Constant(source));
 			if (functionType == lambda.Type)
 				return registered;
 

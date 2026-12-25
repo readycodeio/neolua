@@ -40,10 +40,10 @@ namespace Neo.IronLua
 		internal bool AllowsDump(LuaCompileOptions options)
 			=> DumpEnabled && (options == null || (options.GetType() == typeof(LuaCompileOptions) && options.DynamicSandbox == null));
 
-		internal T RegisterDumpFunction<T>(T function) where T : Delegate
+		internal T RegisterDumpFunction<T>(T function, LuaSource source = null) where T : Delegate
 		{
 			System.Threading.LazyInitializer.EnsureInitialized(ref dumpFunctions).GetOrCreateValue(function);
-			return LuaEmit.RegisterLuaFunction(function);
+			return LuaEmit.RegisterLuaFunction(function, source);
 		}
 
 		private string DumpFunction(object value, object strip = null)

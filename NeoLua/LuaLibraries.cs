@@ -1131,6 +1131,9 @@ namespace Neo.IronLua
 
 	internal static class LuaLibraryDebug
 	{
+		public static LuaTable getinfo(object target, object options = null)
+			=> LuaCallFrame.GetInfo(target, options);
+
 		public static object traceback(object message = null, object level = null)
 			=> LuaTraceback.Debug(message, level);
 

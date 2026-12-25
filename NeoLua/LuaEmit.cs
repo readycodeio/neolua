@@ -2315,9 +2315,15 @@ namespace Neo.IronLua
 		// type and both use DynamicMethod. Remember only Lua-generated methods.
 		private static readonly ConditionalWeakTable<MethodInfo, object> luaFunctions = new();
 
-		internal static T RegisterLuaFunction<T>(T function) where T : Delegate
+		internal static LuaSource FunctionSource(Delegate function)
+			=> luaFunctions.TryGetValue(function.Method, out var value) ? value as LuaSource : null;
+
+		internal static T RegisterLuaFunction<T>(T function, LuaSource source = null) where T : Delegate
 		{
-			luaFunctions.GetOrCreateValue(function.Method);
+			if (source == null)
+				luaFunctions.GetOrCreateValue(function.Method);
+			else
+				luaFunctions.TryAdd(function.Method, source);
 			return function;
 		}
 
