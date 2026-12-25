@@ -109,8 +109,8 @@ namespace Neo.IronLua
 		/// <summary>Keyword for</summary>
 		[TokenName("for")]
 		KwFor,
-		/// <summary>Keyword foreach</summary>
-		[TokenName("foreach")]
+		/// <summary>Retained for compatibility with existing token values.</summary>
+		[Obsolete("foreach is now an identifier.")]
 		KwForEach,
 		/// <summary>Keyword function</summary>
 		[TokenName("function")]
@@ -1274,7 +1274,7 @@ namespace Neo.IronLua
 					case 1053: if (c == 'e') EatChar(1054); else goto case 1000; break;
 					case 1054: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwFalse); else goto case 1000;
 					case 1055: if (c == 'r') EatChar(1056); else goto case 1000; break;
-					case 1056: if (c == 'e') EatChar(10000); else if (!Char.IsLetterOrDigit(c)) return CreateToken(LuaToken.KwFor); else goto case 1000; break;
+					case 1056: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwFor); else goto case 1000;
 					case 1057: if (c == 'n') EatChar(1058); else goto case 1000; break;
 					case 1058: if (c == 'c') EatChar(1059); else goto case 1000; break;
 					case 1059: if (c == 't') EatChar(1060); else goto case 1000; break;
@@ -1282,10 +1282,6 @@ namespace Neo.IronLua
 					case 1061: if (c == 'o') EatChar(1062); else goto case 1000; break;
 					case 1062: if (c == 'n') EatChar(1063); else goto case 1000; break;
 					case 1063: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwFunction); else goto case 1000;
-					case 10000: if (c == 'a') EatChar(10001); else goto case 1000; break;
-					case 10001: if (c == 'c') EatChar(10002); else goto case 1000; break;
-					case 10002: if (c == 'h') EatChar(10003); else goto case 1000; break;
-					case 10003: if (!IsIdentifierChar(c)) return CreateToken(LuaToken.KwForEach); else goto case 1000;
 					// goto
 					case 1065: if (c == 'o') EatChar(1066); else goto case 1000; break;
 					case 1066: if (c == 't') EatChar(1067); else goto case 1000; break;
@@ -1684,7 +1680,6 @@ namespace Neo.IronLua
 				case LuaToken.KwEnd:
 				case LuaToken.KwFalse:
 				case LuaToken.KwFor:
-				case LuaToken.KwForEach:
 				case LuaToken.KwFunction:
 				case LuaToken.KwGoto:
 				case LuaToken.KwIf:

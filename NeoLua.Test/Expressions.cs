@@ -1651,9 +1651,10 @@ namespace LuaDLR.Test
 				var g = l.CreateEnvironment();
 				TestResult(g.DoChunk(
 					Lines(
-						"foreach c in dyn.GetDynamicMemberNames() do print(c); end;",
-						"return dyn.Value1, dyn.Value2, dyn.Value3"), "test.lua",
-					new KeyValuePair<string, object>("dyn", new DynTest())), 42, null, 43);
+						"local names = ''",
+						"for name in dyn:GetDynamicMemberNames() do names = names .. name end",
+						"return names, dyn.Value1, dyn.Value2, dyn.Value3"), "test.lua",
+					new KeyValuePair<string, object>("dyn", new DynTest())), "Value1", 42, null, 43);
 			}
 			// test get.member
 			// test get.members

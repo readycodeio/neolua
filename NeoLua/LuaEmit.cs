@@ -1945,7 +1945,7 @@ namespace Neo.IronLua
 			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase, module);
 		}
 
-		private static bool IsReadOnly(Type type, MemberInfo member)
+		internal static bool IsReadOnly(Type type, MemberInfo member)
 		{
 			if (member is not MethodInfo method)
 				return false;

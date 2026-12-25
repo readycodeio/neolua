@@ -136,34 +136,60 @@ local Env <const> = clr.System.Environment;
 return Env.MachineName, Env.GetEnvironmentVariable("PATH");
 ```
 
-## Keyword `foreach`
+## Iteration with `for`
 
-```
-foreach ::= ‘foreach’ vardecl ‘in’ expr ‘do’ block ‘end’
-```
+Use a numeric loop for a range. The limit is inclusive and the step defaults to 1.
+For tables, `ipairs` visits consecutive integer keys starting at 1 and `pairs` visits
+all entries in an unspecified order.
 
-`foreach` is easy way to enumerate lists or arrays. If the result of the expression implements the System.Collections.IEnumerable interface, 
-it will go throw the whole list an stores the current value in the loop-variable.
-
-```Lua
-foreach c in "Hallo" do
-  print(c); -- prints every letter
-end;
+```lua
+for i = 10, 2, -2 do print(i) end
+for i, word in ipairs({"Hello", "World"}) do print(i, word) end
+for key, value in pairs({x = 1, y = 2}) do print(key, value) end
 ```
 
-The result of an function is enumerable. So, this is a nice way to access unknown result.
+NeoLua accepts an optional type annotation on each loop variable, for example
+`for i : int = 1, 3 do ... end` or `for i : int, v : string in ipairs(words) do ... end`.
 
-```Lua
-function text()
-  return "Hallo", "Welt";
-end;
+A generic Lua loop calls an iterator with its state and previous control value.
+The first result becomes the next control value. A first result of `nil` ends
+the loop. An optional fourth value in the iterator setup is closed on exit.
 
-foreach c in text() do
-  print(c); -- prints the two words
-end;
-foreach c in cast(string, text()) do
-  print(c); -- prints every letter
-end;
+NeoLua also accepts a non-callable CLR `System.Collections.IEnumerable` directly
+when a single expression produces just the collection. Strings and Lua tables
+keep their Lua behavior. A single loop variable receives the entire element,
+including a tuple or a null (`nil`). Disposable enumerators are disposed even
+after an early return, a break or an error.
+
+With 2 or more variables, each CLR element must be a tuple of matching length
+or have an accessible `Deconstruct` with that many outputs. For example,
+`for entry in scores do ... end` keeps each dictionary entry intact, while
+`for key, value in scores do ... end` splits it. A missing or ambiguous match
+raises an error. A null first component does not end CLR enumeration.
+
+A dynamic object that overrides `TryInvoke` is treated as an iterator.
+Custom dynamic providers with unknown invocation behavior also take the
+iterator path. Plain `ExpandoObject` collections can be enumerated.
+
+```lua
+local words = clr.System.Collections.Generic.List[clr.string]()
+words:Add("Hello")
+words:Add("World")
+for word : string in words do print(word) end
+```
+
+`foreach` is now an ordinary identifier. When migrating old loops over Lua tables,
+use `pairs` or `ipairs`. For strings, choose byte or code point iteration explicitly.
+For multiple results or varargs, `table.pack` preserves the count, including nils.
+
+```lua
+for byte in string.gmatch("Hello", ".") do print(byte) end
+for offset, codepoint in utf8.codes("Hello") do print(offset, codepoint) end
+local function show(...)
+  local values = table.pack(...)
+  for i = 1, values.n do print(values[i]) end
+end
+show("Hello", nil, "World")
 ```
 
 ## Blocks, cleanup and exception handlers

@@ -19,6 +19,7 @@
 //
 #endregion
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Dynamic;
@@ -1253,10 +1254,6 @@ namespace Neo.IronLua
 					ParseForLoop(scope, code);
 					return true;
 
-				case LuaToken.KwForEach:
-					ParseForEachLoop(scope, code);
-					return true;
-
 				case LuaToken.KwFunction:
 					ParseFunction(scope, code, false);
 					return true;
@@ -1582,7 +1579,6 @@ namespace Neo.IronLua
 
 				case LuaToken.DotDotDot:
 				case LuaToken.Identifier:
-				case LuaToken.KwForEach:
 					var t = code.Current;
 					if (scope.Options.ClrEnabled && t.Value == csClr) // clr is a special package, that always exists if it's enabled (it's on by default)
 					{
@@ -1596,8 +1592,6 @@ namespace Neo.IronLua
 							memberName = csArgList;
 						else if (t.Typ == LuaToken.KwCast)
 							memberName = "cast";
-						else if (t.Typ == LuaToken.KwForEach)
-							memberName = "foreach";
 						else
 							memberName = t.Value;
 
@@ -1837,11 +1831,12 @@ namespace Neo.IronLua
 
 		#region -- Parse Expressions --------------------------------------------------
 
-		private static IEnumerable<Expression> ParseExpressionList(Scope scope, ILuaLexer code)
+		private static IEnumerable<Expression> ParseExpressionList(Scope scope, ILuaLexer code, InvokeResult first = InvokeResult.LuaResult)
 		{
 			while (true)
 			{
-				yield return ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug);
+				yield return ParseExpression(scope, code, first, scope.EmitExpressionDebug);
+				first = InvokeResult.LuaResult;
 
 				// A comma introduces the next expression.
 				if (code.Current.Typ == LuaToken.Comma)
@@ -2531,9 +2526,9 @@ namespace Neo.IronLua
 					loopVars.Add(loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value)));
 				}
 
-				// get the loop expressions
+				// Keep CLR arrays intact. StartForLoop expands actual Lua result lists.
 				FetchToken(LuaToken.KwIn, code);
-				var explist = ParseExpressionList(scope, code).ToArray();
+				var explist = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
 
 				// parse the loop body
 				FetchToken(LuaToken.KwDo, code);
@@ -2543,72 +2538,6 @@ namespace Neo.IronLua
 				scope.AddExpression(GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
 			}
 		} // func ParseForLoop
-
-		private static void ParseForEachLoop(Scope scope, ILuaLexer code)
-		{
-			var varEnumerable = Expression.Variable(typeof(System.Collections.IEnumerable), "$enumerable");
-			var elementType = Expression.Variable(typeof(Type), "$elementType");
-			var varEnumerator = Expression.Variable(typeof(System.Collections.IEnumerator), "$enumerator");
-			var varDisposable = Expression.Variable(typeof(IDisposable), "$disposeable");
-
-			// foreach name in exp do block end;
-			code.Next(); // foreach
-
-			// fetch the loop variable
-			var loopScope = new LoopScope(scope);
-			ParseIdentifierAndType(scope, code, out var tLoopVar, out var typeLoopVar);
-			var loopVar = loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value));
-
-			// get the enumerable expression
-			FetchToken(LuaToken.KwIn, code);
-			var exprEnum = Lua.EnsureType(ParseExpression(scope, code, InvokeResult.None, scope.EmitExpressionDebug), typeof(object));
-
-			// parse the loop body
-			FetchToken(LuaToken.KwDo, code);
-			ParseBlock(loopScope, code);
-			FetchToken(LuaToken.KwEnd, code);
-
-			var current = Expression.Property(varEnumerator, Lua.EnumeratorCurrentPropertyInfo);
-			var element = Expression.Condition(Expression.Equal(elementType, Expression.Constant(null, typeof(Type))),
-				current, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Element), null, current, elementType));
-			loopScope.InsertExpression(0, AssignLocal(loopScope, tLoopVar, loopVar, element));
-			scope.AddExpression(
-				Expression.Block(new ParameterExpression[] { varEnumerable, varEnumerator, loopVar, elementType },
-				// local enumerable = exprEnum as IEnumerator
-				Expression.Assign(varEnumerable, Expression.TypeAs(exprEnum, typeof(System.Collections.IEnumerable))),
-
-				// if enumerable == nil then error
-				Expression.IfThen(Expression.Equal(varEnumerable, Expression.Constant(null, typeof(object))), Lua.ThrowExpression(Properties.Resources.rsExpressionNotEnumerable)),
-
-				Expression.Assign(elementType, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.ElementType), null, varEnumerable)),
-
-				// local enum = exprEnum.GetEnumerator()
-				Expression.Assign(varEnumerator, Expression.Call(varEnumerable, Lua.EnumerableGetEnumeratorMethodInfo)),
-
-				Expression.TryFinally(
-					Expression.Block(
-
-						// while enum.MoveNext() do
-						Expression.Label(loopScope.ContinueLabel),
-						Expression.IfThenElse(Expression.Call(varEnumerator, Lua.EnumeratorMoveNextMethodInfo), Expression.Empty(), Expression.Goto(loopScope.BreakLabel)),
-
-						//   loopVar = enum.Current
-						loopScope.ExpressionBlock,
-
-						// end;
-						Expression.Goto(loopScope.ContinueLabel),
-						Expression.Label(loopScope.BreakLabel)
-					),
-					Expression.Block(
-						new ParameterExpression[] { varDisposable },
-						Expression.Assign(varDisposable, Expression.TypeAs(varEnumerator, typeof(IDisposable))),
-						Expression.IfThen(Expression.NotEqual(varDisposable, Expression.Constant(null, typeof(IDisposable))),
-							Expression.Call(varDisposable, Lua.DisposeDisposeMethodInfo)
-						)
-					)
-				)
-			));
-		} // proc ParseForEachLoop
 
 		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, ParameterExpression loopVar, Expression loopStart, Expression loopEnd, Expression loopStep)
 		{
@@ -2654,6 +2583,48 @@ namespace Neo.IronLua
 			);
 		} // func GenerateForLoop
 
+		// An enumerable can itself be a Lua iterator (notably a callable table or
+		// an overloaded method). Never probe it by calling it or consuming an item.
+		private static bool CanEnumerate(object value)
+		{
+			if (value is string or ILuaValues or LuaTable or ILuaMethod)
+				return false;
+			if (value is DynamicObject)
+				return value.GetType().GetMethod(nameof(DynamicObject.TryInvoke),
+					new[] { typeof(InvokeBinder), typeof(object[]), typeof(object).MakeByRefType() })?.DeclaringType == typeof(DynamicObject);
+
+			// A custom metaobject may bind invocation without exposing a TryInvoke method.
+			return value is not IDynamicMetaObjectProvider || value is ExpandoObject;
+		}
+
+		private static IEnumerator StartForLoop(object source, out object iterator, out object state,
+			out object control, out object close, out Type elementType)
+		{
+			state = control = close = elementType = null;
+			iterator = source;
+			// Read explicit result lists only. A CLR object[] is a single collection.
+			if (source is ILuaValues values)
+			{
+				var args = LuaResult.RawValues(values);
+				iterator = args.Length > 0 ? args[0] : null;
+				if (args.Length > 1)
+				{
+					state = args[1];
+					control = args.Length > 2 ? args[2] : null;
+					close = args.Length > 3 ? args[3] : null;
+					return null;
+				}
+			}
+
+			if (iterator is not IEnumerable items || !CanEnumerate(iterator))
+				return null;
+			elementType = LuaStruct.ElementType(items);
+			return ((IEnumerable)LuaStruct.CopySnapshot(items)).GetEnumerator() ?? throw new LuaRuntimeException(Properties.Resources.rsExpressionNotEnumerable, 1, true);
+		}
+
+		private static void DisposeEnumerator(IEnumerator enumerator)
+			=> (enumerator as IDisposable)?.Dispose();
+
 		private static Expression GenerateForLoop(Scope iteratorScope, LoopScope loopScope, Token tStart, List<ParameterExpression> loopVars, Expression[] explist)
 		{
 			var funcType = explist.Length > 0 && typeof(Delegate).GetTypeInfo().IsAssignableFrom(explist[0].Type.GetTypeInfo())
@@ -2666,27 +2637,61 @@ namespace Neo.IronLua
 
 			Expression Result(int index) => GetResultExpression(loopScope.Runtime, tStart, varTmp, index);
 
-			// local var1, ..., varn = tmp;
+			// The first Lua result is also the control value. Keep it independent of
+			// the loop local, which can be assigned to or captured by the body.
 			for (var i = 0; i < loopVars.Count; i++)
-				loopScope.InsertExpression(i, AssignLocal(loopScope, tStart, loopVars[i], Result(i)));
+				loopScope.InsertExpression(i, AssignLocal(loopScope, tStart, loopVars[i], loopVars.Count == 1 ? varVar : Result(i)));
 
-			// Keep the closing value separate from the results of subsequent iterator calls.
-			iteratorScope.AddExpression(Expression.Assign(varTmp, GetLuaResultExpression(loopScope, tStart, explist)));
-			iteratorScope.AddExpression(Expression.Assign(varFunc, ConvertExpression(loopScope.Runtime, tStart, Result(0), varFunc.Type)));
-			iteratorScope.AddExpression(Expression.Assign(varState, Result(1)));
-			iteratorScope.AddExpression(Expression.Assign(varVar, Result(2)));
-			iteratorScope.AddExpression(Expression.Assign(varClose, Result(3)));
+			Expression step = Expression.Block(
+				Expression.Assign(varTmp, InvokeExpression(loopScope, tStart, varFunc, InvokeResult.LuaResult,
+					new ArgumentsList(varState, varVar), true)),
+				Expression.Assign(varVar, Result(0)),
+				Expression.IfThen(Expression.Equal(varVar, Expression.Constant(null, typeof(object))), Expression.Goto(loopScope.BreakLabel)));
+
+			ParameterExpression enumerator = null;
+			if (explist.Length == 1 && funcType == typeof(object))
+			{
+				enumerator = iteratorScope.RegisterVariable(typeof(IEnumerator), "#enumerator");
+				var elementType = iteratorScope.RegisterVariable(typeof(Type), "#elementType");
+				iteratorScope.AddExpression(Expression.Assign(enumerator, Expression.Call(typeof(Parser), nameof(StartForLoop), null,
+					Lua.EnsureType(explist[0], typeof(object)), varFunc, varState, varVar, varClose, elementType)));
+
+				// MoveNext controls termination even if Current is nil. Share the body
+				// with Lua iteration so nested loops never duplicate generated code.
+				var current = Expression.Property(enumerator, Lua.EnumeratorCurrentPropertyInfo);
+				Expression read;
+				if (loopVars.Count == 1)
+					read = Expression.Assign(varVar, Expression.Condition(Expression.Equal(elementType, Expression.Constant(null, typeof(Type))),
+						current, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Element), null, current, elementType)));
+				else
+				{
+					// The expression compiler can reuse an IL local from an earlier loop,
+					// including a borrowed Lua result. Start each loop with no owned buffer.
+					var scratch = iteratorScope.RegisterVariable(typeof(LuaResult), "#components");
+					iteratorScope.AddExpression(Expression.Assign(scratch, Expression.Constant(null, typeof(LuaResult))));
+					read = Expression.Assign(varTmp, Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.Unpack), null,
+						current, Expression.Constant(loopVars.Count), loopScope.Module ?? Expression.Constant(null, typeof(Assembly)), elementType, scratch));
+				}
+				step = Expression.IfThenElse(Expression.NotEqual(enumerator, Expression.Constant(null, typeof(IEnumerator))),
+					Expression.Block(
+						Expression.IfThen(Expression.Not(Expression.Call(enumerator, Lua.EnumeratorMoveNextMethodInfo)), Expression.Goto(loopScope.BreakLabel)),
+						read),
+					step);
+			}
+			else
+			{
+				iteratorScope.AddExpression(Expression.Assign(varTmp, GetLuaResultExpression(loopScope, tStart, explist)));
+				iteratorScope.AddExpression(Expression.Assign(varFunc, ConvertExpression(loopScope.Runtime, tStart, Result(0), varFunc.Type)));
+				iteratorScope.AddExpression(Expression.Assign(varState, Result(1)));
+				iteratorScope.AddExpression(Expression.Assign(varVar, Result(2)));
+				iteratorScope.AddExpression(Expression.Assign(varClose, Result(3)));
+			}
 			iteratorScope.RegisterClose(varClose);
 
-			iteratorScope.AddExpression(Expression.Label(loopScope.ContinueLabel));
-			iteratorScope.AddExpression(Expression.Assign(varTmp, InvokeExpression(loopScope, tStart, varFunc, InvokeResult.LuaResult,
-				new ArgumentsList(varState, varVar), true)));
-			iteratorScope.AddExpression(Expression.Assign(varVar, Result(0)));
-			iteratorScope.AddExpression(Expression.IfThenElse(Expression.Equal(varVar, Expression.Constant(null, typeof(object))),
-				Expression.Goto(loopScope.BreakLabel),
-				loopScope.ExpressionBlock));
-			iteratorScope.AddExpression(Expression.Goto(loopScope.ContinueLabel));
-			iteratorScope.AddExpression(Expression.Label(loopScope.BreakLabel));
+			var loop = Expression.Block(Expression.Label(loopScope.ContinueLabel), step, loopScope.ExpressionBlock,
+				Expression.Goto(loopScope.ContinueLabel), Expression.Label(loopScope.BreakLabel));
+			iteratorScope.AddExpression(enumerator == null ? loop : Expression.TryFinally(loop,
+				Expression.Call(typeof(Parser), nameof(DisposeEnumerator), null, enumerator)));
 			iteratorScope.FinishLabels();
 			return iteratorScope.ExpressionBlock;
 		} // func GenerateForLoop

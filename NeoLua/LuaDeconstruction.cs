@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Dynamic;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+namespace Neo.IronLua
+{
+	internal static class LuaDeconstruction
+	{
+		// Deconstruct is resolved against the actual item type and the calling Lua module.
+		// Weak keys avoid retaining a module through its compiled readers.
+		private delegate void Reader(object item, bool byValue, object[] slots);
+
+		private sealed class Readers
+		{
+			internal readonly ConditionalWeakTable<Type, ConcurrentDictionary<int, Reader>> ByType = new();
+		}
+
+		private static readonly object publicOnly = new();
+		private static volatile ConditionalWeakTable<object, Readers> cache = new();
+
+		// A newly registered extension can replace an existing choice. Swap the
+		// whole cache so a concurrent bind cannot put its old result back into it.
+		internal static void Invalidate() => cache = new();
+
+		internal static LuaResult Unpack(object item, int count, Assembly module, Type elementType, ref LuaResult scratch)
+		{
+			if (item == null)
+				throw new LuaRuntimeException($"Cannot deconstruct nil into {count} values.", null);
+
+			var type = item.GetType();
+			var readers = cache.GetOrAdd((object)module ?? publicOnly, static _ => new Readers());
+			var arities = readers.ByType.GetOrAdd(type, static _ => new());
+			var read = arities.GetOrAdd(count, static (n, key) => Bind(key.type, n, key.module), (type, module));
+			scratch ??= new LuaResult(LuaResult.CopyMode.None, new object[count]);
+			read(item, elementType != null, LuaResult.RawValues(scratch));
+			return scratch;
+		}
+
+		private static Reader Bind(Type type, int count, Assembly module)
+		{
+			var item = Expression.Parameter(typeof(object));
+			var byValue = Expression.Parameter(typeof(bool));
+			var slots = Expression.Parameter(typeof(object[]));
+			Expression body;
+			if (IsTuple(type))
+			{
+				if (!LuaMemberAccess.CanAccess(type, module))
+					throw new LuaRuntimeException($"Cannot access tuple '{type.Name}'.", null);
+				var components = new List<Expression>();
+				Expression tuple = Expression.Convert(item, type);
+				// Only Rest extends the outer tuple. An ItemN that is a tuple stays intact.
+				while (true)
+				{
+					var length = tuple.Type.GetGenericArguments().Length;
+					for (var i = 1; i <= Math.Min(7, length); i++)
+						components.Add(Expression.PropertyOrField(tuple, "Item" + i));
+					if (length != 8)
+						break;
+					tuple = Expression.PropertyOrField(tuple, "Rest");
+					if (!IsTuple(tuple.Type))
+						throw new LuaRuntimeException("Invalid tuple continuation.", null);
+				}
+				if (components.Count != count)
+					throw new LuaRuntimeException($"Cannot deconstruct a tuple of {components.Count} values into {count} variables.", null);
+				body = Fill(slots, components);
+			}
+			else
+			{
+				var method = Resolve(type, count, module);
+				var parameters = method.GetParameters();
+				Expression input = item;
+				if (LuaStruct.IsStruct(type) && (method.IsStatic
+					? LuaStruct.CanHoldBox(parameters[0].ParameterType)
+					: !LuaEmit.IsReadOnly(type, method)))
+					input = Expression.Condition(byValue, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Element), null,
+						item, Expression.Constant(type, typeof(Type))), item);
+				var outputs = parameters.Skip(method.IsStatic ? 1 : 0)
+					.Select(p => Expression.Variable(p.ParameterType.GetElementType())).ToArray();
+				Expression call;
+				if (method.IsStatic)
+				{
+					var target = parameters[0].ParameterType;
+					Expression receiver = Expression.Convert(item, target);
+					if (LuaStruct.CanHoldBox(target) && LuaStruct.IsStruct(type))
+						receiver = Expression.Convert(Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckObject), null,
+							input, Expression.Constant(null, typeof(Delegate))), target);
+					call = Expression.Call(method, outputs.Cast<Expression>().Prepend(receiver));
+				}
+				else
+				{
+					if (input != item)
+						input = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null,
+							input, Expression.Constant(method, typeof(MemberInfo)), Expression.Constant(false));
+					Expression receiver = type.IsValueType
+						? Expression.Unbox(input, type)
+						: Expression.Convert(item, method.DeclaringType);
+					call = Expression.Call(receiver, method, outputs);
+				}
+				body = Expression.Block(outputs, call, Fill(slots, outputs));
+			}
+			return Expression.Lambda<Reader>(body, item, byValue, slots).Compile();
+		}
+
+		private static bool IsTuple(Type type)
+			=> type.Assembly == typeof(ValueTuple).Assembly && typeof(ITuple).IsAssignableFrom(type);
+
+		private static Expression Fill(Expression slots, IEnumerable<Expression> components)
+			=> Expression.Block(components.Select((value, i) => Expression.Assign(
+				Expression.ArrayAccess(slots, Expression.Constant(i)), Lua.EnsureType(value, typeof(object)))));
+
+		private static MethodInfo Resolve(Type type, int count, Assembly module)
+		{
+			var candidates = new List<ClrOverload>();
+			foreach (var member in LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Dynamic, "Deconstruct", false, module))
+			{
+				var offset = member.IsStatic ? 1 : 0;
+				if (member.ReturnType != typeof(void) || member.GetParameters().Length != count + offset)
+					continue;
+				var method = member.IsGenericMethodDefinition && member.IsStatic
+					? LuaEmit.CloseMethod(member, new CallInfo(0), Type.EmptyTypes, type)
+					: member;
+				if (method == null || method.ContainsGenericParameters)
+					continue;
+				var parameters = method.GetParameters();
+				if (method.IsStatic && !parameters[0].ParameterType.IsAssignableFrom(type))
+					continue;
+				if (parameters.Skip(offset).Any(p => !p.IsOut || p.IsIn || !p.ParameterType.IsByRef ||
+					p.ParameterType.GetElementType() is { IsByRefLike: true } or { IsPointer: true } or { IsFunctionPointer: true }))
+					continue;
+				candidates.Add(ClrOverload.Exact(method, parameters.Select(p => p.ParameterType).ToArray(), method.IsStatic));
+			}
+			if (candidates.Count == 0)
+				throw new LuaRuntimeException($"Cannot deconstruct '{type.Name}' into {count} values. Expected an accessible Deconstruct method with {count} out parameters.", null);
+			try
+			{
+				return (MethodInfo)ClrOverload.Select(candidates, Type.EmptyTypes, type);
+			}
+			catch (LuaEmitException e)
+			{
+				throw new LuaRuntimeException(e.Message, e);
+			}
+		}
+	}
+}

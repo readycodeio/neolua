@@ -721,7 +721,11 @@ namespace Neo.IronLua
 					? genericExtensionMethods ??= new List<MethodInfo>()
 					: extensionMethods ??= new List<MethodInfo>();
 				if (!methods.Contains(method))
+				{
 					methods.Add(method);
+					if (method.Name == "Deconstruct")
+						LuaDeconstruction.Invalidate();
+				}
 			}
 		}
 

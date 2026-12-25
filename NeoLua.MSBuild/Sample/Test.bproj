@@ -7,11 +7,11 @@
     </ParameterGroup>
     <Task>
       <![CDATA[
-      foreach c in Lines do
-        log.LogMessage(c.ItemSpec);
+      for c in Lines do
+        log:LogMessage(c.ItemSpec);
       end;
-      log.LogMessage(Text);
-      clr.System.Console:Beep();
+      log:LogMessage(Text);
+      clr.System.Console.Beep();
       Text = 'Hallo from Lua!';
       ]]>
     </Task>
