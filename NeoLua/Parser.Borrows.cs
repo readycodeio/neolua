@@ -206,6 +206,12 @@ namespace Neo.IronLua
 				var wrapper = node.Binder as LuaModuleBinder;
 				var binder = wrapper?.Binder ?? node.Binder;
 				var args = Visit(node.Arguments).ToArray();
+				if (binder is ConvertBinder && node.Type == typeof(bool) && Slot(args[0]) is Expression value)
+				{
+					var temp = Expression.Variable(typeof(LuaBorrow));
+					return Expression.Block(new[] { temp }, Expression.Assign(temp, value), Expression.OrElse(Live(temp),
+						node.Update(args.Skip(1).Prepend(Wrap(temp, args[0].Type)))));
+				}
 				if (binder is ConvertBinder && (node.Type == typeof(object) || node.Type == typeof(LuaResult)) && Slot(args[0]) != null)
 					return Adjust(args[0], node.Type, x => node.Update(args.Skip(1).Prepend(x)));
 				if (binder is not (GetMemberBinder or SetMemberBinder or GetIndexBinder or SetIndexBinder or InvokeMemberBinder or InvokeBinder)
@@ -215,7 +221,7 @@ namespace Neo.IronLua
 
 				var count = wrapper == null ? args.Length : args.Length - 1;
 				var types = args.Take(count).Select(a => a.Type).ToArray();
-				var selector = new LuaBorrowBinder(root.Runtime, binder, types, wrapper?.Annotations);
+				var selector = new LuaBorrowBinder(root.Runtime, binder, types, wrapper?.Annotations, wrapper?.Aliases);
 				var plan = Expression.Variable(selector.ReturnType);
 				var operands = new Expression[count];
 				var fallback = new Expression[args.Length];

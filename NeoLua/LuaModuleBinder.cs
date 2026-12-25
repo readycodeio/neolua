@@ -33,6 +33,7 @@ namespace Neo.IronLua
 		private readonly int?[] aliases;
 		private readonly System.Type[] annotations;
 		internal System.Type[] Annotations => annotations;
+		internal int?[] Aliases => aliases;
 
 		internal LuaModuleBinder(CallSiteBinder binder, int?[] aliases = null, System.Type[] annotations = null)
 		{

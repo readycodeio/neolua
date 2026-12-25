@@ -58,6 +58,7 @@ namespace Neo.IronLua
 		}
 
 		internal static T Read<T>(LuaBorrow slot) => Address<T>(slot, false);
+		internal static void Replace<T>(LuaBorrow slot, T value) => Address<T>(slot, true) = value;
 
 		internal static bool Same(LuaBorrow a, LuaBorrow b)
 			=> a.Tag is Shape left && b.Tag is Shape right && left.Type == right.Type

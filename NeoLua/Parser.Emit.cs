@@ -243,7 +243,8 @@ namespace Neo.IronLua
 		{
 			var lua = scope.Runtime;
 			if (LuaEmit.IsDynamicType(instance.Type) || !instance.Type.IsValueType &&
-				(instance.Type.GetRuntimeProperties().Any(p => p.Name == memberName && p.PropertyType.IsByRef)
+				(instance.Type.GetRuntimeProperties().Any(p => p.Name == memberName &&
+					(p.PropertyType.IsByRef || LuaStruct.IsStruct(p.PropertyType) && LuaEmit.IsDynamicType(set.Type)))
 				|| instance.Type.GetRuntimeFields().Any(f => f.Name == memberName && LuaStruct.IsStruct(f.FieldType))))
 			{
 				return ModuleDynamic(scope, lua.GetSetMemberBinder(memberName),
@@ -410,7 +411,8 @@ namespace Neo.IronLua
 				}
 			}
 			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
-				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.PropertyType.IsByRef && p.GetIndexParameters().Length != 0))
+				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.GetIndexParameters().Length != 0 &&
+					(p.PropertyType.IsByRef || LuaStruct.IsStruct(p.PropertyType) && LuaEmit.IsDynamicType(set.Type))))
 				return ModuleDynamic(scope, runtime.GetSetIndexMember(new CallInfo(indexes.Length)),
 					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, set, getExpressionFunction, getExpressionTypeFunction));
 			else

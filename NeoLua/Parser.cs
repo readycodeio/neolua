@@ -180,6 +180,20 @@ namespace Neo.IronLua
 				return this is LambdaScope ? null : parent.FindLabel(name);
 			}
 
+			// A constant store in the declaring block unconditionally ends
+			// an earlier borrow. A later closure may capture the new binding
+			// if no previous closure or jump can observe the old one.
+			public void EndBorrow(ParameterExpression local)
+			{
+				if (labels != null || pendingGotos != null || variables?.Contains(local) != true
+					|| !Root.BorrowLocals.Contains(local) || Root.Captures.Contains(local)
+					|| GetStructType(local) != null)
+					return;
+				var next = RegisterVariable(typeof(object), local.Name);
+				Root.BorrowLocals.Add(next);
+				AddExpression(Expression.Assign(next, local));
+			}
+
 			public void AddGoto(Token name)
 			{
 				var target = FindLabel(name.Value);
@@ -1508,6 +1522,9 @@ namespace Neo.IronLua
 						if (isLocal && registerLocals[0].Infer && closeLocal == null && !input.Type.IsByRefLike && LocalInference.IsCandidate(input))
 							scope.RegisterCandidate(registerLocals[0].Local);
 						scope.AddExpression(prefixes[0].GenerateSet(scope, input));
+						if (!isLocal && input is ConstantExpression && first.Instance is ParameterExpression target
+							&& first.Member == null && first.Indices == null)
+							scope.EndBorrow(target);
 					}
 					else if (expr.Current is null) // No expression, assign null
 					{

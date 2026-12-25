@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Dynamic;
 using System.Linq;
 using System.Linq.Expressions;
@@ -18,14 +17,16 @@ namespace Neo.IronLua
 		private readonly CallSiteBinder operation;
 		private readonly Type[] operandTypes;
 		private readonly Type[] annotations;
+		private readonly int?[] aliases;
 		private readonly Type planType;
 
-		internal LuaBorrowBinder(Lua lua, CallSiteBinder operation, Type[] operandTypes, Type[] annotations)
+		internal LuaBorrowBinder(Lua lua, CallSiteBinder operation, Type[] operandTypes, Type[] annotations, int?[] aliases)
 		{
 			this.lua = lua;
 			this.operation = operation;
 			this.operandTypes = operandTypes;
 			this.annotations = annotations;
+			this.aliases = aliases;
 			planType = Expression.GetDelegateType(Enumerable.Repeat(typeof(LuaBorrow), operandTypes.Length + 1).ToArray());
 		}
 
@@ -98,7 +99,7 @@ namespace Neo.IronLua
 				var method = target.Value switch
 				{
 					LuaMethod m => m.Method,
-					Delegate d when d.GetInvocationList().Length == 1 => d.Method,
+					Delegate callback when callback.GetInvocationList().Length == 1 => callback.Method,
 					_ => null
 				};
 				if (method == typeof(LuaGlobal).GetMethod("LuaClone", BindingFlags.NonPublic | BindingFlags.Static)
@@ -106,12 +107,15 @@ namespace Neo.IronLua
 					return Value(Expression.Convert(Read(slots[1], source.Type), typeof(object)));
 				if (method == typeof(LuaGlobal).GetMethod(nameof(LuaGlobal.LuaRawEqual)) && args.Length == 2)
 					return Value(Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Same), null, slots[1], slots[2]));
-				return null;
+				// Only an actual CLR delegate with by-reference parameters
+				// can consume a borrowed input without Lua object transport.
+				if (target.Value is not Delegate d || !d.GetType().GetMethod("Invoke").GetParameters().Any(p => p.ParameterType.IsByRef))
+					return null;
 			}
 			if (target.Value == null || target.Value is IDynamicMetaObjectProvider || type.IsPrimitive || type == typeof(string))
 				return null;
 
-			Expression ConvertArgument(int index, Type destination)
+			Expression ConvertArgument(int index, Type destination, MemberInfo boundary = null)
 			{
 				if (all[index].Value is LuaBorrow.Shape input)
 				{
@@ -119,7 +123,8 @@ namespace Neo.IronLua
 						return Lua.ThrowExpression(LuaBorrow.Escape, destination);
 					return LuaEmit.ConvertWithRuntime(lua, Read(slots[index], input.Type), input.Type, destination, module);
 				}
-				return LuaEmit.ConvertWithRuntime(lua, Object(slots[index]), Actual(all[index]), destination, module);
+				var value = LuaEmit.ConvertWithRuntime(lua, Object(slots[index]), Actual(all[index]), destination, module);
+				return LuaEmit.GuardArgument(value, boundary);
 			}
 
 			if (operation is GetIndexBinder or SetIndexBinder && type.IsArray)
@@ -138,7 +143,9 @@ namespace Neo.IronLua
 			MemberInfo member;
 			var owner = LuaType.GetType(type);
 			var mode = type == operandTypes[0] ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Dynamic;
-			if (operation is GetIndexBinder or SetIndexBinder)
+			if (operation is InvokeBinder)
+				member = type.GetMethod("Invoke");
+			else if (operation is GetIndexBinder or SetIndexBinder)
 			{
 				var properties = type.GetRuntimeProperties().Where(p => p.GetIndexParameters().Length != 0
 					&& !(p.GetMethod ?? p.SetMethod).IsStatic && LuaMemberAccess.CanAccess(p, module)).ToArray();
@@ -189,12 +196,12 @@ namespace Neo.IronLua
 					var snapshot = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.IsSnapshot), null, box);
 					if (writing)
 						return Expression.Condition(snapshot, Immutable(field), Access(type, member, null, slots[0], true,
-							new[] { ConvertArgument(slots.Length - 1, field.FieldType) }, true));
+							new[] { ConvertArgument(slots.Length - 1, field.FieldType, field) }, true));
 					return Expression.Condition(snapshot, Value(Expression.Field(Expression.Unbox(box, type), field)),
 						Access(type, member, null, slots[0], false, Array.Empty<Expression>(), true));
 				}
 				return Access(type, member, receiver, slots[0], writing,
-					writing ? new[] { ConvertArgument(slots.Length - 1, field.FieldType) } : Array.Empty<Expression>(), location);
+					writing ? new[] { ConvertArgument(slots.Length - 1, field.FieldType, field) } : Array.Empty<Expression>(), location);
 			}
 
 			MethodInfo accessor;
@@ -206,7 +213,7 @@ namespace Neo.IronLua
 				if (!LuaMemberAccess.CanAccess(accessor, module) || LuaEmit.IsInitOnlySetter(accessor))
 					return writing ? Immutable(property) : null;
 			}
-			else if (member is MethodInfo method)
+			else if (member is MethodInfo method && operation is InvokeMemberBinder or InvokeBinder)
 			{
 				if (!scoped && !method.ReturnType.IsByRef)
 					return null;
@@ -231,45 +238,55 @@ namespace Neo.IronLua
 			var replace = writing && byRef;
 			if (signature.Length != slots.Length - (replace ? 2 : 1))
 				return null;
-			var converted = new Expression[slots.Length - 1];
-			IList<string> names = operation is InvokeMemberBinder invocation ? invocation.CallInfo.ArgumentNames : Array.Empty<string>();
-			var positional = signature.Length - names.Count;
-			var pinned = false;
-			for (var i = 0; i < signature.Length; i++)
+			if (writing && !replace)
+				args = all[1..];
+			var supplied = new DynamicMetaObject[args.Length];
+			for (var i = 0; i < args.Length; i++)
 			{
-				var parameter = signature[i];
-				var dest = parameter.ParameterType;
-				var index = i < positional ? i : positional + names.IndexOf(parameter.Name);
-				if (index < positional && i >= positional)
-					return Error("Invalid named argument for a scoped borrow.");
-				var arg = index + 1;
-				if (LuaEmit.RequiresReference(parameter) != (operandTypes[arg] == typeof(LuaReference)))
-					return Error("A writable CLR reference requires an explicit ref argument.");
-				if (dest.IsByRef)
-				{
-					if (all[arg].Value is LuaReference)
-					{
-						converted[i] = Expression.Convert(Object(slots[arg]), typeof(LuaReference));
-						pinned = true;
-					}
-					else
-					{
-						if (all[arg].Value is not LuaBorrow.Shape shape || dest.GetElementType() != shape.Type)
-							return Error("A scoped borrow must match the exact CLR reference type.");
-						if (LuaEmit.RequiresReference(parameter) && !shape.Writable)
-							return Immutable(accessor);
-						converted[i] = slots[arg];
-					}
-				}
-				else
-					converted[i] = ConvertArgument(arg, dest);
+				var slot = slots[i + 1];
+				Expression input = args[i].Value is LuaBorrow.Shape ? slot : Object(slot);
+				supplied[i] = new DynamicMetaObject(input, BindingRestrictions.Empty, args[i].Value);
+				if (annotations?[i] is Type annotation)
+					supplied[i] = new LuaModuleBinder.LocalInput(supplied[i], null, annotation);
 			}
-			if (replace)
-				converted[^1] = ConvertArgument(slots.Length - 1, result.GetElementType());
-			Expression Invoke(Expression[] arguments) => Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly);
-			var callBody = pinned
-				? LuaEmit.BindByRefCall(signature, converted, positional, names, new(), Invoke)
-				: Invoke(converted);
+			if (aliases != null)
+				for (int i = 0; i < supplied.Length; i++)
+					if (aliases[i] is int index)
+						supplied[i] = new LuaModuleBinder.LocalInput(supplied[i], supplied[index], annotations?[i]);
+
+			Type InputType(DynamicMetaObject item)
+				=> operandTypes[Array.IndexOf(supplied, item) + 1] == typeof(LuaReference)
+					? typeof(LuaReference) : Actual(item);
+
+			Expression Invoke(Expression[] arguments)
+			{
+				if (replace)
+				{
+					// Acquire a writable destination before reading the current
+					// contents of a live source. Its getter can change that source.
+					var element = result.GetElementType();
+					var source = ConvertArgument(slots.Length - 1, element, accessor);
+					if (LuaStruct.IsStruct(element))
+					{
+						var destination = Access(type, accessor, receiver, slots[0], false, arguments, true);
+						return Value(Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Replace), new[] { element }, destination, source));
+					}
+					arguments = arguments.Append(source).ToArray();
+				}
+				if (member is PropertyInfo && !writing && !byRef && receiver?.Writable == false
+					&& !LuaEmit.IsReadOnly(type, accessor))
+					return Value(Expression.Call(Read(slots[0], type), accessor, arguments));
+				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly);
+			}
+
+			var info = operation switch
+			{
+				InvokeMemberBinder invocation => invocation.CallInfo,
+				InvokeBinder invocation => invocation.CallInfo,
+				_ => new CallInfo(signature.Length)
+			};
+			var callBody = Value(LuaEmit.BindParameter(lua, Invoke, signature, info, supplied,
+				item => item.Expression, InputType, false, module: module));
 			// A snapshot can share a DLR rule with an existing box. Check the
 			// actual receiver before exposing a mutable address to a method.
 			if (receiver == null && type.IsValueType && (!LuaEmit.IsReadOnly(type, accessor) || byRef && !readOnly))
