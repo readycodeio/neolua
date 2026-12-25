@@ -147,6 +147,12 @@ namespace Neo.IronLua
 					return p;
 
 				var outer = parent?.LookupExpression(name, token);
+				if (this is LambdaScope && outer is ParameterExpression local)
+				{
+					if (Root.KnownBorrows.Contains(local))
+						throw ParseError(token, $"Cannot capture the scoped borrow '{name}' in a function.");
+					Root.Captures.Add(local);
+				}
 				if (this is LambdaScope && outer?.Type.IsByRefLike == true)
 					throw ParseError(token, $"Cannot capture the scoped view '{name}' in a function.");
 				return outer;
@@ -385,7 +391,7 @@ namespace Neo.IronLua
 
 			/// <summary>Access to the Lua-Binders</summary>
 			public virtual Lua Runtime => parent.Runtime;
-			private GlobalScope Root => this as GlobalScope ?? parent.Root;
+			public GlobalScope Root => this as GlobalScope ?? parent.Root;
 
 			public ParameterExpression AddressOf(ParameterExpression local)
 				=> (Root.References ??= new ReferenceLocals(Root)).Address(local, GetStructType(local) ?? local.Type);
@@ -628,6 +634,11 @@ namespace Neo.IronLua
 			internal Expression ModuleParameter { get; set; }
 			internal ReferenceLocals References { get; set; }
 			internal LocalInference Inference { get; set; }
+			internal ParameterExpression Environment { get; set; }
+			internal HashSet<ParameterExpression> BorrowLocals { get; } = new();
+			internal HashSet<ParameterExpression> Captures { get; } = new();
+			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
+			internal HashSet<Expression> KnownBorrows { get; } = new();
 			internal Dictionary<BinaryExpression, Expression> AssignmentInputs { get; set; }
 			private Dictionary<Assembly, ParameterExpression> accessTests;
 			private ParameterExpression moduleLocal;
@@ -1049,7 +1060,7 @@ namespace Neo.IronLua
 						Expression.Default(property.Type), property);
 				}
 				globalScope.ModuleParameter = Read(nameof(ILuaChunkEnvironment.Module));
-				globalScope.AddExpression(Expression.Assign(globalScope.RegisterVariable(typeof(object), csEnv),
+				globalScope.AddExpression(Expression.Assign(globalScope.Environment = globalScope.RegisterVariable(typeof(object), csEnv),
 					Read(nameof(ILuaChunkEnvironment.Environment))));
 			}
 
@@ -1089,10 +1100,11 @@ namespace Neo.IronLua
 			var chunk = typeDelegate is null ?
 				Expression.Lambda(body, chunkName, parameters) :
 				Expression.Lambda(typeDelegate, body, chunkName, parameters);
-			// Address-taken bindings have already become reference cells by the
-			// time local inference sees the tree.
-			chunk = (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
-			return globalScope.Inference?.Optimize(chunk) ?? chunk;
+			// Infer proven value reads while the original member operations are
+			// visible. Address-taken locals always need their own storage.
+			chunk = globalScope.Inference?.Optimize(chunk, globalScope.References) ?? chunk;
+			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
+			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
 		} // func ParseChunk
 
 		private static string CreateNameFromFile(string fileName)
@@ -1439,6 +1451,9 @@ namespace Neo.IronLua
 					return value;
 
 				var (local, isConst, infer) = registerLocals[index];
+				if (local.Type == typeof(object) && local != closeLocal && (infer || scope.GetStructType(local) != null)
+					&& scope.Root.KnownBorrows.Contains(value))
+					scope.Root.KnownBorrows.Add(local);
 				// A view has no object representation. Give the binding its real
 				// type before parsing any later reads, captures or assignments.
 				if (infer && local != closeLocal && value.Type.IsByRefLike)
@@ -1577,9 +1592,15 @@ namespace Neo.IronLua
 			// register the variables
 			if (registerLocals != null)
 			{
-				foreach (var (local, isConst, _) in registerLocals)
+				foreach (var (local, isConst, infer) in registerLocals)
 				{
 					scope.RegisterVariable(local);
+					if (local.Type == typeof(object) && local != closeLocal && (infer || scope.GetStructType(local) != null))
+					{
+						scope.Root.BorrowLocals.Add(local);
+						if (scope.GetStructType(local) is Type declared)
+							scope.Root.Declared[local] = declared;
+					}
 					if (isConst)
 						scope.MarkConst(local);
 				}

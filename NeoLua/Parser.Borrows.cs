@@ -1,0 +1,231 @@
+using System;
+using System.Collections.Generic;
+using System.Dynamic;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
+
+namespace Neo.IronLua
+{
+	internal static partial class Parser
+	{
+		// Lower before mapping address-taken locals to LuaReference. Most of the
+		// tree still expects ordinary values. Object/Results/Reference form
+		// explicit escape boundaries; only a known stack consumer removes one.
+		private sealed class BorrowLowering : DynamicExpressionVisitor
+		{
+			private readonly GlobalScope root;
+			private readonly Dictionary<ParameterExpression, ParameterExpression> storage = new();
+			private readonly HashSet<ParameterExpression> active = new();
+
+			internal BorrowLowering(GlobalScope root) => this.root = root;
+
+			private static Expression Call(string name, params Expression[] args)
+				=> Expression.Call(typeof(LuaBorrow), name, null, args);
+
+			private static Expression Slot(Expression expr)
+				=> expr is MethodCallExpression call && call.Method.DeclaringType == typeof(LuaBorrow)
+					&& call.Method.Name is nameof(LuaBorrow.Object) or nameof(LuaBorrow.Results) or nameof(LuaBorrow.Reference)
+					? call.Arguments[0] : null;
+
+			private static Expression Wrap(Expression slot, Type type)
+				=> Call(type == typeof(LuaResult) ? nameof(LuaBorrow.Results)
+					: type == typeof(LuaReference) ? nameof(LuaBorrow.Reference) : nameof(LuaBorrow.Object), slot);
+
+			private static Expression Value(Expression expr)
+				=> Call(nameof(LuaBorrow.Value), Lua.EnsureType(expr, typeof(object)));
+
+			private static Expression Tag(Expression slot)
+				=> Expression.Field(slot, nameof(LuaBorrow.Tag));
+
+			private static Expression Live(Expression slot)
+				=> Expression.TypeIs(Tag(slot), typeof(LuaBorrow.Shape));
+
+			private static Expression Assign(Expression slot, Expression value)
+				=> Call(nameof(LuaBorrow.Assign), slot, value);
+
+			private static Expression WithStorage(IEnumerable<ParameterExpression> slots, Expression body)
+			{
+				var cleanup = slots.Select(s => Assign(s, Expression.Default(typeof(LuaBorrow))));
+				var initialize = slots.Select(s => (Expression)Expression.Assign(s, Expression.Default(typeof(LuaBorrow))));
+				return Expression.Block(slots, initialize.Append(Expression.TryFinally(body, Expression.Block(cleanup))));
+			}
+
+			protected override Expression VisitBlock(BlockExpression node)
+			{
+				foreach (var variable in node.Variables)
+					active.Add(variable);
+				var body = Visit(node.Expressions).ToArray();
+				var slots = node.Variables.Where(storage.ContainsKey).Select(v => storage[v]).ToArray();
+				foreach (var variable in node.Variables)
+					active.Remove(variable);
+				var output = body.Length != 0 && node.Type == body[^1].Type ? Slot(body[^1]) : null;
+				if (output != null)
+					body[^1] = output;
+				Expression block = output == null ? node.Update(node.Variables, body) : Expression.Block(node.Variables, body);
+				if (slots.Length > 0)
+					block = WithStorage(slots, block);
+				return output == null ? block : Wrap(block, node.Type);
+			}
+
+			protected override Expression VisitParameter(ParameterExpression node)
+			{
+				var local = root.References?.LocalOf(node) ?? node;
+				if (!storage.TryGetValue(local, out var slot))
+					return node;
+				return Wrap(Expression.Condition(Live(slot), slot, Value(node)), node.Type);
+			}
+
+			protected override Expression VisitBinary(BinaryExpression node)
+			{
+				if (node.NodeType != ExpressionType.Assign || node.Left is not ParameterExpression local
+					|| !active.Contains(local) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
+					return base.VisitBinary(node);
+				var input = root.ConversionInput(node);
+				var right = Visit(input ?? node.Right);
+				var value = Slot(right);
+				if (value == null && !storage.ContainsKey(local))
+					return input == null ? node.Update(local, node.Conversion, right) : node.Update(local, node.Conversion, Visit(node.Right));
+
+				Expression Ordinary(Expression expression)
+				{
+					if (input == null)
+						return node.Update(local, node.Conversion, expression);
+					return Expression.Assign(local, CheckStructType(root, null, expression, root.Declared[local]));
+				}
+
+				if (root.Captures.Contains(local))
+					return Ordinary(value == null ? right : Call(nameof(LuaBorrow.Capture), value));
+				if (!root.BorrowLocals.Contains(local) && local.Name != null)
+					return Ordinary(right);
+
+				if (!storage.TryGetValue(local, out var slot))
+					storage.Add(local, slot = Expression.Variable(typeof(LuaBorrow), "#borrow"));
+				var temp = Expression.Variable(typeof(LuaBorrow));
+				var clear = Assign(slot, Expression.Default(typeof(LuaBorrow)));
+				Expression OrdinaryStore(Expression expr)
+				{
+					var result = Expression.Variable(local.Type);
+					return Expression.Block(new[] { result }, Expression.Assign(result, Ordinary(expr)), clear, result);
+				}
+				if (value == null)
+					return OrdinaryStore(right);
+
+				Expression bind = Assign(slot, temp);
+				if (root.Declared.TryGetValue(local, out var declared))
+					bind = Expression.IfThenElse(Expression.Equal(Expression.Field(Expression.Convert(Tag(temp), typeof(LuaBorrow.Shape)),
+						nameof(LuaBorrow.Shape.Type)), Expression.Constant(declared, typeof(Type))), bind,
+						Lua.ThrowExpression("Incompatible scoped borrow type.", typeof(void)));
+				return Expression.Block(new[] { temp }, Expression.Assign(temp, value),
+					Expression.Condition(Live(temp),
+						Expression.Block(bind, Expression.Default(local.Type)),
+						OrdinaryStore(Wrap(temp, right.Type))));
+			}
+
+			protected override Expression VisitConditional(ConditionalExpression node)
+			{
+				var test = Visit(node.Test);
+				var yes = Visit(node.IfTrue);
+				var no = Visit(node.IfFalse);
+				if (node.Type != typeof(void) && (Slot(yes) != null || Slot(no) != null))
+					return Wrap(Expression.Condition(test, Slot(yes) ?? Value(yes), Slot(no) ?? Value(no)), node.Type);
+				return node.Update(test, yes, no);
+			}
+
+			protected override Expression VisitTypeBinary(TypeBinaryExpression node)
+			{
+				var value = Visit(node.Expression);
+				return node.Update(node.TypeOperand == typeof(LuaTable) && Slot(value) is Expression slot ? Tag(slot) : value);
+			}
+
+			// A call may yield a real Lua result list or a single borrowed value.
+			// Adjust only the ordinary arm. Never allocate a list for a borrow.
+			private static Expression Adjust(Expression operand, Type result, Func<Expression, Expression> convert)
+			{
+				var slot = Expression.Variable(typeof(LuaBorrow));
+				return Wrap(Expression.Block(new[] { slot }, Expression.Assign(slot, Slot(operand)),
+					Expression.Condition(Live(slot), slot, Value(convert(Wrap(slot, operand.Type))))), result);
+			}
+
+			protected override Expression VisitMethodCall(MethodCallExpression node)
+			{
+				if (node.Method == Lua.ResultFromValueMethodInfo)
+				{
+					var operand = Visit(node.Arguments[0]);
+					if (Slot(operand) != null)
+						return Adjust(operand, node.Type, x => Expression.Call(node.Method, x));
+					return node.Update(null, new[] { operand });
+				}
+				if (node.Method.DeclaringType == typeof(LuaEmit) && node.Method.Name == "GetArgument"
+					&& node.Arguments[0] is UnaryExpression cast && node.Arguments[1] is ConstantExpression { Value: 0 })
+				{
+					var source = Visit(cast.Operand);
+					if (Slot(source) != null)
+						return Adjust(source, node.Type, x => Expression.Call(node.Method, cast.Update(x), node.Arguments[1]));
+				}
+				return base.VisitMethodCall(node);
+			}
+
+			protected override Expression VisitDynamic(DynamicExpression node)
+			{
+				var wrapper = node.Binder as LuaModuleBinder;
+				var binder = wrapper?.Binder ?? node.Binder;
+				var args = Visit(node.Arguments).ToArray();
+				if (binder is ConvertBinder && (node.Type == typeof(object) || node.Type == typeof(LuaResult)) && Slot(args[0]) != null)
+					return Adjust(args[0], node.Type, x => node.Update(args.Skip(1).Prepend(x)));
+				if (binder is not (GetMemberBinder or SetMemberBinder or GetIndexBinder or SetIndexBinder or InvokeMemberBinder or InvokeBinder)
+					|| binder is InvokeBinder && !args.Any(a => Slot(a) != null)
+					|| args[0] == root.Environment && !args.Any(a => Slot(a) != null))
+					return node.Update(args);
+
+				var count = wrapper == null ? args.Length : args.Length - 1;
+				var types = args.Take(count).Select(a => a.Type).ToArray();
+				var selector = new LuaBorrowBinder(root.Runtime, binder, types, wrapper?.Annotations);
+				var plan = Expression.Variable(selector.ReturnType);
+				var operands = new Expression[count];
+				var fallback = new Expression[args.Length];
+				var variables = new List<ParameterExpression> { plan };
+				var guarded = new List<ParameterExpression>();
+				var statements = new List<Expression>();
+				for (int i = 0; i < count; i++)
+				{
+					if (Slot(args[i]) is Expression slot)
+					{
+						var temp = Expression.Variable(typeof(LuaBorrow));
+						guarded.Add(temp);
+						statements.Add(Assign(temp, slot));
+						operands[i] = temp;
+						fallback[i] = Wrap(temp, args[i].Type);
+					}
+					else
+					{
+						var temp = Expression.Variable(args[i].Type);
+						variables.Add(temp);
+						statements.Add(Expression.Assign(temp, args[i]));
+						operands[i] = Value(temp);
+						fallback[i] = temp;
+					}
+				}
+				Expression module = Expression.Constant(null, typeof(Assembly));
+				if (wrapper != null)
+					module = fallback[^1] = args[^1];
+				var descriptors = operands.Select((a, i) => a is ParameterExpression ? Tag(a) : Lua.EnsureType(fallback[i], typeof(object)));
+				Expression choose = Expression.Dynamic(selector, selector.ReturnType, descriptors.Append(module));
+				// Ordinary Lua calls have no managed receiver. In particular do
+				// not box numeric arguments merely to probe a library function.
+				if (binder is InvokeBinder)
+				{
+					Expression live = guarded.Select(Live).Aggregate(Expression.OrElse);
+					choose = Expression.Condition(live, choose, Expression.Default(plan.Type));
+				}
+				statements.Add(Expression.Assign(plan, choose));
+				statements.Add(Expression.Condition(Expression.ReferenceEqual(plan, Expression.Default(plan.Type)),
+					Value(node.Update(fallback)), Expression.Invoke(plan, operands)));
+				Expression body = Expression.Block(variables, statements);
+				if (guarded.Count != 0)
+					body = WithStorage(guarded, body);
+				return Wrap(body, node.Type);
+			}
+		}
+	}
+}

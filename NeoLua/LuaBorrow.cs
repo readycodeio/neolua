@@ -1,0 +1,86 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Neo.IronLua
+{
+	// A slot lives only in the compiled frame. Tag is either an ordinary Lua
+	// value or an interned description, never an address or an owner handle.
+	// The DLR sees only Tag. Only the typed plan receives the slot itself.
+	internal readonly ref struct LuaBorrow
+	{
+		internal sealed class Shape
+		{
+			internal readonly Type Type;
+			internal readonly bool Writable;
+			internal Shape(Type type, bool writable) => (Type, Writable) = (type, writable);
+		}
+
+		private static class Shapes<T>
+		{
+			internal static readonly Shape Mutable = new(typeof(T), true);
+			internal static readonly Shape Readonly = new(typeof(T), false);
+		}
+
+		// Exactly one GC-tracked interior reference. The byte is an erased
+		// type only. No indexing, byte loads, address arithmetic or pinning.
+		private readonly Span<byte> address;
+		internal readonly object Tag;
+		private bool Live => Tag is Shape;
+		internal const string Escape = "Cannot box, store or return a scoped borrow.";
+
+		private LuaBorrow(object tag, Span<byte> address)
+		{
+			Tag = tag;
+			this.address = address;
+		}
+
+		internal static LuaBorrow Value(object value)
+			=> value is Shape ? throw new InvalidOperationException() : new LuaBorrow(value, default);
+
+		internal static LuaBorrow Location<T>(ref T location, bool writable)
+		{
+			if (!LuaStruct.IsStruct(typeof(T)) || Unsafe.IsNullRef(ref location))
+				throw new LuaRuntimeException("Invalid managed reference.", null);
+			return new LuaBorrow(writable ? Shapes<T>.Mutable : Shapes<T>.Readonly,
+				MemoryMarshal.CreateSpan(ref Unsafe.As<T, byte>(ref location), 1));
+		}
+
+		// Never expose this to scripts. The plan requests write permission
+		// before any potentially mutating use, including a non-readonly call.
+		internal static ref T Address<T>(LuaBorrow slot, bool write)
+		{
+			if (slot.Tag is not Shape shape || shape.Type != typeof(T) || slot.address.IsEmpty)
+				throw new InvalidOperationException("Mismatched managed reference.");
+			if (write && !shape.Writable)
+				throw new LuaRuntimeException($"Cannot edit an immutable {typeof(T).Name}.", null);
+			return ref Unsafe.As<byte, T>(ref MemoryMarshal.GetReference(slot.address));
+		}
+
+		internal static T Read<T>(LuaBorrow slot) => Address<T>(slot, false);
+
+		internal static bool Same(LuaBorrow a, LuaBorrow b)
+			=> a.Tag is Shape left && b.Tag is Shape right && left.Type == right.Type
+				&& Unsafe.AreSame(ref MemoryMarshal.GetReference(a.address), ref MemoryMarshal.GetReference(b.address));
+
+		internal static object Object(LuaBorrow slot)
+			=> slot.Live ? throw new LuaRuntimeException(Escape, null) : slot.Tag;
+		internal static LuaResult Results(LuaBorrow slot) => (LuaResult)Object(slot);
+		internal static LuaReference Reference(LuaBorrow slot) => (LuaReference)Object(slot);
+
+		internal static object Capture(LuaBorrow slot)
+			=> slot.Live ? throw new LuaRuntimeException("Cannot capture a scoped borrow.", null) : slot.Tag;
+
+		internal static void Assign(ref LuaBorrow target, LuaBorrow source)
+		{
+			if (source.Live != target.Live)
+			{
+				if (source.Live)
+					LuaThread.EnterViewScope();
+				else
+					LuaThread.LeaveViewScope();
+			}
+			target = source;
+		}
+	}
+}

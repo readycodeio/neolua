@@ -84,6 +84,8 @@ namespace LuaDLR.Test
 			public MutatingValue Value => new MutatingValue { X = 1 };
 			public Point Position => new Point { X = 1 };
 			public Point Field = new Point { X = 1 };
+			public readonly Point Fixed = new Point { X = 1 };
+			public Point First => Array[0];
 			public Point this[int index] => Position;
 			public Point Read() => Position;
 			public object Box { get; } = new Point { X = 1 };
@@ -143,11 +145,34 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		[DataRow("h.Position")]
 		[DataRow("h.Field")]
+		[DataRow("h.Array[0]")]
+		public void MutableLocationsCanBeAliasedButCannotEnterLuaTables(string source)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["h"] = host;
+			var result = env.DoChunk($$"""
+				local p = {{source}}
+				local q = p
+				q.X = 7
+				local ok, err = pcall(function() local t = { value = {{source}} } end)
+				return p.X, ok, err
+				""", "locations.lua");
+			Assert.AreEqual(3, result.Count);
+			Assert.AreEqual(7, result[0]);
+			Assert.AreEqual(false, result[1]);
+			StringAssert.Contains((string)result[2], "scoped borrow");
+			Assert.AreEqual(7, source == "h.Field" ? host.Field.X : host.Array[0].X);
+		}
+
+		[TestMethod]
+		[DataRow("h.Position")]
+		[DataRow("h.Fixed")]
 		[DataRow("h[0]")]
 		[DataRow("h:Read()")]
-		[DataRow("h.Array[0]")]
+		[DataRow("h.First")]
 		public void ValuesKeepTheirKindAcrossLuaSlots(string source)
 		{
 			using var lua = new Lua();
