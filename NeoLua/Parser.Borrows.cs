@@ -104,9 +104,16 @@ namespace Neo.IronLua
 				=> Expression.Call(typeof(LuaBorrow), name, null, args);
 
 			private static Expression Slot(Expression expr)
-				=> expr is MethodCallExpression call && call.Method.DeclaringType == typeof(LuaBorrow)
+			{
+				// The last positional argument can be a LuaResult widened to
+				// object for expansion. A live slot is still one typed argument.
+				if (expr is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } cast
+					&& cast.Type == typeof(object) && cast.Operand.Type == typeof(LuaResult))
+					expr = cast.Operand;
+				return expr is MethodCallExpression call && call.Method.DeclaringType == typeof(LuaBorrow)
 					&& call.Method.Name is nameof(LuaBorrow.Object) or nameof(LuaBorrow.Results) or nameof(LuaBorrow.Reference)
 					? call.Arguments[0] : null;
+			}
 
 			private static Expression Wrap(Expression slot, Type type)
 				=> Call(type == typeof(LuaResult) ? nameof(LuaBorrow.Results)
@@ -134,7 +141,8 @@ namespace Neo.IronLua
 			protected override Expression VisitBlock(BlockExpression node)
 			{
 				var previous = scopeDepth;
-				if (node.Variables.Any(root.BorrowLocals.Contains))
+				var lexical = node.Variables.Any(root.BorrowLocals.Contains);
+				if (lexical)
 					scopeDepth++;
 				foreach (var variable in node.Variables)
 					active.Add(variable, scopeDepth);
@@ -149,8 +157,11 @@ namespace Neo.IronLua
 				// A multi-declaration stores through compiler temporaries.
 				// Its final consumer is the surrounding declaring scope.
 				var forwards = root.AssignmentTemps != null && node.Variables.Any(root.AssignmentTemps.Contains);
+				// A temporary receiver block can forward a native result to the
+				// enclosing operation or local. Keep its typed continuation alive
+				// through that consumer instead of returning just the slot token.
 				if (root.HasViewAccess && !forwards && (slots.Length > 0 || node.Variables.Any(root.Captures.Contains)))
-					block = new ViewRegion(block, stores: slots, scopeDepth: scopeDepth);
+					block = new ViewRegion(block, operation: !lexical && output != null, stores: slots, scopeDepth: scopeDepth);
 				scopeDepth = previous;
 				if (slots.Length > 0)
 					block = WithStorage(slots, block);
