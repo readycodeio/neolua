@@ -86,8 +86,8 @@ assert(not ok and kind == "FormatException")
 ```
 
 `clr.traceback()` formats the active exception or the current stack.
-For Lua source locations, compile with debug information such as
-`Lua.StackTraceCompileOptions`. See [debugging](05_03_debug.md).
+For Lua source locations, set `LuaCompileOptions.DebugEngine` to
+`LuaExceptionDebugger.Default` before compiling. See [debugging](05_03_debug.md).
 
 ## Metatables and metamethods
 
