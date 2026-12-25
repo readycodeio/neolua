@@ -107,6 +107,13 @@ namespace Neo.IronLua
 			{
 				if (all[i].Value is LuaBorrow.Shape token)
 				{
+					if (!token.Type.IsByRefLike)
+					{
+						if (i == 0 || operandTypes[i] == typeof(LuaReference))
+							return Error("Cannot pass a scoped view through this managed reference signature.");
+						inputs[i] = new DynamicMetaObject(slots[i], BindingRestrictions.Empty, token);
+						continue;
+					}
 					var position = Array.IndexOf(views, token);
 					if (position < 0 || operandTypes[i] == typeof(LuaReference))
 						return Error("Cannot pass or retain a scoped view outside its binding.");
@@ -123,7 +130,14 @@ namespace Neo.IronLua
 			if (!type.IsByRefLike && (all[0].Value == null || all[0].Value is IDynamicMetaObjectProvider || type.IsValueType))
 				return Error("Cannot pass a scoped view through an object.");
 			Expression body;
-			if (operation is InvokeMemberBinder call)
+			if (operation is InvokeBinder invoke && target.Value is Delegate)
+			{
+				var callable = Expression.Convert(target.Expression, type);
+				var method = type.GetMethod("Invoke");
+				body = LuaEmit.BindParameter(lua, args => Expression.Invoke(callable, args), method.GetParameters(),
+					invoke.CallInfo, arguments, item => item.Expression, Actual, false, callable, module);
+			}
+			else if (operation is InvokeMemberBinder call)
 			{
 				if (!LuaEmit.TryInvokeMember(lua, LuaType.GetType(type), target, call.CallInfo, arguments,
 					call.Name, call.IgnoreCase, e => e.Expression, Actual, false, out body, module))
@@ -308,7 +322,7 @@ namespace Neo.IronLua
 			if (byRef && (result.GetElementType().IsByRefLike || signature.Any(p => p.ParameterType.IsByRef || p.ParameterType.IsByRefLike)))
 				return Error("Cannot retain a scoped borrow from this signature.");
 			var replace = writing && byRef;
-			if (result.IsByRefLike && (continuation == null || scoped || signature.Any(p => p.ParameterType.IsByRef)))
+			if (result.IsByRefLike && (continuation == null || signature.Any(p => p.ParameterType.IsByRef)))
 				return null;
 			if (!result.IsByRefLike && signature.Length != slots.Length - (replace ? 2 : 1))
 				return null;
@@ -332,6 +346,8 @@ namespace Neo.IronLua
 			{
 				if (result.IsByRefLike)
 				{
+					if (receiver != null)
+						return Access(type, accessor, receiver, slots[0], false, arguments, false);
 					var instance = Object(slots[0]);
 					if (type.IsValueType)
 						instance = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null, instance,
@@ -391,7 +407,7 @@ namespace Neo.IronLua
 			var result = method?.ReturnType ?? field.FieldType;
 			var address = !replace && (result.IsByRef || field != null && writable);
 			var element = result.IsByRef ? result.GetElementType() : result;
-			if (element.IsPointer || element.IsFunctionPointer || element.IsByRefLike || element.IsByRef)
+			if (element.IsPointer || element.IsFunctionPointer || element.IsByRefLike && address || element.IsByRef)
 				return Error("Unsupported scoped reference result.");
 			var location = address && LuaStruct.IsStruct(element);
 			var output = replace ? typeof(void) : location ? typeof(LuaBorrow) : element;
@@ -455,7 +471,8 @@ namespace Neo.IronLua
 			else if (address && result.IsByRef)
 				il.Emit(OpCodes.Ldobj, element);
 			il.Emit(OpCodes.Ret);
-			return Value(Expression.Call(bridge, operands));
+			var call = Expression.Call(bridge, operands);
+			return output.IsByRefLike ? call : Value(call);
 		}
 	}
 }

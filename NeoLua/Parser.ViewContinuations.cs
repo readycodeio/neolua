@@ -91,7 +91,17 @@ namespace Neo.IronLua
 			}
 
 			protected override Expression VisitLambda<T>(Expression<T> node)
-				=> node.Update(new ViewCompiler().Visit(node.Body), node.Parameters);
+				=> node.Update(new ViewCompiler().Finish(node.Body), node.Parameters);
+
+			internal Expression Finish(Expression body)
+			{
+				var result = Visit(body);
+				// The binder retains the ranges, but their analysis sets are
+				// only needed while emitting this frame's delegate signatures.
+				foreach (var block in liveness.Values)
+					block.Release();
+				return result;
+			}
 
 			protected override Expression VisitExtension(Expression node)
 			{
@@ -196,6 +206,10 @@ namespace Neo.IronLua
 									result = Expression.Block(block.Type, block.Expressions.Skip(index + 1).Prepend(result));
 								break;
 							case TryExpression guard when guard.Body == child && guard.Handlers.Count == 0:
+								// User try/close bodies have their own regions. Only
+								// compiler-generated slot resets can be crossed. Clear
+								// those slots before evaluating any subsequent statement.
+								result = Expression.TryFinally(result, guard.Finally);
 								break;
 							case ConditionalExpression branch when branch.Test != child:
 								break;
@@ -260,7 +274,8 @@ namespace Neo.IronLua
 				internal readonly BlockExpression Block;
 				private readonly ParameterExpression[] slots;
 				private readonly Dictionary<ParameterExpression, int> first = new();
-				private readonly Variables[] inputs;
+				private Variables[] inputs;
+				internal void Release() => inputs = null;
 
 				internal Liveness(BlockExpression block, ParameterExpression[] slots)
 				{
@@ -503,10 +518,13 @@ namespace Neo.IronLua
 				var active = parameters.Skip(parameters.Length - views.Length).ToArray();
 				for (int i = 0; i < views.Length; i++)
 					substitute.Map.Add(views[i], active[i]);
-				var tail = new ViewCompiler(tokens.Append(token).ToArray(), active.Append(view).ToArray()).Visit(substitute.Visit(suffix));
+				var tail = new ViewCompiler(tokens.Append(token).ToArray(), active.Append(view).ToArray()).Finish(substitute.Visit(suffix));
 				if (substitute.Done != null)
 					tail = Expression.Label(substitute.Done, tail);
-				var body = Expression.Block(new[] { view }, Expression.Assign(view, producer), GuardViewScope(tail));
+				// LuaBorrow.Assign owns suspension guards for the token and
+				// each live alias. Rebinding the last one ends the guard even
+				// though the continuation's frame is still running.
+				var body = Expression.Block(new[] { view }, Expression.Assign(view, producer), tail);
 				return new NativePlan(Expression.Lambda(signature, body, parameters.Concat(arguments)).Compile());
 			}
 		}

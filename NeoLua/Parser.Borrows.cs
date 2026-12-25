@@ -93,14 +93,21 @@ namespace Neo.IronLua
 				Expression block = output == null ? node.Update(node.Variables, body) : Expression.Block(node.Variables, body);
 				// A multi-declaration stores through compiler temporaries.
 				// Its final consumer is the surrounding declaring scope.
-				var forwards = node.Expressions.OfType<BinaryExpression>().Any(b =>
-					b.NodeType == ExpressionType.Assign && b.Left is ParameterExpression target
-					&& root.BorrowLocals.Contains(target) && !node.Variables.Contains(target));
+				var forwards = root.AssignmentTemps != null && node.Variables.Any(root.AssignmentTemps.Contains);
 				if (root.HasViewAccess && !forwards && (slots.Length > 0 || node.Variables.Any(root.Captures.Contains)))
 					block = new ViewRegion(block, stores: slots);
 				if (slots.Length > 0)
 					block = WithStorage(slots, block);
 				return output == null ? block : Wrap(block, node.Type);
+			}
+
+			protected override Expression VisitTry(TryExpression node)
+			{
+				// Stop at the protected body. A Lua closer or exception filter
+				// belongs to its original frame and must execute only there.
+				var visited = (TryExpression)base.VisitTry(node);
+				return root.HasViewAccess ? visited.Update(new ViewRegion(visited.Body), visited.Handlers,
+					visited.Finally, visited.Fault) : visited;
 			}
 
 			protected override Expression VisitParameter(ParameterExpression node)

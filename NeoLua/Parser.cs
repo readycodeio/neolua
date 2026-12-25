@@ -665,6 +665,7 @@ namespace Neo.IronLua
 			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
 			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
+			internal HashSet<ParameterExpression> AssignmentTemps { get; set; }
 			internal bool HasViewAccess { get; set; }
 			internal bool HasViewReceivers { get; set; }
 			internal HashSet<Expression> Iterators { get; } = new();
@@ -1650,6 +1651,8 @@ namespace Neo.IronLua
 						var firstView = assignTempVars.FindIndex(static temp => temp.Type.IsByRefLike);
 						if (firstView >= 0)
 							GuardViewSuffix(assignExprs, firstView + 1);
+						if (prefixes.Any(p => p.Instance is ParameterExpression && p.Member == null && p.Indices == null))
+							(scope.Root.AssignmentTemps ??= new()).UnionWith(assignTempVars);
 						scope.AddExpression(Expression.Block(assignTempVars, assignExprs));
 
 						#endregion
