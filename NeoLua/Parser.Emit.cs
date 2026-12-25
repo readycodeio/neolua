@@ -252,9 +252,9 @@ namespace Neo.IronLua
 			{
 				var temp = Expression.Variable(input.Type);
 				return Expression.Block(new[] { temp }, Expression.Assign(temp, input),
-					Expression.Condition(isTable, ExportObject(scope, token, temp, tableValue: true), Lua.EnsureType(temp, typeof(object))));
+					Expression.Condition(isTable, ExportObject(scope, token, temp, BoxTarget.TableOperand), Lua.EnsureType(temp, typeof(object))));
 			}
-			return Expression.Condition(isTable, ExportObject(scope, token, input, tableValue: true), ordinary);
+			return Expression.Condition(isTable, ExportObject(scope, token, input, BoxTarget.TableOperand), ordinary);
 		}
 
 		private static Expression DynamicSet(Scope scope, Token token, CallSiteBinder binder, Expression[] operands, Expression value)
@@ -414,7 +414,7 @@ namespace Neo.IronLua
 			if (instance.Type == typeof(LuaTable))
 			{
 				if (MayExport(set))
-					set = ExportObject(scope, tStart, set, tableValue: true);
+					set = ExportObject(scope, tStart, set, BoxTarget.TableValue);
 				if (indexes.Length == 1)
 				{
 					var arg = indexes[0];

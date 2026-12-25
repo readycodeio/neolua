@@ -81,12 +81,22 @@ namespace Neo.IronLua
 		// Explicit object conversion can see a snapshot already carried in an
 		// internal CLR box. Host objects and previously exported handles keep
 		// their identity. A non-readonly hook must not mutate the snapshot.
-		internal static object Export(object value)
-			=> value is IBoxable && IsSnapshot(value)
-				? RequireBox(((IBoxable)RuntimeHelpers.GetObjectValue(value)).Box(), false) : value;
+		private static object ExportSnapshot(object value)
+			=> RequireBox(((IBoxable)RuntimeHelpers.GetObjectValue(value)).Box(), false);
 
-		// Separate marker for borrow lowering. Only the diagnostic differs
-		// when a view cannot supply an object.
+		internal static object Export(object value)
+			=> value is IBoxable && IsSnapshot(value) ? ExportSnapshot(value) : value;
+
+		// The binder and final constructor field adjust result lists after
+		// conversion. A list returned by a provider is one value, unlike the
+		// original multiple results from a Lua call.
+		internal static object SingleBox(object box)
+			=> box is LuaResult or LuaVarArg ? new LuaResult(LuaResult.CopyMode.None, new[] { box }) : box;
+
+		internal static object TableOperand(object value)
+			=> value is IBoxable && IsSnapshot(value) ? SingleBox(ExportSnapshot(value)) : value;
+
+		// Separate marker for direct table writes, which need no adjustment.
 		internal static object TableValue(object value) => Export(value);
 
 		internal static object Box<T>(T value)

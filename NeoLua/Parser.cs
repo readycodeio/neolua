@@ -1471,17 +1471,23 @@ namespace Neo.IronLua
 
 		// Table values and explicit object conversions may export a view or
 		// borrow. Ordinary Lua transport, CLR arguments and captures stay separate.
-		private static Expression ExportObject(Scope scope, Token token, Expression input, bool tableValue = false)
+		private static Expression ExportObject(Scope scope, Token token, Expression input, BoxTarget destination = BoxTarget.Object)
 		{
 			if (input.Type.IsByRefLike)
 			{
 				scope.Root.HasViewReceivers = true;
-				return new ViewRegion(input, requested: typeof(object), tableValue: tableValue);
+				return new ViewRegion(input, requested: typeof(object), destination: destination);
 			}
 			if (input.Type.IsValueType && typeof(IBoxable).IsAssignableFrom(input.Type))
-				return ExportValue(input, false);
+				return ExportValue(input, false, destination);
 			var value = ConvertExpression(scope, token, input, typeof(object));
-			return Expression.Call(typeof(LuaStruct), tableValue ? nameof(LuaStruct.TableValue) : nameof(LuaStruct.Export), null, value);
+			var method = destination switch
+			{
+				BoxTarget.TableOperand => nameof(LuaStruct.TableOperand),
+				BoxTarget.TableValue => nameof(LuaStruct.TableValue),
+				_ => nameof(LuaStruct.Export)
+			};
+			return Expression.Call(typeof(LuaStruct), method, null, value);
 		}
 
 		private static Expression AssignLocal(Scope scope, Token token, ParameterExpression local, Expression input)
@@ -3335,7 +3341,7 @@ namespace Neo.IronLua
 					scope.AddExpression(
 						Expression.Call(Lua.TableSetObjectsMethod,
 							tableVar,
-							Expression.Call(typeof(LuaStruct), nameof(LuaStruct.TableValue), null, Lua.EnsureType(expr, typeof(object))),
+							Expression.Call(typeof(LuaStruct), nameof(LuaStruct.TableOperand), null, Lua.EnsureType(expr, typeof(object))),
 							Expression.Constant(iIndex++, typeof(int))
 						)
 					);

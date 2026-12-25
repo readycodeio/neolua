@@ -9,12 +9,14 @@ namespace Neo.IronLua
 {
 	internal static partial class Parser
 	{
-		internal static Expression ExportValue(Expression value, bool writable, bool tableValue = false)
+		internal enum BoxTarget { Object, TableValue, TableOperand }
+
+		internal static Expression ExportValue(Expression value, bool writable, BoxTarget destination = BoxTarget.Object)
 		{
 			var type = value.Type;
 			var contracts = type.GetInterfaces();
 			if (!contracts.Contains(typeof(IBoxable)))
-				return Expression.Block(value, Lua.ThrowExpression(tableValue
+				return Expression.Block(value, Lua.ThrowExpression(destination != BoxTarget.Object
 					? $"Cannot store ref struct '{type.Name}' in a table."
 					: $"Cannot convert ref struct '{type.Name}' to 'object'. Consider implementing 'IBoxable' on '{type.Name}'."));
 
@@ -39,7 +41,8 @@ namespace Neo.IronLua
 			}
 			else
 				call = Invoke(value);
-			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.RequireBox), null, call, Expression.Constant(mutable));
+			var box = Expression.Call(typeof(LuaStruct), nameof(LuaStruct.RequireBox), null, call, Expression.Constant(mutable));
+			return destination == BoxTarget.TableOperand ? Expression.Call(typeof(LuaStruct), nameof(LuaStruct.SingleBox), null, box) : box;
 		}
 
 		// Native views need no erased address. A Lua binding either holds a
@@ -143,7 +146,7 @@ namespace Neo.IronLua
 
 			protected override Expression VisitExtension(Expression node)
 				=> node is ViewRegion region && region.Requested == typeof(object)
-					? Select(region.Body, (value, writable) => ExportValue(value, writable, region.TableValue)) : base.VisitExtension(node);
+					? Select(region.Body, (value, writable) => ExportValue(value, writable, region.Destination)) : base.VisitExtension(node);
 
 			protected override Expression VisitParameter(ParameterExpression node)
 				=> origins.ContainsKey(node) ? Select(node, (value, _) => value) : node;

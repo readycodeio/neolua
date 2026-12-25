@@ -104,6 +104,9 @@ namespace Neo.IronLua
 			}
 		}
 
+		internal static object TableOperand(LuaBorrow slot)
+			=> slot.Live ? LuaStruct.SingleBox(Export(slot)) : LuaStruct.TableOperand(slot.Tag);
+
 		internal static object Object(LuaBorrow slot)
 			=> slot.Live ? throw new LuaRuntimeException(slot.Tag is Shape shape && shape.Type.IsByRefLike
 				? "Cannot box, store or return a scoped view." : Escape, null) : slot.Tag;

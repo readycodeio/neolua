@@ -67,7 +67,7 @@ namespace Neo.IronLua
 				{
 					var position = Array.IndexOf(views, item);
 					var value = position < 0 ? Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Export), null, parameters[3])
-						: Parser.ExportValue(native[position], false, tableValue: true);
+						: Parser.ExportValue(native[position], false, Parser.BoxTarget.TableValue);
 					body = Value(Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.LuaRawSet), null,
 						Expression.Convert(Object(parameters[1]), typeof(LuaTable)), Object(parameters[2]), value));
 				}
