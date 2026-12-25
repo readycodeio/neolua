@@ -15,7 +15,7 @@ namespace Neo.IronLua
 			private readonly Expression input;
 			private readonly ParameterExpression source, cursor;
 			private readonly Expression start, moveNext, dispose;
-			private readonly bool isList;
+			private readonly bool needsTypeCheck;
 			public Expression Current { get; }
 
 			private TypedIteration(Expression input)
@@ -26,12 +26,15 @@ namespace Neo.IronLua
 				start = Expression.Constant(-1);
 				moveNext = Expression.LessThan(Expression.PreIncrementAssign(cursor), Expression.ArrayLength(source));
 				Current = Expression.ArrayIndex(source, cursor);
+				// The CLR allows some signed, unsigned and enum arrays to share a
+				// declared type. Reading through that alias can change the value.
+				needsTypeCheck = Current.Type.IsPrimitive || Current.Type.IsEnum;
 			}
 
 			private TypedIteration(Expression input, bool isList, MethodInfo open, MethodInfo move, PropertyInfo current, MethodInfo close)
 			{
 				this.input = input;
-				this.isList = isList;
+				needsTypeCheck = isList;
 				source = Expression.Variable(input.Type, "#source");
 				cursor = Expression.Variable(open.ReturnType, "#enumerator");
 				start = Expression.Call(source, open);
@@ -98,15 +101,15 @@ namespace Neo.IronLua
 			public Expression Generate(Scope iteratorScope, LoopScope scope, Token token, List<ParameterExpression> variables, bool infer)
 			{
 				var local = variables[0];
-				if (isList && scope.GetStructType(local) != null)
+				if (needsTypeCheck && scope.GetStructType(local) != null)
 					return null;
 				Expression body, fallback = null;
-				if (isList)
+				if (needsTypeCheck)
 				{
 					// A subclass can replace even the non-generic IEnumerator contract.
 					// Keep a distinct binding on the exact-type branch so its initializer
 					// can be inferred independently. Never duplicate a nested loop.
-					var copy = new ListBody(local);
+					var copy = new LoopBodyCopy(scope, local);
 					var statements = copy.Visit(scope.SimpleLoopBody());
 					if (statements == null || !copy.Simple)
 						return null;
@@ -144,16 +147,28 @@ namespace Neo.IronLua
 					: Expression.IfThen(Expression.ReferenceEqual(value, Expression.Constant(null, value.Type)),
 						Lua.ThrowExpression(Properties.Resources.rsNilNotCallable));
 
-			private sealed class ListBody : DynamicExpressionVisitor
+			private sealed class LoopBodyCopy : DynamicExpressionVisitor
 			{
+				private readonly Scope scope;
 				private readonly ParameterExpression original;
 				public ParameterExpression Local { get; }
 				public bool Simple { get; private set; } = true;
 
-				public ListBody(ParameterExpression original)
+				public LoopBodyCopy(Scope scope, ParameterExpression original)
 				{
+					this.scope = scope;
 					this.original = original;
 					Local = Expression.Variable(original.Type, original.Name);
+				}
+
+				protected override Expression VisitBinary(BinaryExpression node)
+				{
+					var copy = (BinaryExpression)base.VisitBinary(node);
+					// A later ref use can pin a captured destination. Preserve its
+					// pre-conversion value in both versions of the loop body.
+					if (copy != node && node.NodeType == ExpressionType.Assign && scope.ConversionInput(node) is Expression input)
+						scope.RecordConversion(copy, Visit(input));
+					return copy;
 				}
 
 				public override Expression Visit(Expression node)

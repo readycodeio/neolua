@@ -161,6 +161,30 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void ListAssignmentChecksRawValueWhenALaterCallPinsTheDestination()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<List<double>, RefSyntaxTests.Host, int>>("pinned-loop.lua", """
+				local x : int = 1
+				local function assign() for n in items do x = n end end
+				return host:Observe(ref x, ref x, assign)
+				""", "items", "host");
+			var host = new RefSyntaxTests.Host();
+			var error = Assert.ThrowsExactly<LuaRuntimeException>(() => run(new List<double> { 3.5 }, host));
+			StringAssert.Contains(error.Message, "type-pinned");
+		}
+
+		[TestMethod]
+		public void ArrayWithCompatibleStorageKeepsItsActualElementType()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<int[], LuaResult>>("array.lua",
+				"for n in items do return n end", "items");
+			var items = (int[])(object)new uint[] { uint.MaxValue };
+			Assert.AreEqual((object)uint.MaxValue, run(items)[0]);
+		}
+
+		[TestMethod]
 		public void EachIterationHasItsOwnReassignableLocal()
 		{
 			using var lua = new Lua();

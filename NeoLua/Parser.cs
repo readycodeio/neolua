@@ -389,6 +389,9 @@ namespace Neo.IronLua
 			public void RegisterCandidate(ParameterExpression local)
 				=> (Root.Inference ??= new LocalInference()).Register(local);
 
+			public Expression ConversionInput(BinaryExpression assignment)
+				=> Root.AssignmentInputs?.GetValueOrDefault(assignment);
+
 			public void RecordConversion(BinaryExpression assignment, Expression input)
 				=> (Root.AssignmentInputs ??= new Dictionary<BinaryExpression, Expression>()).Add(assignment, input);
 
@@ -1168,7 +1171,9 @@ namespace Neo.IronLua
 				if (scope.ReturnsCallbackObject)
 				{
 					var start = code.Current;
-					var values = ParseExpressionList(scope, code).ToArray();
+					var values = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
+					if (values[0].Type == typeof(void))
+						values[0] = Lua.EnsureType(values[0], typeof(LuaResult), forResult: true);
 					// A CLR object[] is one value. Only a Lua result or varargs can expand.
 					var result = values.Length == 1 ? values[0] : GetLuaResultExpression(scope, start, values);
 					exprReturnValue = Expression.Call(typeof(LuaResult), nameof(LuaResult.ToCallbackObject), null,
