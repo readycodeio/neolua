@@ -714,7 +714,8 @@ namespace Neo.IronLua
 		{
 			None,
 			Object,
-			LuaResult
+			LuaResult,
+			Assignment
 		} // enum GenerateResult
 
 		#endregion
@@ -1460,7 +1461,7 @@ namespace Neo.IronLua
 				code.Next();
 
 				// parse all expressions
-				using (var expr = ParseExpressionList(scope, code).GetEnumerator())
+				using (var expr = ParseExpressionList(scope, code, InvokeResult.Assignment).GetEnumerator())
 				{
 					expr.MoveNext();
 
@@ -1507,34 +1508,29 @@ namespace Neo.IronLua
 							ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs, initializer);
 						} while (expr.MoveNext());
 
-						// Assign the Result to the prefixes
-						var i = 0;
-						var j = 0;
-						var lastVariable = (ParameterExpression)null;
-						while (i < prefixes.Count)
+						// Only the final expression can supply more than one value. Finish
+						// deconstruction before any store, including earlier destinations.
+						var last = assignTempVars.Count - expressionVarOffset - 1;
+						var tail = assignTempVars[^1];
+						var remaining = prefixes.Count - last;
+						if (remaining > 1 && !tail.Type.IsByRefLike)
 						{
-							if (i < assignTempVars.Count - expressionVarOffset) // are the variables
-							{
-								if (i == assignTempVars.Count - expressionVarOffset - 1 
-									&& (assignTempVars[i + expressionVarOffset].Type == typeof(LuaResult) || assignTempVars[i + expressionVarOffset].Type == typeof(LuaVarArg))) // check if the last expression is a LuaResult
-								{
-									lastVariable = assignTempVars[i + expressionVarOffset];
-									assignExprs.Add(prefixes[i].GenerateSet(scope, GetResultExpression(scope.Runtime, code.Current, lastVariable, j++)));
-								}
-								else
-								{
-									assignExprs.Add(prefixes[i].GenerateSet(scope, assignTempVars[i + expressionVarOffset]));
-								}
-							}
-							else if (lastVariable != null) // we enroll the last expression
-							{
-								assignExprs.Add(prefixes[i].GenerateSet(scope, GetResultExpression(scope.Runtime, code.Current, lastVariable, j++)));
-							}
-							else // no variable left
-							{
-								assignExprs.Add(prefixes[i].GenerateSet(scope, Expression.Default(typeof(object))));
-							}
-							i++;
+							tail = ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs,
+								Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.ExpandAssignment), null,
+									Lua.EnsureType(tail, typeof(object)), Expression.Constant(remaining),
+									scope.Module ?? Expression.Constant(null, typeof(Assembly))));
+						}
+
+						for (var i = 0; i < prefixes.Count; i++)
+						{
+							Expression value;
+							if (i >= last && (tail.Type == typeof(LuaResult) || tail.Type == typeof(LuaVarArg)))
+								value = GetResultExpression(scope.Runtime, code.Current, tail, i - last);
+							else if (i <= last)
+								value = assignTempVars[i + expressionVarOffset];
+							else
+								value = Expression.Default(typeof(object));
+							assignExprs.Add(prefixes[i].GenerateSet(scope, value));
 						}
 
 						// Assignment evaluates all operands into temporaries before the
@@ -1931,7 +1927,8 @@ namespace Neo.IronLua
 			while (true)
 			{
 				yield return ParseExpression(scope, code, first, scope.EmitExpressionDebug);
-				first = InvokeResult.LuaResult;
+				if (first != InvokeResult.Assignment)
+					first = InvokeResult.LuaResult;
 
 				// A comma introduces the next expression.
 				if (code.Current.Typ == LuaToken.Comma)

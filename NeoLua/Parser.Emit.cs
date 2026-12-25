@@ -562,6 +562,11 @@ namespace Neo.IronLua
 		{
 			switch (result)
 			{
+				case InvokeResult.Assignment:
+					if (expr.Type == typeof(object))
+						return Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.AssignmentResult), null,
+							MemberGetSandbox(scope, expr, instance, memberName));
+					goto case InvokeResult.LuaResult;
 				case InvokeResult.LuaResult:
 					if (expr.Type == typeof(void))
 						return Lua.EnsureType(MemberGetSandbox(scope, expr, instance, memberName), typeof(LuaResult), forResult: true);
