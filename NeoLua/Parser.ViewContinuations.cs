@@ -24,8 +24,10 @@ namespace Neo.IronLua
 			internal readonly Type Requested;
 			internal readonly ParameterExpression[] Stores;
 			internal readonly int ScopeDepth;
-			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null, int scopeDepth = 0)
-				=> (Body, Operation, Requested, Stores, ScopeDepth) = (body, operation, requested, stores ?? Array.Empty<ParameterExpression>(), scopeDepth);
+			internal readonly bool TableValue;
+			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null, int scopeDepth = 0, bool tableValue = false)
+				=> (Body, Operation, Requested, Stores, ScopeDepth, TableValue) =
+					(body, operation, requested, stores ?? Array.Empty<ParameterExpression>(), scopeDepth, tableValue);
 
 			public override ExpressionType NodeType => ExpressionType.Extension;
 			public override Type Type => Requested ?? Body.Type;
@@ -33,7 +35,7 @@ namespace Neo.IronLua
 			protected override Expression VisitChildren(ExpressionVisitor visitor)
 			{
 				var body = visitor.Visit(Body);
-				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores, ScopeDepth);
+				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores, ScopeDepth, TableValue);
 			}
 		}
 
@@ -136,7 +138,7 @@ namespace Neo.IronLua
 						for (int i = 0; i < views.Length; i++)
 							if (export || views[i].Type == region.Type)
 								result = Expression.Condition(Expression.ReferenceEqual(Expression.Field(slot, nameof(LuaBorrow.Tag)),
-									Expression.Constant(tokens[i])), export ? ExportValue(views[i], false) : views[i], result);
+									Expression.Constant(tokens[i])), export ? ExportValue(views[i], false, region.TableValue) : views[i], result);
 						body = Expression.Block(new[] { slot }, Expression.Assign(slot, body), result);
 					}
 					if (!used.Contains(exit))
@@ -218,14 +220,14 @@ namespace Neo.IronLua
 				foreach (var parent in path)
 				{
 					if (parent == frame)
-						return new ViewRegion(result, frame.Operation, frame.Requested, scopeDepth: frame.ScopeDepth);
+						return new ViewRegion(result, frame.Operation, frame.Requested, scopeDepth: frame.ScopeDepth, tableValue: frame.TableValue);
 					if (child != null)
 					{
 						switch (parent)
 						{
 							case ViewRegion operation:
 								if (!producer)
-									result = new ViewRegion(result, operation.Operation, operation.Requested);
+									result = new ViewRegion(result, operation.Operation, operation.Requested, tableValue: operation.TableValue);
 								producer = false;
 								break;
 							case BlockExpression block:

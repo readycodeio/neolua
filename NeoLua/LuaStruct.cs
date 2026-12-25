@@ -85,6 +85,10 @@ namespace Neo.IronLua
 			=> value is IBoxable && IsSnapshot(value)
 				? RequireBox(((IBoxable)RuntimeHelpers.GetObjectValue(value)).Box(), false) : value;
 
+		// Separate marker for borrow lowering. Only the diagnostic differs
+		// when a view cannot supply an object.
+		internal static object TableValue(object value) => Export(value);
+
 		internal static object Box<T>(T value)
 			=> MarkBox(value, typeof(T));
 

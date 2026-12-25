@@ -782,9 +782,19 @@ namespace Neo.IronLua
 		[LuaMember("rawset")]
 		public static LuaTable LuaRawSet(LuaTable t, object index, object value)
 		{
-			t.SetValue(index, value, true);
+			t.SetValue(index, LuaStruct.Export(value), true);
 			return t;
 		} // func LuaRawSet
+
+		// Check the callable, not its spelling. Scripts can alias or replace rawset.
+		internal static bool IsRawSet(object callable)
+			=> callable switch
+			{
+				LuaMethod method => method.Method == rawSetMethod,
+				Delegate function => function.Method == rawSetMethod && function.HasSingleTarget,
+				_ => false
+			};
+		private static readonly MethodInfo rawSetMethod = typeof(LuaGlobal).GetMethod(nameof(LuaRawSet));
 
 		/// <summary></summary>
 		/// <param name="index"></param>

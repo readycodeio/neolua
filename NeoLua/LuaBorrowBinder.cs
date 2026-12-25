@@ -60,9 +60,21 @@ namespace Neo.IronLua
 			Expression body;
 			try
 			{
-				body = all.Any(a => a.Value is LuaBorrow.Shape shape && shape.Type.IsByRefLike)
-					? Native(all, parameters, native, (Assembly)identity.Value)
-					: Plan(all, parameters, (Assembly)identity.Value);
+				if (operation is InvokeBinder invoke && invoke.CallInfo.ArgumentNames.Count == 0 && annotations == null
+					&& inputs.Length == 3 && inputs[0].Value is LuaTable && inputs[1].Value is not LuaBorrow.Shape
+					&& inputs[2].Value is LuaBorrow.Shape item && !operandTypes.Contains(typeof(LuaReference))
+					&& LuaGlobal.IsRawSet(target.Value))
+				{
+					var position = Array.IndexOf(views, item);
+					var value = position < 0 ? Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Export), null, parameters[3])
+						: Parser.ExportValue(native[position], false, tableValue: true);
+					body = Value(Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.LuaRawSet), null,
+						Expression.Convert(Object(parameters[1]), typeof(LuaTable)), Object(parameters[2]), value));
+				}
+				else
+					body = all.Any(a => a.Value is LuaBorrow.Shape shape && shape.Type.IsByRefLike)
+						? Native(all, parameters, native, (Assembly)identity.Value)
+						: Plan(all, parameters, (Assembly)identity.Value);
 			}
 			catch (LuaEmitException e)
 			{

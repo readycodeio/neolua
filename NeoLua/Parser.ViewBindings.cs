@@ -9,13 +9,14 @@ namespace Neo.IronLua
 {
 	internal static partial class Parser
 	{
-		private static Expression ExportValue(Expression value, bool writable)
+		internal static Expression ExportValue(Expression value, bool writable, bool tableValue = false)
 		{
 			var type = value.Type;
 			var contracts = type.GetInterfaces();
 			if (!contracts.Contains(typeof(IBoxable)))
-				return Expression.Block(value, Lua.ThrowExpression(
-					$"Cannot convert ref struct '{type.Name}' to 'object'. Consider implementing 'IBoxable' on '{type.Name}'."));
+				return Expression.Block(value, Lua.ThrowExpression(tableValue
+					? $"Cannot store ref struct '{type.Name}' in a table."
+					: $"Cannot convert ref struct '{type.Name}' to 'object'. Consider implementing 'IBoxable' on '{type.Name}'."));
 
 			// A ref struct cannot be cast to the interface. Use the actual
 			// implementation, including a private explicit implementation.
@@ -142,7 +143,7 @@ namespace Neo.IronLua
 
 			protected override Expression VisitExtension(Expression node)
 				=> node is ViewRegion region && region.Requested == typeof(object)
-					? Select(region.Body, ExportValue) : base.VisitExtension(node);
+					? Select(region.Body, (value, writable) => ExportValue(value, writable, region.TableValue)) : base.VisitExtension(node);
 
 			protected override Expression VisitParameter(ParameterExpression node)
 				=> origins.ContainsKey(node) ? Select(node, (value, _) => value) : node;

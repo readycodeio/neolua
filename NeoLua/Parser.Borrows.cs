@@ -286,13 +286,14 @@ namespace Neo.IronLua
 
 			protected override Expression VisitMethodCall(MethodCallExpression node)
 			{
-				if (node.Method.DeclaringType == typeof(LuaStruct) && node.Method.Name == nameof(LuaStruct.Export))
+				if (node.Method.DeclaringType == typeof(LuaStruct)
+					&& node.Method.Name is nameof(LuaStruct.Export) or nameof(LuaStruct.TableValue))
 				{
 					var source = Visit(node.Arguments[0]);
 					if (Slot(source) is Expression slot)
 					{
 						root.HasViewAccess = true;
-						return new ViewRegion(slot, requested: typeof(object));
+						return new ViewRegion(slot, requested: typeof(object), tableValue: node.Method.Name == nameof(LuaStruct.TableValue));
 					}
 					return node.Update(null, new[] { source });
 				}
