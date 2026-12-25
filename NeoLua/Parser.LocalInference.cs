@@ -19,6 +19,7 @@ namespace Neo.IronLua
 			}
 
 			private int depth;
+			private readonly List<ParameterExpression> initializationOrder = new();
 			private readonly Dictionary<ParameterExpression, Binding> bindings = new();
 
 			internal void Register(ParameterExpression local)
@@ -35,10 +36,11 @@ namespace Neo.IronLua
 			{
 				Visit(chunk);
 				var rewrite = new Rewrite(bindings);
-				// Process declarations in source order. A proven field read can
-				// itself supply the exact initializer of a later local.
-				foreach (var pair in bindings)
-					rewrite.Infer(pair.Key, pair.Value);
+				// Loop bindings can be registered after the body is parsed. Infer
+				// them first so their fields can initialize locals inside the loop.
+				foreach (var local in initializationOrder)
+					if (bindings.TryGetValue(local, out var binding))
+						rewrite.Infer(local, binding);
 				return rewrite.Apply(chunk);
 			}
 
@@ -64,6 +66,8 @@ namespace Neo.IronLua
 				if (node.NodeType != ExpressionType.Assign || node.Left is not ParameterExpression local
 					|| !bindings.TryGetValue(local, out var binding) || binding.Depth != depth)
 					return base.VisitBinary(node);
+				if (binding.Writes.Count == 0)
+					initializationOrder.Add(local);
 				binding.Writes.Add(node.Right);
 				Visit(node.Right);
 				return node;

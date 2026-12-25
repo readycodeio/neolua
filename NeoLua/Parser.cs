@@ -356,6 +356,24 @@ namespace Neo.IronLua
 			public Type ExpressionBlockType { get; set; }
 			public bool ExistExpressions => block.Count > 0;
 
+			public Expression SimpleLoopBody()
+				=> Root.References == null && variables.Count == 1 ? Expression.Block(block) : null;
+
+			// Walk outwards until we reach the first declaration. A computed
+			// view is borrowed only for this scope. Never assume a computed
+			// receiver is independent of longer-lived storage.
+			public bool CanStoreView(Expression receiver, Expression value)
+			{
+				for (var current = this; current != null; current = current.parent)
+				{
+					if (current.scopeVariables?.ContainsValue(receiver) == true)
+						return true;
+					if (value is not ParameterExpression || current.scopeVariables?.ContainsValue(value) == true)
+						return false;
+				}
+				return false;
+			}
+
 			public bool IsOuterLocal(ParameterExpression local)
 				=> parent != null && (parent.scopeVariables?.ContainsValue(local) == true || parent.IsOuterLocal(local));
 
@@ -370,6 +388,9 @@ namespace Neo.IronLua
 
 			public void RegisterCandidate(ParameterExpression local)
 				=> (Root.Inference ??= new LocalInference()).Register(local);
+
+			public Expression ConversionInput(BinaryExpression assignment)
+				=> Root.AssignmentInputs?.GetValueOrDefault(assignment);
 
 			public void RecordConversion(BinaryExpression assignment, Expression input)
 				=> (Root.AssignmentInputs ??= new Dictionary<BinaryExpression, Expression>()).Add(assignment, input);
@@ -860,6 +881,9 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
 
+				if (Instance.Type.IsByRefLike && (Member != null || Indices != null)
+					&& (exprToSet.Type.IsByRefLike || Indices?.Any(i => i.Type.IsByRefLike) == true))
+					new ViewReceiver(scope, Position, Instance).Visit(expr);
 				return views.Guard(expr);
 			} // func GenerateSet
 
@@ -894,6 +918,9 @@ namespace Neo.IronLua
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
 				var views = TrackViews();
+				var receiver = Instance?.Type.IsByRefLike == true
+					&& (Indices?.Any(i => i.Type.IsByRefLike) == true || Arguments?.Expressions.Any(a => a.Type.IsByRefLike) == true)
+					? Instance : null;
 				var debugOperation = false;
 				void MarkReceiver()
 				{
@@ -957,6 +984,8 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNoResult);
 
+				if (receiver != null)
+					new ViewReceiver(scope, Position, receiver).Visit(Instance);
 				if (debugOperation)
 					Instance = WrapDebugInfo(true, false, Position, Position, Instance);
 				Instance = views.Guard(Instance);
@@ -1142,7 +1171,9 @@ namespace Neo.IronLua
 				if (scope.ReturnsCallbackObject)
 				{
 					var start = code.Current;
-					var values = ParseExpressionList(scope, code).ToArray();
+					var values = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
+					if (values[0].Type == typeof(void))
+						values[0] = Lua.EnsureType(values[0], typeof(LuaResult), forResult: true);
 					// A CLR object[] is one value. Only a Lua result or varargs can expand.
 					var result = values.Length == 1 ? values[0] : GetLuaResultExpression(scope, start, values);
 					exprReturnValue = Expression.Call(typeof(LuaResult), nameof(LuaResult.ToCallbackObject), null,
@@ -2533,6 +2564,7 @@ namespace Neo.IronLua
 		{
 			// for name
 			FetchToken(LuaToken.KwFor, code);
+			var inferLoopVar = code.LookAhead.Typ != LuaToken.Colon;
 			ParseIdentifierAndType(scope, code, out var tLoopVar, out var typeLoopVar);
 			if (code.Current.Typ == LuaToken.Assign)
 			{
@@ -2579,27 +2611,31 @@ namespace Neo.IronLua
 				// The iterator state outlives each individual loop body.
 				var iteratorScope = new Scope(scope);
 				var loopScope = new LoopScope(iteratorScope);
-				var loopVars = new List<ParameterExpression>
-				{
-					loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value))
-				};
+				var names = new List<(Token Name, Type Type)> { (tLoopVar, typeLoopVar) };
 				while (code.Current.Typ == LuaToken.Comma)
 				{
 					code.Next();
 					ParseIdentifierAndType(scope, code, out tLoopVar, out typeLoopVar);
-					loopVars.Add(loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value)));
+					names.Add((tLoopVar, typeLoopVar));
 				}
 
 				// Keep CLR arrays intact. StartForLoop expands actual Lua result lists.
 				FetchToken(LuaToken.KwIn, code);
 				var explist = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
 
-				// parse the loop body
+				// Resolve a by-value view before parsing its uses, including captures.
+				var iteration = names.Count == 1 && explist.Length == 1
+					? TypedIteration.TryCreate(scope, explist[0]) : null;
+				if (inferLoopVar && iteration?.Current.Type.IsByRefLike == true)
+					names[0] = (tLoopVar, iteration.Current.Type);
+				var loopVars = names.Select(v => loopScope.RegisterVariable(loopScope.CreateLocal(v.Type, v.Name.Value))).ToList();
+
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
 
-				scope.AddExpression(GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
+				scope.AddExpression(iteration?.Generate(iteratorScope, loopScope, tLoopVar, loopVars, inferLoopVar)
+					?? GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
 			}
 		} // func ParseForLoop
 
@@ -2686,7 +2722,7 @@ namespace Neo.IronLua
 			return ((IEnumerable)LuaStruct.CopySnapshot(items)).GetEnumerator() ?? throw new LuaRuntimeException(Properties.Resources.rsExpressionNotEnumerable, 1, true);
 		}
 
-		private static void DisposeEnumerator(IEnumerator enumerator)
+		private static void DisposeEnumerator(object enumerator)
 			=> (enumerator as IDisposable)?.Dispose();
 
 		private static Expression GenerateForLoop(Scope iteratorScope, LoopScope loopScope, Token tStart, List<ParameterExpression> loopVars, Expression[] explist)
