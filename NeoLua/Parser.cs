@@ -180,6 +180,8 @@ namespace Neo.IronLua
 				return this is LambdaScope ? null : parent.FindLabel(name);
 			}
 
+			internal static readonly DefaultExpression ClearBinding = Expression.Default(typeof(object));
+
 			// After an unconditional assignment in the declaring block a
 			// subsequent closure can only observe the new binding. Do not
 			// split storage across a prior capture or a possible jump.
@@ -198,7 +200,7 @@ namespace Neo.IronLua
 				// Move any live guard to the new slot. The prior binding is
 				// unreachable and must not inhibit a later ordinary yield.
 				var move = Expression.Assign(next, local);
-				var clear = Expression.Assign(local, Expression.Default(typeof(object)));
+				var clear = Expression.Assign(local, ClearBinding);
 				AddExpression(move);
 				AddExpression(clear);
 				(Root.Rebindings ??= new()).Add((local, next, move, clear));
@@ -1543,8 +1545,8 @@ namespace Neo.IronLua
 
 			Expression BindInitializer(int index, Expression value)
 			{
-				// Reassigning an inferred local can change its type. Keep a
-				// statically resolved view producer typed across the assignment.
+				// A dynamically initialized local could already hold this view type.
+				// Keep a statically resolved producer typed across the assignment.
 				// A local or field may alias a caller's ref parameter. Passing
 				// such a location to a by-value continuation would detach it.
 				if (registerLocals == null && index < prefixes.Count && value.Type.IsByRefLike
