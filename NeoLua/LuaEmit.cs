@@ -657,7 +657,7 @@ namespace Neo.IronLua
 			}
 			else if (toType == typeof(LuaResult)) // type to LuaResult
 			{
-				result = Expression.New(Lua.ResultConstructorInfoArg1, Lua.EnsureType(expr, typeof(object)));
+				result = Expression.Call(Lua.ResultFromValueMethodInfo, Lua.EnsureType(expr, typeof(object)));
 				return true;
 			}
 			else if (getDynamicConvertBinder != null && IsDynamicType(fromType)) // dynamic type -> dynamic convert
@@ -804,10 +804,12 @@ namespace Neo.IronLua
 			{
 				if (expr.Type == typeof(LuaResult) && !typeof(ILuaValues).IsAssignableFrom(toType)) // shortcut for LuaResult ==> expr[0]
 				{
+					if (expr is MethodCallExpression call && call.Method == Lua.ResultFromValueMethodInfo)
+						return ConvertToSingleResultExpression(call.Arguments[0], null, toType, getDynamicConvertBinder);
 					if (expr.NodeType == ExpressionType.New) // new LuaResult(?)
 					{
 						var newExpression = (NewExpression)expr;
-						if (newExpression.Constructor == Lua.ResultConstructorInfoArg1 || newExpression.Constructor == Lua.ResultConstructorInfoArgN)
+						if (newExpression.Constructor == Lua.ResultConstructorInfoArgN)
 							return ConvertToSingleResultExpression(newExpression.Arguments.First(), null, toType, getDynamicConvertBinder);
 					}
 					else if (expr.NodeType == ExpressionType.Dynamic) // (LuaResult)?

@@ -27,18 +27,41 @@ namespace Neo.IronLua
 		// whole cache so a concurrent bind cannot put its old result back into it.
 		internal static void Invalidate() => cache = new();
 
+		internal static bool CanDeconstruct(Type type)
+			=> type != typeof(string) && type != typeof(bool) && !LuaEmit.IsLuaNumber(type);
+
+		internal static LuaResult ExpandAssignment(object source, int count, Assembly module)
+		{
+			if (source is ILuaValues { Count: not 1 })
+				return source as LuaResult ?? LuaResult.FromValue(source);
+			var item = source is ILuaValues values ? LuaResult.RawValues(values)[0] : source;
+			if (item == null || !CanDeconstruct(item.GetType()) || FindReader(item.GetType(), count, module) is not Reader read)
+				return source as LuaResult ?? LuaResult.FromValue(source);
+
+			// A typed value was already boxed as a snapshot at the assignment site.
+			// Preserve existing mutable boxes and never overwrite a borrowed list.
+			var slots = new object[count];
+			read(item, false, slots);
+			return new LuaResult(LuaResult.CopyMode.None, slots);
+		}
+
 		internal static LuaResult Unpack(object item, int count, Assembly module, Type elementType, ref LuaResult scratch)
 		{
 			if (item == null)
 				throw new LuaRuntimeException($"Cannot deconstruct nil into {count} values.", null);
 
 			var type = item.GetType();
-			var readers = cache.GetOrAdd((object)module ?? publicOnly, static _ => new Readers());
-			var arities = readers.ByType.GetOrAdd(type, static _ => new());
-			var read = arities.GetOrAdd(count, static (n, key) => Bind(key.type, n, key.module), (type, module));
+			var read = FindReader(type, count, module) ?? throw MissingMethod(type, count);
 			scratch ??= new LuaResult(LuaResult.CopyMode.None, new object[count]);
 			read(item, elementType != null, LuaResult.RawValues(scratch));
 			return scratch;
+		}
+
+		private static Reader FindReader(Type type, int count, Assembly module)
+		{
+			var readers = cache.GetOrAdd((object)module ?? publicOnly, static _ => new Readers());
+			var arities = readers.ByType.GetOrAdd(type, static _ => new());
+			return arities.GetOrAdd(count, static (n, key) => Bind(key.type, n, key.module), (type, module));
 		}
 
 		private static Reader Bind(Type type, int count, Assembly module)
@@ -72,6 +95,8 @@ namespace Neo.IronLua
 			else
 			{
 				var method = Resolve(type, count, module);
+				if (method == null)
+					return null;
 				var parameters = method.GetParameters();
 				Expression input = item;
 				if (LuaStruct.IsStruct(type) && (method.IsStatic
@@ -113,13 +138,17 @@ namespace Neo.IronLua
 			=> Expression.Block(components.Select((value, i) => Expression.Assign(
 				Expression.ArrayAccess(slots, Expression.Constant(i)), Lua.EnsureType(value, typeof(object)))));
 
+		private static LuaRuntimeException MissingMethod(Type type, int count)
+			=> new LuaRuntimeException($"Cannot deconstruct '{type.Name}' into {count} values. Expected an accessible Deconstruct method with {count} out parameters.", null);
+
 		private static MethodInfo Resolve(Type type, int count, Assembly module)
 		{
 			var candidates = new List<ClrOverload>();
+			var otherArity = false;
 			foreach (var member in LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Dynamic, "Deconstruct", false, module))
 			{
 				var offset = member.IsStatic ? 1 : 0;
-				if (member.ReturnType != typeof(void) || member.GetParameters().Length != count + offset)
+				if (member.ReturnType != typeof(void) || member.GetParameters().Length <= offset)
 					continue;
 				var method = member.IsGenericMethodDefinition && member.IsStatic
 					? LuaEmit.CloseMethod(member, new CallInfo(0), Type.EmptyTypes, type)
@@ -132,10 +161,15 @@ namespace Neo.IronLua
 				if (parameters.Skip(offset).Any(p => !p.IsOut || p.IsIn || !p.ParameterType.IsByRef ||
 					p.ParameterType.GetElementType() is { IsByRefLike: true } or { IsPointer: true } or { IsFunctionPointer: true }))
 					continue;
+				if (parameters.Length != count + offset)
+				{
+					otherArity = true;
+					continue;
+				}
 				candidates.Add(ClrOverload.Exact(method, parameters.Select(p => p.ParameterType).ToArray(), method.IsStatic));
 			}
 			if (candidates.Count == 0)
-				throw new LuaRuntimeException($"Cannot deconstruct '{type.Name}' into {count} values. Expected an accessible Deconstruct method with {count} out parameters.", null);
+				return otherArity ? throw MissingMethod(type, count) : null;
 			try
 			{
 				return (MethodInfo)ClrOverload.Select(candidates, Type.EmptyTypes, type);

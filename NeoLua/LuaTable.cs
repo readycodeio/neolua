@@ -2824,7 +2824,7 @@ namespace Neo.IronLua
 						}
 
 					default:
-						return new LuaResult(LuaInteger.ToClr(method));
+						return LuaResult.FromValue(LuaInteger.ToClr(method));
 				}
 			}
 			catch (TargetInvocationException e)
@@ -2861,7 +2861,7 @@ namespace Neo.IronLua
 					directSites.Add(args.Length, site);
 				}
 			}
-			return new LuaResult(site(target, args));
+			return LuaResult.FromValue(site(target, args));
 		}
 
 		internal object RtInvokeSite(object target, params object[] args)

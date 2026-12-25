@@ -247,10 +247,16 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void ResumeExpandsHostArrayResults()
+		public void ResumePreservesHostArraysAndExpandsLuaResults()
 		{
-			using var co = LuaThread.create(new Func<object[]>(() => new object[] { 1, 2 }));
-			TestResult(co.resume(Array.Empty<object>()), true, 1, 2);
+			object[] items = { 1, 2 };
+			using var array = LuaThread.create(new Func<object[]>(() => items));
+			var result = array.resume(Array.Empty<object>());
+			TestResult(result, true, items);
+			Assert.AreSame(items, result[1]);
+
+			using var multiple = LuaThread.create(new Func<LuaResult>(() => new LuaResult(items)));
+			TestResult(multiple.resume(Array.Empty<object>()), true, 1, 2);
 		}
 
 		[TestMethod]
