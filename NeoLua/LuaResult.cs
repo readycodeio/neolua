@@ -415,6 +415,19 @@ namespace Neo.IronLua
 		/// <summary>Get's the number of results.</summary>
 		public int Count => result.Length;
 
+		// At an object-returning CLR callback boundary, distinguish no results from one nil.
+		internal static object ToCallbackObject(object value)
+		{
+			if (value is ILuaValues values)
+			{
+				var list = value as LuaResult ?? new LuaResult(values);
+				if (list.Count != 1)
+					return list;
+				value = list[0];
+			}
+			return LuaEmit.CheckObject(value, null);
+		}
+
 		// -- Static --------------------------------------------------------------
 
 #if NET451

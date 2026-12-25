@@ -392,6 +392,7 @@ namespace Neo.IronLua
 			/// <summary>Return type of the current Lambda-Scope</summary>
 			public virtual Type ReturnType => parent.ReturnType;
 			public virtual Type StructReturnType => parent.StructReturnType;
+			public virtual bool ReturnsCallbackObject => parent.ReturnsCallbackObject;
 			/// <summary></summary>
 			public ParameterExpression[] Variables => variables?.ToArray() ?? Array.Empty<ParameterExpression>();
 
@@ -534,6 +535,14 @@ namespace Neo.IronLua
 
 			public override Type ReturnType => returnLabel.Type;
 			public override Type StructReturnType => structReturnType;
+			public override bool ReturnsCallbackObject => objectCallback;
+			private bool objectCallback;
+
+			public void SetObjectCallback()
+			{
+				objectCallback = true;
+				ResetReturnLabel(typeof(object), Expression.Convert(Expression.Property(null, Lua.ResultEmptyPropertyInfo), typeof(object)));
+			}
 			private Type structReturnType;
 
 			public void SetLuaReturnType(Type type)
@@ -725,6 +734,18 @@ namespace Neo.IronLua
 				names.Add(name.Value);
 				arguments.Add(expr);
 			} // proc AddArgument
+
+			// Match BindParameter without freezing CallInfo while parsing the list.
+			public ParameterInfo NextParameter(ParameterInfo[] parameters, Token name)
+			{
+				if (name == null)
+					return names.Count == 0 && Count < parameters.Length ? parameters[Count] : null;
+
+				var positional = Count - names.Count;
+				if (positional >= parameters.Length || names.Contains(name.Value))
+					return null;
+				return Array.Find(parameters, p => p.Position >= positional && p.Name == name.Value);
+			}
 
 			public void WrapArgument(int index, bool emitExpressionDebug, Token position)
 			{
@@ -1118,7 +1139,16 @@ namespace Neo.IronLua
 
 			if (IsExpressionStart(code)) // there is a return value
 			{
-				if (scope.ReturnType == typeof(LuaResult))
+				if (scope.ReturnsCallbackObject)
+				{
+					var start = code.Current;
+					var values = ParseExpressionList(scope, code).ToArray();
+					// A CLR object[] is one value. Only a Lua result or varargs can expand.
+					var result = values.Length == 1 ? values[0] : GetLuaResultExpression(scope, start, values);
+					exprReturnValue = Expression.Call(typeof(LuaResult), nameof(LuaResult.ToCallbackObject), null,
+						Lua.EnsureType(result, typeof(object)));
+				}
+				else if (scope.ReturnType == typeof(LuaResult))
 				{
 					exprReturnValue = GetLuaResultExpression(scope, code.Current, ParseExpressionList(scope, code).ToArray());
 				}
@@ -1149,7 +1179,9 @@ namespace Neo.IronLua
 			}
 			else // use the default-value
 			{
-				if (scope.ReturnType == typeof(LuaResult))
+				if (scope.ReturnsCallbackObject)
+					exprReturnValue = Expression.Convert(Expression.Property(null, Lua.ResultEmptyPropertyInfo), typeof(object));
+				else if (scope.ReturnType == typeof(LuaResult))
 					exprReturnValue = Expression.Property(null, Lua.ResultEmptyPropertyInfo);
 				else if (scope.ReturnType.IsArray)
 					exprReturnValue = Expression.NewArrayInit(scope.ReturnType.GetElementType());
@@ -1712,7 +1744,7 @@ namespace Neo.IronLua
 						break;
 
 					case LuaToken.BracketOpen: // List of arguments
-						info.SetCall(scope, ParseArgumentList(scope, code));
+						info.SetCall(scope, ParseArgumentList(scope, code, info));
 						break;
 
 					case LuaToken.BracketCurlyOpen: // LuaTable as an argument
@@ -1747,7 +1779,7 @@ namespace Neo.IronLua
 						switch (code.Current.Typ)
 						{
 							case LuaToken.BracketOpen: // Argument list
-								info.Arguments = ParseArgumentList(scope, code);
+								info.Arguments = ParseArgumentList(scope, code, info);
 								break;
 
 							case LuaToken.BracketCurlyOpen: // Table constructor argument
@@ -1787,7 +1819,7 @@ namespace Neo.IronLua
 			return types.ToArray();
 		}
 
-		private static ArgumentsList ParseArgumentList(Scope scope, ILuaLexer code)
+		private static ArgumentsList ParseArgumentList(Scope scope, ILuaLexer code, PrefixMemberInfo call)
 		{
 			FetchToken(LuaToken.BracketOpen, code);
 
@@ -1805,9 +1837,17 @@ namespace Neo.IronLua
 
 				// parse the expression
 				var tFirst = code.Current;
-				var expr = tFirst.Typ == LuaToken.Identifier && tFirst.Value == "ref" && code.LookAhead.Typ == LuaToken.Identifier
-					? ParseReferenceArgument(scope, code)
-					: ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug, argument: true);
+				Expression expr;
+				if (tFirst.Typ == LuaToken.KwFunction && annotations == null &&
+					GetCallbackSignature(scope, call, argumentsList, tName, code) is CallbackSignature signature)
+				{
+					code.Next();
+					expr = ParseLamdaDefinition(scope, code, "lambda", false, null, signature);
+				}
+				else if (tFirst.Typ == LuaToken.Identifier && tFirst.Value == "ref" && code.LookAhead.Typ == LuaToken.Identifier)
+					expr = ParseReferenceArgument(scope, code);
+				else
+					expr = ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug, argument: true);
 
 				if (code.Current.Typ == LuaToken.Colon)
 				{
@@ -2812,7 +2852,7 @@ namespace Neo.IronLua
 			return assignee;
 		} // proc ParseFunctionAddChain
 
-		private static Expression ParseLamdaDefinition(Scope parent, ILuaLexer code, string name, bool hasSelfParameter, Action<Type> functionTypeCollected)
+		private static Expression ParseLamdaDefinition(Scope parent, ILuaLexer code, string name, bool hasSelfParameter, Action<Type> functionTypeCollected, CallbackSignature callbackSignature = null)
 		{
 			var parameters = new List<ParameterExpression>();
 			var scope = new LambdaScope(parent);
@@ -2822,38 +2862,48 @@ namespace Neo.IronLua
 			if (hasSelfParameter)
 				parameters.Add(scope.RegisterParameter(typeof(object), "self"));
 
+			var inferred = callbackSignature == null ? null : new List<(int Index, Token Name)>();
 			if (code.Current.Typ == LuaToken.Identifier || code.Current.Typ == LuaToken.DotDotDot)
 			{
-				if (code.Current.Typ == LuaToken.DotDotDot)
+				do
 				{
-					code.Next();
-					ParseLamdaDefinitionArgList(scope, parameters);
-				}
-				else
-				{
-					ParseIdentifierAndType(scope, code, out var tName, out var typeArgument);
-					parameters.Add(scope.RegisterLuaParameter(typeArgument, tName));
-
-					while (code.Current.Typ == LuaToken.Comma)
+					if (code.Current.Typ == LuaToken.DotDotDot)
 					{
 						code.Next();
-						if (code.Current.Typ == LuaToken.DotDotDot)
-						{
-							code.Next();
-							ParseLamdaDefinitionArgList(scope, parameters); // last argument
-							break;
-						}
-						else
-						{
-							ParseIdentifierAndType(scope, code, out tName, out typeArgument);
-							parameters.Add(scope.RegisterLuaParameter(typeArgument, tName));
-						}
+						callbackSignature = null;
+						ParseLamdaDefinitionArgList(scope, parameters);
+						break;
 					}
-				}
+
+					if (code.LookAhead.Typ != LuaToken.Colon)
+						inferred?.Add((parameters.Count, code.Current));
+					ParseIdentifierAndType(scope, code, out var tName, out var typeArgument);
+					parameters.Add(scope.RegisterLuaParameter(typeArgument, tName));
+				} while (FetchToken(LuaToken.Comma, code, true) != null);
 			}
 			FetchToken(LuaToken.BracketClose, code);
 
-			// Is there a specific result 
+			if (callbackSignature != null)
+			{
+				var expected = callbackSignature.Parameters;
+				if (parameters.Count != expected.Length || parameters.Select(p => p.Name).Distinct().Count() != parameters.Count)
+					callbackSignature = null;
+				else
+				{
+					// Reference parameters already bind contravariantly. Keep their dynamic
+					// storage so Lua code can still assign values of unrelated types.
+					foreach (var (index, token) in inferred)
+					{
+						var type = expected[index].ParameterType;
+						if (type.IsValueType)
+							parameters[index] = callbackSignature.Register(scope, index, token);
+					}
+				}
+			}
+
+			// An action discards the Lua result after evaluating every return expression.
+			var discardResult = false;
+			var objectCallback = callbackSignature?.ReturnType == typeof(object);
 			if (code.Current.Typ == LuaToken.Colon)
 			{
 				var t = code.Current;
@@ -2861,14 +2911,25 @@ namespace Neo.IronLua
 				var typeResult = ParseType(scope, code, true);
 				if (typeResult.Type.IsByRefLike)
 					throw ParseError(t, "Cannot return a scoped view from a Lua function.");
-				scope.SetLuaReturnType(typeResult);
+				if (objectCallback && typeResult == typeof(object))
+					scope.SetObjectCallback();
+				else
+					scope.SetLuaReturnType(typeResult);
 			}
+			else if (objectCallback)
+				scope.SetObjectCallback();
+			else if (callbackSignature != null && callbackSignature.ReturnType != typeof(void) &&
+				!callbackSignature.ReturnType.IsAssignableFrom(typeof(LuaResult)))
+				scope.SetLuaReturnType(callbackSignature.ReturnType);
 			else
+			{
+				discardResult = callbackSignature?.ReturnType == typeof(void);
 				scope.ResetReturnLabel(typeof(LuaResult), Expression.Property(null, Lua.ResultEmptyPropertyInfo));
+			}
 
 			// Preserve the declared CLR delegate signature for host callbacks.
 			var signature = parameters.Select(p => scope.GetStructType(p) ?? p.Type).ToArray();
-			var resultType = scope.StructReturnType ?? scope.ReturnType;
+			var resultType = discardResult ? typeof(void) : scope.StructReturnType ?? scope.ReturnType;
 			var functionType = Expression.GetDelegateType(signature.Append(resultType).ToArray());
 			functionTypeCollected?.Invoke(functionType);
 
@@ -2877,7 +2938,7 @@ namespace Neo.IronLua
 
 			FetchToken(LuaToken.KwEnd, code);
 			var lambda = Expression.Lambda(
-				scope.ExpressionBlock,
+				discardResult ? Expression.Block(scope.ExpressionBlock, Expression.Empty()) : scope.ExpressionBlock,
 				(parent.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods ? Lua.RegisterUniqueName(name) : name,
 				parameters);
 			var registered = parent.Runtime.AllowsDump(parent.Options)
