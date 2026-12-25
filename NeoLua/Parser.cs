@@ -1603,10 +1603,17 @@ namespace Neo.IronLua
 					// short literal string (VINDEXUP), in either dot or bracket form.
 					var key = target.Member ?? (target.Indices?.Length == 1
 						&& target.Indices[0] is ConstantExpression { Value: string literal } ? literal : null);
-					target.Instance = Capture(target.Instance, key);
+					// luaK_indexed materializes an upvalue after evaluating
+					// the key. A computed receiver runs before the key instead.
+					var afterKey = target.Indices?.Length == 1 && target.Instance is ParameterExpression local
+						&& !local.Type.IsByRefLike && scope.IsUpvalue(local);
+					if (!afterKey)
+						target.Instance = Capture(target.Instance, key);
 					if (target.Indices != null)
 						for (var j = 0; j < target.Indices.Length; j++)
 							target.Indices[j] = Capture(target.Indices[j]);
+					if (afterKey)
+						target.Instance = Capture(target.Instance, key);
 				}
 				else if (target.Instance is ParameterExpression variable)
 				{
@@ -3075,6 +3082,11 @@ namespace Neo.IronLua
 					ParseTableField(tableVar, scopeTable, code, ref index);
 				}
 
+				// List fields reserve Lua array slots even if their values are nil.
+				// A dynamic final field adjusts this count in RtTableSetObjects.
+				if (index > 1)
+					scopeTable.InsertExpression(1, Expression.Assign(
+						Expression.Field(tableVar, nameof(LuaTable.ListSize)), Expression.Constant(index - 1)));
 				scopeTable.AddExpression(tableVar);
 				scopeTable.ExpressionBlockType = typeof(LuaTable);
 

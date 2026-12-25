@@ -771,7 +771,8 @@ namespace Neo.IronLua
 		} // func LuaRawLen
 
 		[LuaMember("rawlen")]
-		private static LuaInteger LuaRawLength(object v) => new LuaInteger(LuaRawLen(v));
+		private static LuaInteger LuaRawLength(object v)
+			=> new LuaInteger(v is LuaTable table ? table.RawSequenceLength() : LuaRawLen(v));
 
 		/// <summary></summary>
 		/// <param name="t"></param>

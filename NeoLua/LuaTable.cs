@@ -1563,6 +1563,7 @@ namespace Neo.IronLua
 		private int freeTopIndex = -1;                            // Start of the free lists
 		private Stack<WeakReference<object>> spareCursors;
 
+		internal int ListSize;                                    // Positional constructor fields, including nils
 		private int arrayLength = 0;                              // Current length of the array list
 		private int memberCount = 0;                              // Current length of the member list 
 
@@ -1585,6 +1586,7 @@ namespace Neo.IronLua
 			InitClass();
 
 			// Count all live entries, but only the contiguous prefix contributes to Length.
+			ListSize = values.Length;
 			arrayList = new object[NextArraySize(arrayList.Length, values.Length)];
 			for (var i = 0; i < values.Length; i++)
 			{
@@ -1872,6 +1874,7 @@ namespace Neo.IronLua
 		{
 			count = 0;
 			arrayLength = 0;
+			ListSize = 0;
 			memberCount = 0;
 			freeTopIndex = -1;
 			spareCursors = null;
@@ -3689,6 +3692,7 @@ namespace Neo.IronLua
 				metaTable = metaTable,
 				arrayList = (object[])arrayList.Clone(),
 				arrayLength = arrayLength,
+				ListSize = ListSize,
 				memberCount = memberCount
 			};
 			foreach (var entry in entries)
@@ -3794,7 +3798,7 @@ namespace Neo.IronLua
 		{
 			if (!classDefinition.OverridesOnLen && metaTable?.GetMemberValueCore("__len", rawGet: true) is object handler)
 				return InvokeDirect(handler, new object[] { this, this }).Raw(0);
-			var size = classDefinition.OverridesOnLen ? OnLen() : arrayLength;
+			var size = classDefinition.OverridesOnLen ? OnLen() : RawSequenceLength();
 			return wide ? (object)new LuaInteger(size) : size;
 		}
 
@@ -3804,7 +3808,43 @@ namespace Neo.IronLua
 				return OnLen();
 			return metaTable?.GetMemberValueCore("__len", rawGet: true) is object handler
 				? CheckInteger(InvokeDirect(handler, new object[] { this, this }).Raw(0), 0)
-				: arrayLength;
+				: RawSequenceLength();
+		}
+
+		// Lua 5.4.9 starts its border search at the size reserved by a
+		// constructor. Explicit integer keys do not reserve list slots.
+		// Keep the contiguous prefix for CLR Length and dense fast paths.
+		internal int RawSequenceLength()
+		{
+			if (arrayLength >= ListSize)
+				return arrayLength;
+
+			var low = 0;
+			var high = ListSize;
+			if (ContainsIndex(high))
+			{
+				if (high == int.MaxValue || !ContainsIndex(high + 1))
+					return high;
+				do
+				{
+					low = high;
+					if (low == int.MaxValue)
+						return low;
+					high = low <= int.MaxValue / 2 ? low * 2 : int.MaxValue;
+				} while (ContainsIndex(high));
+			}
+			else if (high > 1 && ContainsIndex(high - 1))
+				return high - 1;
+
+			while (high - low > 1)
+			{
+				var mid = low + (high - low) / 2;
+				if (ContainsIndex(mid))
+					low = mid;
+				else
+					high = mid;
+			}
+			return low;
 		}
 
 		internal object GetSequenceValue(long index, bool forLua = true)
@@ -4102,8 +4142,14 @@ namespace Neo.IronLua
 			{
 				if (compare != null)
 					return t.InvokeDirect(compare, new[] { left, right }).Raw(0) is not null and not false;
-				if (left is LuaTable table)
-					return table.OnLessThan(right);
+				if (left is LuaTable || right is LuaTable)
+				{
+					var handler = (left as LuaTable)?.metaTable?.GetMemberValueCore("__lt", rawGet: true)
+						?? (right as LuaTable)?.metaTable?.GetMemberValueCore("__lt", rawGet: true);
+					if (handler == null)
+						throw new LuaRuntimeException($"attempt to compare {LuaGlobal.LuaTypeTest(left)} with {LuaGlobal.LuaTypeTest(right)}", 1, true);
+					return t.InvokeDirect(handler, new[] { left, right }).Raw(0) is not null and not false;
+				}
 				if (left is null or bool || right is null or bool)
 					throw new LuaRuntimeException($"attempt to compare {LuaGlobal.LuaTypeTest(left)} with {LuaGlobal.LuaTypeTest(right)}", 1, true);
 				if (left is double a && double.IsNaN(a) || right is double b && double.IsNaN(b))

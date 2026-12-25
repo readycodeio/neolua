@@ -628,11 +628,12 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestPack03()
 		{
+			// Stock 5.4.9 starts the border search at the packed argument count.
 			TestCode(Lines(
 				"local f = function () return 1, 2, 3, nil, 8; end;",
 				"local r = table.pack(f());",
 				"return r.n, #r, r[1], r[3];"),
-				5, 3, 1, 3);
+				5, 5, 1, 3);
 		}
 
 		[TestMethod]
@@ -642,7 +643,7 @@ namespace LuaDLR.Test
 				"local f = function (...) return table.pack(...); end;",
 				"local r = f(1, 2, 3, nil, 8);",
 				"return r.n, #r, r[1], r[3];"),
-				5, 3, 1, 3);
+				5, 5, 1, 3);
 		}
 
 		[TestMethod]
