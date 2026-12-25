@@ -8,6 +8,61 @@ namespace LuaDLR.Test
 	[TestClass]
 	public class TypedIterationTests
 	{
+		public ref struct Holder
+		{
+			public NativeViewTests.View Saved;
+			public readonly Holder Copy => this;
+			public NativeViewTests.View Value { set => Saved = value; }
+			public NativeViewTests.View this[int key] { set => Saved = value; }
+			public int this[NativeViewTests.View row]
+			{
+				get { Saved = row; return Saved.Value; }
+				set { Saved = row; Saved.Value = value; }
+			}
+			public void Store(NativeViewTests.View row) => Saved = row;
+			public int Peek(scoped NativeViewTests.View row) => row.Value;
+			public readonly int Read(NativeViewTests.View row) => row.Read();
+		}
+
+		[TestMethod]
+		[DataRow("holder:Store(row)")]
+		[DataRow("holder:Store(rows:Forward(row))")]
+		[DataRow("holder.Copy:Store(row)")]
+		[DataRow("holder:Store(row, 1)")]
+		[DataRow("local n = 0 holder[row], n = 4, 2")]
+		[DataRow("holder:set_Value(row)")]
+		[DataRow("holder.Value = row")]
+		[DataRow("holder.Saved = row")]
+		[DataRow("holder[1] = row")]
+		[DataRow("holder[row] = 4")]
+		[DataRow("local n = holder[row]")]
+		[DataRow("local copy : LuaDLR.Test.NativeViewTests.View = row holder:Store(copy)")]
+		[DataRow("do holder:Store(row) end")]
+		public void CannotKeepAnIterationViewInALongerLivedReceiver(string operation)
+		{
+			using var lua = new Lua();
+			var error = Assert.ThrowsExactly<LuaParseException>(() => lua.CreateLambda<Action<Rows, Holder>>(
+				"lifetime.lua", $"for row in rows do\n{operation}\nend", "rows", "holder"));
+			Assert.AreEqual(2, error.Line);
+			StringAssert.Contains(error.Message, "view");
+		}
+
+		[TestMethod]
+		public void SafeUsesOfIterationViewsRemainLegal()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Rows, Holder, int>>("scope.lua", """
+				for row in rows do
+					local same : LuaDLR.Test.TypedIterationTests.Holder = holder
+					same:Store(row)
+					row.Value = holder:Peek(row) + holder:Read(row)
+					return same.Saved.Value
+				end
+				return 0
+				""", "rows", "holder");
+			Assert.AreEqual(4, run(new Rows(), default));
+		}
+
 		public sealed class Rows
 		{
 			public readonly int[] Values = { 2, 4, 6 };
@@ -26,6 +81,7 @@ namespace LuaDLR.Test
 				public void Dispose() => rows.Closes++;
 			}
 
+			public NativeViewTests.View Forward(NativeViewTests.View value) => value;
 			public void Fail() => throw new InvalidOperationException();
 		}
 

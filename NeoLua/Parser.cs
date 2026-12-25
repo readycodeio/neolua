@@ -359,6 +359,21 @@ namespace Neo.IronLua
 			public Expression SimpleLoopBody()
 				=> Root.References == null && variables.Count == 1 ? Expression.Block(block) : null;
 
+			// Walk outwards until we reach the first declaration. A computed
+			// view is borrowed only for this scope. Never assume a computed
+			// receiver is independent of longer-lived storage.
+			public bool CanStoreView(Expression receiver, Expression value)
+			{
+				for (var current = this; current != null; current = current.parent)
+				{
+					if (current.scopeVariables?.ContainsValue(receiver) == true)
+						return true;
+					if (value is not ParameterExpression || current.scopeVariables?.ContainsValue(value) == true)
+						return false;
+				}
+				return false;
+			}
+
 			public bool IsOuterLocal(ParameterExpression local)
 				=> parent != null && (parent.scopeVariables?.ContainsValue(local) == true || parent.IsOuterLocal(local));
 
@@ -863,6 +878,9 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
 
+				if (Instance.Type.IsByRefLike && (Member != null || Indices != null)
+					&& (exprToSet.Type.IsByRefLike || Indices?.Any(i => i.Type.IsByRefLike) == true))
+					new ViewReceiver(scope, Position, Instance).Visit(expr);
 				return views.Guard(expr);
 			} // func GenerateSet
 
@@ -897,6 +915,9 @@ namespace Neo.IronLua
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
 				var views = TrackViews();
+				var receiver = Instance?.Type.IsByRefLike == true
+					&& (Indices?.Any(i => i.Type.IsByRefLike) == true || Arguments?.Expressions.Any(a => a.Type.IsByRefLike) == true)
+					? Instance : null;
 				var debugOperation = false;
 				void MarkReceiver()
 				{
@@ -960,6 +981,8 @@ namespace Neo.IronLua
 				else
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNoResult);
 
+				if (receiver != null)
+					new ViewReceiver(scope, Position, receiver).Visit(Instance);
 				if (debugOperation)
 					Instance = WrapDebugInfo(true, false, Position, Position, Instance);
 				Instance = views.Guard(Instance);
