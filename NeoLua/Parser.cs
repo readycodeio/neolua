@@ -726,6 +726,18 @@ namespace Neo.IronLua
 				arguments.Add(expr);
 			} // proc AddArgument
 
+			// Match BindParameter without freezing CallInfo while parsing the list.
+			public ParameterInfo NextParameter(ParameterInfo[] parameters, Token name)
+			{
+				if (name == null)
+					return names.Count == 0 && Count < parameters.Length ? parameters[Count] : null;
+
+				var positional = Count - names.Count;
+				if (positional >= parameters.Length || names.Contains(name.Value))
+					return null;
+				return Array.Find(parameters, p => p.Position >= positional && p.Name == name.Value);
+			}
+
 			public void WrapArgument(int index, bool emitExpressionDebug, Token position)
 			{
 				arguments[index] = WrapDebugInfo(emitExpressionDebug, true, position, position, arguments[index]);
@@ -1806,8 +1818,8 @@ namespace Neo.IronLua
 				// parse the expression
 				var tFirst = code.Current;
 				Expression expr;
-				if (tFirst.Typ == LuaToken.KwFunction && tName == null && annotations == null &&
-					GetCallbackSignature(scope, call, argumentsList, code) is CallbackSignature signature)
+				if (tFirst.Typ == LuaToken.KwFunction && annotations == null &&
+					GetCallbackSignature(scope, call, argumentsList, tName, code) is CallbackSignature signature)
 				{
 					code.Next();
 					expr = ParseLamdaDefinition(scope, code, "lambda", false, null, signature);
@@ -2851,6 +2863,7 @@ namespace Neo.IronLua
 			}
 			FetchToken(LuaToken.BracketClose, code);
 
+			var inferredValue = false;
 			if (callbackSignature != null)
 			{
 				var expected = callbackSignature.Parameters;
@@ -2864,7 +2877,10 @@ namespace Neo.IronLua
 					{
 						var type = expected[index].ParameterType;
 						if (type.IsValueType)
+						{
 							parameters[index] = callbackSignature.Register(scope, index, token);
+							inferredValue = true;
+						}
 					}
 				}
 			}
@@ -2880,8 +2896,11 @@ namespace Neo.IronLua
 					throw ParseError(t, "Cannot return a scoped view from a Lua function.");
 				scope.SetLuaReturnType(typeResult);
 			}
+			// Preserve covariance for an already compatible LuaResult delegate.
+			// A newly inferred value parameter can use the normal CLR object return.
 			else if (callbackSignature != null && callbackSignature.ReturnType != typeof(void) &&
-				!callbackSignature.ReturnType.IsAssignableFrom(typeof(LuaResult)))
+				(!callbackSignature.ReturnType.IsAssignableFrom(typeof(LuaResult)) ||
+					inferredValue && callbackSignature.ReturnType == typeof(object)))
 				scope.SetLuaReturnType(callbackSignature.ReturnType);
 			else
 			{

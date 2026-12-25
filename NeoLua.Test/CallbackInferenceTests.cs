@@ -11,6 +11,7 @@ namespace LuaDLR.Test
 		public sealed class Host
 		{
 			public int Cell = 4;
+			public string Any(Func<int, object> map) => map(5)?.GetType().Name;
 			public static int StaticMap(Func<int, int> map) => map(4);
 			public int Edit(int delta, Func<View, int, int> edit) => edit(new View(ref Cell), delta);
 			public int Map(Func<int, int> map) => map(7);
@@ -181,6 +182,68 @@ namespace LuaDLR.Test
 			Assert.AreEqual("after", result[1]);
 			Assert.AreEqual(false, result[2]);
 			StringAssert.Contains((string)result[3], "view");
+		}
+
+		[TestMethod]
+		[DataRow("function(n)", "Int32")]
+		[DataRow("function(n : int) : object", "Int32")]
+		[DataRow("function(n : int)", "LuaResult")]
+		public void ObjectReturnUsesTheClrValueOnlyWhenANewParameterBindingIsRequired(string signature, string expected)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, string>>("object",
+				$"return host:Any({signature} return n end)", "host");
+			Assert.AreEqual(expected, run(new Host()));
+		}
+
+		[TestMethod]
+		[DataRow("host:Map(map = function(n) return n end)")]
+		[DataRow("host:Edit(edit = function(v, n) return v.Value + n end, delta = 3)")]
+		[DataRow("host:Edit(delta = 3, edit = function(v, n) return v.Value + n end)")]
+		[DataRow("host:Edit(3, edit = function(v, n) return v.Value + n end)")]
+		public void NamedCallbackUsesItsMatchingParameter(string call)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, int>>("named", "return " + call, "host");
+			Assert.AreEqual(7, run(new Host()));
+		}
+
+		[TestMethod]
+		[DataRow("Edit")]
+		[DataRow("unknown")]
+		public void UnmatchedNameDoesNotIntroduceAViewBinding(string name)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, int>>("name", $$"""
+				return host:Edit(delta = 3,
+					{{name}} = function(v, n) local function get() return v.Value end return n end,
+					edit = function(v : LuaDLR.Test.NativeViewTests.View, n : int) : int return n end)
+				""", "host");
+			Assert.AreEqual(3, run(new Host()));
+		}
+
+		public class Base
+		{
+			public LuaResult Res(Func<int, LuaResult> map) => map(4);
+			public string Describe(object value) => "base";
+		}
+
+		public sealed class Child : Base
+		{
+			public string Describe(int value) => "child";
+		}
+
+		[TestMethod]
+		[DataRow("")]
+		[DataRow("local z = nil")]
+		public void UnrelatedAssignmentsDoNotChangeOverloadBinding(string statement)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Base, LuaResult>>("dispatch",
+				$"return host:Res(function(n) {statement} return host:Describe(n) end)", "host");
+			var result = run(new Child());
+			Assert.AreEqual(1, result.Count);
+			Assert.AreEqual("child", result[0]);
 		}
 	}
 }
