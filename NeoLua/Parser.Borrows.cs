@@ -28,6 +28,21 @@ namespace Neo.IronLua
 						storage.Add(local, Expression.Variable(typeof(LuaBorrow), "#borrow"));
 			}
 
+			// Operators have ordinary object results even when a CLR overload
+			// was selected. Avoid introducing a try/finally in scalar loops,
+			// whose method bodies can be serialized by the Lua dump writer.
+			internal static bool MayCarryLocation(Expression input)
+			{
+				if (input.Type != typeof(object) && input.Type != typeof(LuaResult))
+					return false;
+				if (input is DynamicExpression site)
+				{
+					var operation = (site.Binder as LuaModuleBinder)?.Binder ?? site.Binder;
+					return operation is not (UnaryOperationBinder or BinaryOperationBinder);
+				}
+				return input is not (ConstantExpression or DefaultExpression);
+			}
+
 			private static Expression Call(string name, params Expression[] args)
 				=> Expression.Call(typeof(LuaBorrow), name, null, args);
 

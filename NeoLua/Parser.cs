@@ -1388,7 +1388,7 @@ namespace Neo.IronLua
 			var declared = scope.GetStructType(local);
 			if (declared != null)
 				scope.Root.Declared[local] = declared;
-			if (scope.Root.BorrowLocals.Contains(local) && (input.Type == typeof(object) || input.Type == typeof(LuaResult)))
+			if (scope.Root.BorrowLocals.Contains(local) && BorrowLowering.MayCarryLocation(input))
 				scope.Root.Rebound.Add(local);
 			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
