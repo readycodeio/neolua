@@ -1566,6 +1566,9 @@ namespace Neo.IronLua
 
 		internal int ListSize = -1;                               // Logical Lua array capacity for list constructors
 		private int spareHashSlots;
+		// A positive value identifies a sparse key in CLR array storage.
+		// A negative value is the complement of a deleted hash cursor slot.
+		private int deletedSlot;
 		private int arrayLength = 0;                              // Current length of the array list
 		private int memberCount = 0;                              // Current length of the member list 
 
@@ -1720,8 +1723,15 @@ namespace Neo.IronLua
 			// get free item
 			var freeItemIndex = freeTopIndex;
 			freeTopIndex = entries[freeItemIndex].nextFree;
+			var restored = false;
 			if (entries[freeItemIndex].keyOrCursor != null)
+			{
+				// Restoring the same key reuses its Lua hash slot. Check the
+				// existing weak cursor before UnlinkCursor recycles its handle.
+				restored = deletedSlot == ~freeItemIndex && entries[freeItemIndex].hashCode == ~hashCode
+					&& entries[freeItemIndex].MatchesCursor(key);
 				UnlinkCursor(freeItemIndex);
+			}
 
 			// set the values
 			entries[freeItemIndex].keyOrCursor = key;
@@ -1736,7 +1746,7 @@ namespace Neo.IronLua
 			count++;
 			version++;
 			if (ListSize >= 0 && (key is not int index || index <= 0 || index > ListSize))
-				UseHashSlot();
+				UseHashSlot(restored);
 
 			return freeItemIndex;
 		} // func InsertValue
@@ -1816,6 +1826,8 @@ namespace Neo.IronLua
 			entry.isMethod = false;
 			entry.nextFree = freeTopIndex;
 			freeTopIndex = index;
+			if (ListSize >= 0)
+				deletedSlot = ~index;
 
 			count--;
 			version++;
@@ -1880,6 +1892,7 @@ namespace Neo.IronLua
 			arrayLength = 0;
 			ListSize = -1;
 			spareHashSlots = 0;
+			deletedSlot = 0;
 			memberCount = 0;
 			freeTopIndex = -1;
 			spareCursors = null;
@@ -2130,6 +2143,8 @@ namespace Neo.IronLua
 					else
 					{
 						arrayList[arrayIndex] = null;
+						if (ListSize >= 0 && index > ListSize)
+							deletedSlot = index;
 						if (arrayIndex < arrayLength)
 							arrayLength = arrayIndex; // arrayLength = arrayIndex - 1
 
@@ -2189,7 +2204,7 @@ namespace Neo.IronLua
 
 					// CLR array storage may extend past the logical Lua array.
 					if (oldValue == null && ListSize >= 0 && index > ListSize)
-						UseHashSlot();
+						UseHashSlot(deletedSlot == index);
 				}
 			}
 			else if (arrayIndex == arrayLength && value != null) // enlarge array part
@@ -3829,8 +3844,11 @@ namespace Neo.IronLua
 
 		// Track logical capacity separately from CLR array storage. Only new
 		// keys exhausting the hash part can change the border search limit.
-		private void UseHashSlot()
+		private void UseHashSlot(bool restored)
 		{
+			deletedSlot = 0;
+			if (restored)
+				return;
 			if (spareHashSlots > 0)
 			{
 				spareHashSlots--;
