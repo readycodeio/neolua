@@ -1147,7 +1147,7 @@ namespace Neo.IronLua
 			chunk = globalScope.Inference?.Optimize(chunk, globalScope.References) ?? chunk;
 			if (globalScope.HasViewReceivers)
 				chunk = (LambdaExpression)new ViewBindings(globalScope.Iterators).Visit(chunk);
-			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
+			chunk = (LambdaExpression)new BorrowLowering(globalScope, chunk).Visit(chunk);
 			chunk = (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
 			return globalScope.HasViewAccess ? (LambdaExpression)new ViewCompiler().Visit(chunk) : chunk;
 		} // func ParseChunk

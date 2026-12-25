@@ -19,14 +19,70 @@ namespace Neo.IronLua
 			private readonly Dictionary<ParameterExpression, int> active = new();
 			private int scopeDepth;
 
-			internal BorrowLowering(GlobalScope root)
+			internal BorrowLowering(GlobalScope root, LambdaExpression chunk)
 			{
 				this.root = root;
-				// Reads on a loop backedge can precede the assignment in the
-				// tree. Give a rebindable local its slot from declaration onward.
+				// A backedge can read a location before its first assignment in
+				// tree order. Preallocate unless every origin is an ordinary value.
+				if (root.Rebound.Count == 0)
+					return;
+				var ordinary = new OrdinaryCopies(root).Analyze(chunk);
 				foreach (var local in root.Rebound)
-					if (!root.Captures.Contains(local))
+					if (!root.Captures.Contains(local) && !ordinary.Contains(local))
 						storage.Add(local, Expression.Variable(typeof(LuaBorrow), "#borrow"));
+			}
+
+			// A cycle of local copies (including parallel assignment temporaries)
+			// cannot create a location. Propagate any uncertain write through the
+			// entire cycle, independent of branch and iteration order.
+			private sealed class OrdinaryCopies : DynamicExpressionVisitor
+			{
+				private readonly HashSet<ParameterExpression> ordinary;
+				private readonly Dictionary<ParameterExpression, List<ParameterExpression>> copies = new();
+				private readonly Queue<ParameterExpression> pending = new();
+
+				internal OrdinaryCopies(GlobalScope root)
+				{
+					ordinary = new(root.BorrowLocals);
+					if (root.AssignmentTemps != null)
+						ordinary.UnionWith(root.AssignmentTemps);
+					ordinary.ExceptWith(root.Captures);
+					ordinary.ExceptWith(root.Declared.Keys);
+					if (root.References != null)
+						ordinary.ExceptWith(root.References.Addressed);
+				}
+
+				internal HashSet<ParameterExpression> Analyze(LambdaExpression chunk)
+				{
+					Visit(chunk);
+					while (pending.TryDequeue(out var source))
+						if (copies.TryGetValue(source, out var targets))
+							foreach (var target in targets)
+								if (ordinary.Remove(target))
+									pending.Enqueue(target);
+					return ordinary;
+				}
+
+				protected override Expression VisitBinary(BinaryExpression node)
+				{
+					if (node.NodeType == ExpressionType.Assign && node.Left is ParameterExpression target
+						&& ordinary.Contains(target) && MayCarryLocation(node.Right))
+					{
+						if (node.Right is ParameterExpression source && ordinary.Contains(source))
+						{
+							if (!copies.TryGetValue(source, out var targets))
+								copies.Add(source, targets = new());
+							targets.Add(target);
+						}
+						else if (node.Right is not UnaryExpression { NodeType: ExpressionType.Convert, Method: null } box
+							|| !LuaEmit.IsLuaNumber(box.Operand.Type))
+						{
+							ordinary.Remove(target);
+							pending.Enqueue(target);
+						}
+					}
+					return base.VisitBinary(node);
+				}
 			}
 
 			// Operators have ordinary object results even when a CLR overload
