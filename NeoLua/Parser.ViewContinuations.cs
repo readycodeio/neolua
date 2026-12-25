@@ -37,6 +37,21 @@ namespace Neo.IronLua
 			}
 		}
 
+		// A statically resolved, by-value producer can also feed an
+		// untyped local. Its continuation receives the actual typed result.
+		private sealed class ViewProducer : Expression
+		{
+			internal readonly Expression Value;
+			internal ViewProducer(Expression value) => Value = value;
+			public override ExpressionType NodeType => ExpressionType.Extension;
+			public override Type Type => typeof(LuaBorrow);
+			protected override Expression VisitChildren(ExpressionVisitor visitor)
+			{
+				var value = visitor.Visit(Value);
+				return value == Value ? this : new ViewProducer(value);
+			}
+		}
+
 		private sealed class ViewAccess : Expression
 		{
 			internal readonly Lua Runtime;
@@ -129,14 +144,16 @@ namespace Neo.IronLua
 					var output = Expression.Variable(exit.Type);
 					return Expression.Block(new[] { output }, Expression.Assign(output, body), Expression.Label(exit, output));
 				}
-				if (node is not ViewAccess access)
+				var access = node as ViewAccess;
+				if (access == null && node is not ViewProducer)
 					return base.VisitExtension(node);
 
 				// Skip this operation's own frame. Its consumer is the outer
 				// operation, the typed destination, or the declaring Lua block.
 				ViewContinuation continuation = null;
 				LabelTarget target = null;
-				if (access.Binder is GetMemberBinder or GetIndexBinder or InvokeMemberBinder or InvokeBinder && regions.Count > 1)
+				if ((node is ViewProducer || access.Binder is GetMemberBinder or GetIndexBinder or InvokeMemberBinder or InvokeBinder)
+					&& regions.Count > 1)
 				{
 					Expression selected = null;
 					int scopeDepth = 0;
@@ -153,6 +170,20 @@ namespace Neo.IronLua
 					}
 					if (selected != null)
 						continuation = new ViewContinuation(selected, tokens, views, scopeDepth);
+				}
+
+				if (node is ViewProducer producer)
+				{
+					var value = Visit(producer.Value);
+					if (continuation == null)
+						return Expression.Block(value, Lua.ThrowExpression("Cannot store a scoped view outside its binding.", typeof(LuaBorrow)));
+					used.Add(target);
+					var arguments = views.Cast<Expression>().Prepend(value).ToArray();
+					var parameters = arguments.Select(a => Expression.Parameter(a.Type)).ToArray();
+					// Defer the suffix just as for a dynamically selected producer.
+					var lazy = new Lazy<NativePlan>(() => continuation.Compile(parameters[0], parameters));
+					var selected = Expression.Property(Expression.Constant(lazy), nameof(lazy.Value));
+					return Expression.Return(target, continuation.Call(selected, arguments), typeof(LuaBorrow));
 				}
 
 				var selector = new LuaBorrowBinder(access.Runtime, access.Binder, access.Types,

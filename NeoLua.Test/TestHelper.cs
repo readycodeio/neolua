@@ -9,7 +9,8 @@ namespace LuaDLR.Test
 {
 	public class TestHelper
 	{
-		public static bool PrintExpressionTree = true;
+		// Dumping every compiled chunk can push TRX reports past the CI reader's size limit.
+		public static readonly bool PrintExpressionTree = Environment.GetEnvironmentVariable("NEOLUA_TEST_DUMP_TREES") == "1";
 
 		// Lua.StackTraceCompileOptions is unavailable on .NET 6 and later.
 		protected static LuaCompileOptions ExceptionCompileOptions

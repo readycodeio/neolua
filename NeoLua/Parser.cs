@@ -1147,7 +1147,7 @@ namespace Neo.IronLua
 			chunk = globalScope.Inference?.Optimize(chunk, globalScope.References) ?? chunk;
 			if (globalScope.HasViewReceivers)
 				chunk = (LambdaExpression)new ViewBindings(globalScope.Iterators).Visit(chunk);
-			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
+			chunk = (LambdaExpression)new BorrowLowering(globalScope, chunk).Visit(chunk);
 			chunk = (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
 			return globalScope.HasViewAccess ? (LambdaExpression)new ViewCompiler().Visit(chunk) : chunk;
 		} // func ParseChunk
@@ -1159,9 +1159,11 @@ namespace Neo.IronLua
 		{
 			private readonly Dictionary<ParameterExpression, ParameterExpression> merged = new();
 			private readonly HashSet<Expression> transfers = new();
+			private readonly GlobalScope root;
 
 			internal MergeRebindings(GlobalScope root)
 			{
+				this.root = root;
 				foreach (var (prior, next, move, clear) in root.Rebindings)
 				{
 					if (root.Captures.Contains(next) || root.References?.Addressed.Contains(next) == true
@@ -1183,7 +1185,14 @@ namespace Neo.IronLua
 				=> merged.GetValueOrDefault(node, node);
 
 			protected override Expression VisitBinary(BinaryExpression node)
-				=> transfers.Contains(node) ? Expression.Default(node.Type) : base.VisitBinary(node);
+			{
+				if (transfers.Contains(node))
+					return Expression.Default(node.Type);
+				var copy = (BinaryExpression)base.VisitBinary(node);
+				if (copy != node && root.ConversionInput(node) is Expression input)
+					root.RecordConversion(copy, Visit(input));
+				return copy;
+			}
 		}
 
 		private static string CreateNameFromFile(string fileName)
@@ -1534,6 +1543,19 @@ namespace Neo.IronLua
 
 			Expression BindInitializer(int index, Expression value)
 			{
+				// Reassigning an inferred local can change its type. Keep a
+				// statically resolved view producer typed across the assignment.
+				// A local or field may alias a caller's ref parameter. Passing
+				// such a location to a by-value continuation would detach it.
+				if (registerLocals == null && index < prefixes.Count && value.Type.IsByRefLike
+					&& value is MethodCallExpression or MemberExpression { Member: PropertyInfo } or IndexExpression or NewExpression
+					&& prefixes[index] is { Member: null, Indices: null, Instance: ParameterExpression target }
+					&& scope.Root.BorrowLocals.Contains(target) && scope.GetStructType(target) == null)
+				{
+					scope.Root.HasViewAccess = true;
+					return Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Object), null,
+						new ViewRegion(new ViewProducer(value), operation: true));
+				}
 				if (registerLocals == null || index >= registerLocals.Count)
 					return value;
 
@@ -3179,7 +3201,6 @@ namespace Neo.IronLua
 
 				// Create the variable for the table
 				var tableVar = scopeTable.RegisterVariable(typeof(LuaTable), "#table");
-				scopeTable.AddExpression(Expression.Assign(tableVar, CreateEmptyTableExpression()));
 
 				var fieldCount = 1;
 				ParseTableField(tableVar, scopeTable, code, ref index);
@@ -3199,9 +3220,8 @@ namespace Neo.IronLua
 
 				// List fields reserve Lua array slots even if their values are nil.
 				// A dynamic final field adjusts this count in RtTableSetObjects.
-				if (index > 1)
-					scopeTable.InsertExpression(1, Expression.Call(tableVar, nameof(LuaTable.ReserveList), null,
-						Expression.Constant(index - 1), Expression.Constant(fieldCount - (index - 1))));
+				scopeTable.InsertExpression(0, Expression.Assign(tableVar,
+					CreateTableExpression(index - 1, fieldCount - (index - 1))));
 				scopeTable.AddExpression(tableVar);
 				scopeTable.ExpressionBlockType = typeof(LuaTable);
 
@@ -3213,7 +3233,7 @@ namespace Neo.IronLua
 			else
 			{
 				FetchToken(LuaToken.BracketCurlyClose, code);
-				return CreateEmptyTableExpression();
+				return CreateTableExpression(0, 0);
 			}
 		} // func ParseTableConstructor
 
@@ -3274,8 +3294,9 @@ namespace Neo.IronLua
 			}
 		} // proc ParseTableField
 
-		private static Expression CreateEmptyTableExpression()
-			=> Expression.New(typeof(LuaTable));
+		private static Expression CreateTableExpression(int fields, int keyedFields)
+			=> Expression.Call(typeof(LuaTable), nameof(LuaTable.Create), null,
+				Expression.Constant(fields), Expression.Constant(keyedFields));
 
 		#endregion
 

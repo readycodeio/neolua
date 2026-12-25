@@ -19,14 +19,70 @@ namespace Neo.IronLua
 			private readonly Dictionary<ParameterExpression, int> active = new();
 			private int scopeDepth;
 
-			internal BorrowLowering(GlobalScope root)
+			internal BorrowLowering(GlobalScope root, LambdaExpression chunk)
 			{
 				this.root = root;
-				// Reads on a loop backedge can precede the assignment in the
-				// tree. Give a rebindable local its slot from declaration onward.
+				// A backedge can read a location before its first assignment in
+				// tree order. Preallocate unless every origin is an ordinary value.
+				if (root.Rebound.Count == 0)
+					return;
+				var ordinary = new OrdinaryCopies(root).Analyze(chunk);
 				foreach (var local in root.Rebound)
-					if (!root.Captures.Contains(local))
+					if (!root.Captures.Contains(local) && !ordinary.Contains(local))
 						storage.Add(local, Expression.Variable(typeof(LuaBorrow), "#borrow"));
+			}
+
+			// A cycle of local copies (including parallel assignment temporaries)
+			// cannot create a location. Propagate any uncertain write through the
+			// entire cycle, independent of branch and iteration order.
+			private sealed class OrdinaryCopies : DynamicExpressionVisitor
+			{
+				private readonly HashSet<ParameterExpression> ordinary;
+				private readonly Dictionary<ParameterExpression, List<ParameterExpression>> copies = new();
+				private readonly Queue<ParameterExpression> pending = new();
+
+				internal OrdinaryCopies(GlobalScope root)
+				{
+					ordinary = new(root.BorrowLocals);
+					if (root.AssignmentTemps != null)
+						ordinary.UnionWith(root.AssignmentTemps);
+					ordinary.ExceptWith(root.Captures);
+					ordinary.ExceptWith(root.Declared.Keys);
+					if (root.References != null)
+						ordinary.ExceptWith(root.References.Addressed);
+				}
+
+				internal HashSet<ParameterExpression> Analyze(LambdaExpression chunk)
+				{
+					Visit(chunk);
+					while (pending.TryDequeue(out var source))
+						if (copies.TryGetValue(source, out var targets))
+							foreach (var target in targets)
+								if (ordinary.Remove(target))
+									pending.Enqueue(target);
+					return ordinary;
+				}
+
+				protected override Expression VisitBinary(BinaryExpression node)
+				{
+					if (node.NodeType == ExpressionType.Assign && node.Left is ParameterExpression target
+						&& ordinary.Contains(target) && MayCarryLocation(node.Right))
+					{
+						if (node.Right is ParameterExpression source && ordinary.Contains(source))
+						{
+							if (!copies.TryGetValue(source, out var targets))
+								copies.Add(source, targets = new());
+							targets.Add(target);
+						}
+						else if (node.Right is not UnaryExpression { NodeType: ExpressionType.Convert, Method: null } box
+							|| !LuaEmit.IsLuaNumber(box.Operand.Type))
+						{
+							ordinary.Remove(target);
+							pending.Enqueue(target);
+						}
+					}
+					return base.VisitBinary(node);
+				}
 			}
 
 			// Operators have ordinary object results even when a CLR overload
@@ -212,6 +268,17 @@ namespace Neo.IronLua
 
 			protected override Expression VisitMethodCall(MethodCallExpression node)
 			{
+				if (node.Method.DeclaringType == typeof(LuaDeconstruction) && node.Method.Name == nameof(LuaDeconstruction.ExpandAssignment))
+				{
+					var input = node.Arguments[0];
+					if (input is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } box && box.Operand.Type == typeof(LuaResult))
+						input = box.Operand;
+					var value = Visit(input);
+					if (Slot(value) is Expression slot)
+						return Wrap(Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.ExpandSlot), null,
+							slot, node.Arguments[1], Visit(node.Arguments[2])), node.Type);
+					return node.Update(null, node.Arguments.Skip(1).Select(Visit).Prepend(Lua.EnsureType(value, typeof(object))));
+				}
 				if (node.Method == Lua.ResultFromValueMethodInfo)
 				{
 					var operand = Visit(node.Arguments[0]);
@@ -220,11 +287,20 @@ namespace Neo.IronLua
 					return node.Update(null, new[] { operand });
 				}
 				if (node.Method.DeclaringType == typeof(LuaEmit) && node.Method.Name == "GetArgument"
-					&& node.Arguments[0] is UnaryExpression cast && node.Arguments[1] is ConstantExpression { Value: 0 })
+					&& node.Arguments[0] is UnaryExpression cast && node.Arguments[1] is ConstantExpression { Value: int index })
 				{
 					var source = Visit(cast.Operand);
-					if (Slot(source) != null)
-						return Adjust(source, node.Type, x => Expression.Call(node.Method, cast.Update(x), node.Arguments[1]));
+					// Preserve unchanged assignment nodes. Reference lowering
+					// uses their original identities to check pinned values.
+					Expression Read(Expression list) => node.Update(null, new[] { cast.Update(list), node.Arguments[1] });
+					if (Slot(source) is not Expression slot)
+						return Read(source);
+					if (index == 0)
+						return Adjust(source, node.Type, Read);
+					// A live slot represents exactly one value. Later results are nil.
+					var temp = Expression.Variable(typeof(LuaBorrow));
+					return Expression.Block(new[] { temp }, Expression.Assign(temp, slot),
+						Expression.Condition(Live(temp), Expression.Default(node.Type), Read(Wrap(temp, source.Type))));
 				}
 				return base.VisitMethodCall(node);
 			}
@@ -282,9 +358,10 @@ namespace Neo.IronLua
 				Expression module = Expression.Constant(null, typeof(Assembly));
 				if (wrapper != null)
 					module = fallback[^1] = args[^1];
-				var descriptors = operands.Select((a, i) => a is ParameterExpression ? Tag(a) : Lua.EnsureType(fallback[i], typeof(object)));
-				// Ordinary Lua calls have no managed receiver. In particular do
-				// not box numeric arguments merely to probe a library function.
+				// Keep the same unboxed integer arguments as the ordinary call
+				// site. Its DLR restrictions already handle both integer widths.
+				var descriptors = operands.Select((a, i) => a is ParameterExpression ? Tag(a)
+					: types[i] == typeof(LuaInteger) ? fallback[i] : Lua.EnsureType(fallback[i], typeof(object)));
 				Expression enabled = null;
 				if (binder is InvokeBinder)
 				{
