@@ -368,6 +368,9 @@ namespace Neo.IronLua
 			public ParameterExpression AddressOf(ParameterExpression local)
 				=> (Root.References ??= new ReferenceLocals(Root)).Address(local, GetStructType(local) ?? local.Type);
 
+			public void RegisterCandidate(ParameterExpression local)
+				=> (Root.Inference ??= new LocalInference()).Register(local);
+
 			public void RecordConversion(BinaryExpression assignment, Expression input)
 				=> (Root.AssignmentInputs ??= new Dictionary<BinaryExpression, Expression>()).Add(assignment, input);
 
@@ -584,6 +587,7 @@ namespace Neo.IronLua
 			public override Lua Runtime => runtime;
 			internal Expression ModuleParameter { get; set; }
 			internal ReferenceLocals References { get; set; }
+			internal LocalInference Inference { get; set; }
 			internal Dictionary<BinaryExpression, Expression> AssignmentInputs { get; set; }
 			private Dictionary<Assembly, ParameterExpression> accessTests;
 			private ParameterExpression moduleLocal;
@@ -1025,7 +1029,10 @@ namespace Neo.IronLua
 			var chunk = typeDelegate is null ?
 				Expression.Lambda(body, chunkName, parameters) :
 				Expression.Lambda(typeDelegate, body, chunkName, parameters);
-			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
+			// Address-taken bindings have already become reference cells by the
+			// time local inference sees the tree.
+			chunk = (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
+			return globalScope.Inference?.Optimize(chunk) ?? chunk;
 		} // func ParseChunk
 
 		private static string CreateNameFromFile(string fileName)
@@ -1306,6 +1313,7 @@ namespace Neo.IronLua
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
 		{
+			var inferLocal = isLocal && code.LookAhead.Typ != LuaToken.Colon;
 			List<(ParameterExpression Local, bool IsConst)> registerLocals = null;
 			ParameterExpression closeLocal = null;
 			var prefixes = new List<PrefixMemberInfo>();
@@ -1387,9 +1395,10 @@ namespace Neo.IronLua
 
 					if (prefixes.Count == 1) // one expression, one variable?
 					{
-						scope.AddExpression(
-							prefixes[0].GenerateSet(scope, BindTypeAlias(0, expr.Current ?? Expression.Constant(null, typeof(object))))
-						);
+						var input = BindTypeAlias(0, expr.Current ?? Expression.Constant(null, typeof(object)));
+						if (inferLocal && closeLocal == null && LocalInference.IsCandidate(input))
+							scope.RegisterCandidate(registerLocals[0].Local);
+						scope.AddExpression(prefixes[0].GenerateSet(scope, input));
 					}
 					else if (expr.Current is null) // No expression, assign null
 					{
