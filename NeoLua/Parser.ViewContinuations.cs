@@ -22,14 +22,18 @@ namespace Neo.IronLua
 			internal readonly Expression Body;
 			internal readonly bool Operation;
 			internal readonly Type Requested;
-			internal ViewRegion(Expression body, bool operation = false, Type requested = null)
-				=> (Body, Operation, Requested) = (body, operation, requested);
+			internal readonly ParameterExpression[] Stores;
+			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null)
+				=> (Body, Operation, Requested, Stores) = (body, operation, requested, stores ?? Array.Empty<ParameterExpression>());
 
 			public override ExpressionType NodeType => ExpressionType.Extension;
 			public override Type Type => Requested ?? Body.Type;
 
 			protected override Expression VisitChildren(ExpressionVisitor visitor)
-				=> new ViewRegion(visitor.Visit(Body), Operation, Requested);
+			{
+				var body = visitor.Visit(Body);
+				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores);
+			}
 		}
 
 		private sealed class ViewAccess : Expression
@@ -70,6 +74,7 @@ namespace Neo.IronLua
 			private readonly Stack<Expression> path = new();
 			private readonly Stack<(ViewRegion Region, LabelTarget Exit)> regions = new();
 			private readonly HashSet<LabelTarget> used = new();
+			private readonly Dictionary<BlockExpression, ViewContinuation.Liveness> liveness = new();
 
 			internal ViewCompiler(LuaBorrow.Shape[] tokens = null, ParameterExpression[] views = null)
 			{
@@ -122,16 +127,19 @@ namespace Neo.IronLua
 				LabelTarget target = null;
 				if (access.Binder is GetMemberBinder or GetIndexBinder or InvokeMemberBinder or InvokeBinder && regions.Count > 1)
 				{
+					Expression selected = null;
 					foreach (var (frame, exit) in regions.Skip(1))
 					{
 						var suffix = Remaining(path, frame);
 						if (suffix == null)
 							break;
 						target = exit;
-						continuation = new ViewContinuation(suffix, tokens, views);
+						selected = suffix;
 						if (!frame.Operation)
 							break;
 					}
+					if (selected != null)
+						continuation = new ViewContinuation(selected, tokens, views);
 				}
 
 				var selector = new LuaBorrowBinder(access.Runtime, access.Binder, access.Types,
@@ -156,7 +164,7 @@ namespace Neo.IronLua
 			// Walking from the completed operation back to its consumer gives
 			// the continuation. Omit completed statements, tests and operands.
 			// Finally handlers above the split unwind on the original stack.
-			private static Expression Remaining(IEnumerable<Expression> path, ViewRegion frame)
+			private Expression Remaining(IEnumerable<Expression> path, ViewRegion frame)
 			{
 				Expression child = null;
 				bool producer = true;
@@ -178,7 +186,14 @@ namespace Neo.IronLua
 								var index = block.Expressions.IndexOf(child);
 								if (index < 0)
 									return null;
-								result = Expression.Block(block.Type, block.Expressions.Skip(index + 1).Prepend(result));
+								if (frame.Body == block && !frame.Operation && index + 1 < block.Expressions.Count)
+								{
+									if (!liveness.TryGetValue(block, out var variables))
+										liveness.Add(block, variables = new ViewContinuation.Liveness(block, frame.Stores));
+									result = new ViewContinuation.Tail(variables, index + 1, result);
+								}
+								else
+									result = Expression.Block(block.Type, block.Expressions.Skip(index + 1).Prepend(result));
 								break;
 							case TryExpression guard when guard.Body == child && guard.Handlers.Count == 0:
 								break;
@@ -236,11 +251,119 @@ namespace Neo.IronLua
 					.Prepend(Expression.Variable(typeof(int))).ToArray();
 			}
 
-			private sealed class Variables : DynamicExpressionVisitor
+			// A continuation may start at any statement of a lexical block.
+			// Analyze the block just once, backwards. A local never used in
+			// the prefix can be declared in the selected continuation instead
+			// of occupying a parameter at every earlier site.
+			internal sealed class Liveness
+			{
+				internal readonly BlockExpression Block;
+				private readonly ParameterExpression[] slots;
+				private readonly Dictionary<ParameterExpression, int> first = new();
+				private readonly Variables[] inputs;
+
+				internal Liveness(BlockExpression block, ParameterExpression[] slots)
+				{
+					Block = block;
+					this.slots = slots;
+					var statements = block.Expressions;
+					inputs = new Variables[statements.Count];
+					var locals = new HashSet<ParameterExpression>(block.Variables.Concat(slots));
+					var starts = new List<ParameterExpression>[statements.Count];
+					for (int i = 0; i < statements.Count; i++)
+					{
+						var usage = inputs[i] = new Variables();
+						usage.Visit(statements[i]);
+						foreach (var p in usage.Free)
+							if (locals.Contains(p) && first.TryAdd(p, i))
+								(starts[i] ??= new List<ParameterExpression>()).Add(p);
+					}
+
+					// Keep the caller's storage when a backedge could have
+					// initialized a binding in an earlier pass through this block.
+					if (inputs.Take(inputs.Length - 1).Any(u => u.Labels.Count != 0))
+						first.Clear();
+					for (int i = inputs.Length - 1; i >= 0; i--)
+					{
+						var usage = inputs[i];
+						if (i + 1 < inputs.Length)
+							usage.Merge(inputs[i + 1]);
+						if (first.Count > 0 && starts[i] != null)
+						{
+							usage.Free.ExceptWith(starts[i]);
+							usage.Captured.ExceptWith(starts[i]);
+						}
+					}
+				}
+
+				internal void Include(Variables variables, int start)
+					=> variables.Merge(inputs[start]);
+
+				internal Expression Materialize(int start, Expression head)
+				{
+					bool Local(ParameterExpression p) => first.TryGetValue(p, out var i) && i >= start;
+					var body = Expression.Block(Block.Type, Block.Variables.Where(Local),
+						Block.Expressions.Skip(start).Prepend(head));
+					var moved = slots.Where(Local).ToArray();
+					return moved.Length == 0 ? body : BorrowLowering.WithStorage(moved, body);
+				}
+			}
+
+			// Retain a range, not a separate copy of every suffix. Materialize
+			// it only if the binder actually selected a native return.
+			internal sealed class Tail : Expression
+			{
+				internal readonly Liveness BlockInfo;
+				internal readonly int Start;
+				internal readonly Expression Head;
+
+				internal Tail(Liveness block, int start, Expression head)
+					=> (BlockInfo, Start, Head) = (block, start, head);
+
+				public override ExpressionType NodeType => ExpressionType.Extension;
+				public override Type Type => BlockInfo.Block.Type;
+				protected override Expression VisitChildren(ExpressionVisitor visitor)
+					=> visitor.Visit(BlockInfo.Materialize(Start, Head));
+			}
+
+			internal sealed class Variables : DynamicExpressionVisitor
 			{
 				internal readonly HashSet<ParameterExpression> Free = new();
 				internal readonly HashSet<ParameterExpression> Captured = new();
 				internal readonly HashSet<LabelTarget> Jumps = new(), Labels = new();
+
+				internal void Merge(Variables other)
+				{
+					Free.UnionWith(other.Free);
+					Captured.UnionWith(other.Captured);
+					Jumps.UnionWith(other.Jumps);
+					Labels.UnionWith(other.Labels);
+				}
+
+				protected override Expression VisitExtension(Expression node)
+				{
+					switch (node)
+					{
+						case Tail tail:
+							Visit(tail.Head);
+							tail.BlockInfo.Include(this, tail.Start);
+							break;
+						case ViewRegion region:
+							Visit(region.Body);
+							break;
+						case ViewAccess access:
+							foreach (var descriptor in access.Descriptors)
+								Visit(descriptor);
+							foreach (var operand in access.Operands)
+								Visit(operand);
+							Visit(access.Enabled);
+							Visit(access.Fallback);
+							break;
+						default:
+							return base.VisitExtension(node);
+					}
+					return node;
+				}
 
 				protected override Expression VisitGoto(GotoExpression node)
 				{

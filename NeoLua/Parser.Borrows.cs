@@ -68,7 +68,7 @@ namespace Neo.IronLua
 			private static Expression Assign(Expression slot, Expression value)
 				=> Call(nameof(LuaBorrow.Assign), slot, value);
 
-			private static Expression WithStorage(IEnumerable<ParameterExpression> slots, Expression body)
+			internal static Expression WithStorage(IEnumerable<ParameterExpression> slots, Expression body)
 			{
 				var cleanup = slots.Select(s => Assign(s, Expression.Default(typeof(LuaBorrow))));
 				var initialize = slots.Select(s => (Expression)Expression.Assign(s, Expression.Default(typeof(LuaBorrow))));
@@ -97,7 +97,7 @@ namespace Neo.IronLua
 					b.NodeType == ExpressionType.Assign && b.Left is ParameterExpression target
 					&& root.BorrowLocals.Contains(target) && !node.Variables.Contains(target));
 				if (root.HasViewAccess && !forwards && (slots.Length > 0 || node.Variables.Any(root.Captures.Contains)))
-					block = new ViewRegion(block);
+					block = new ViewRegion(block, stores: slots);
 				if (slots.Length > 0)
 					block = WithStorage(slots, block);
 				return output == null ? block : Wrap(block, node.Type);
@@ -115,7 +115,10 @@ namespace Neo.IronLua
 			{
 				if (node.NodeType == ExpressionType.Assign && node.Left.Type.IsByRefLike
 					&& root.ConversionInput(node) is Expression source && Slot(Visit(source)) is Expression slotInput)
+				{
+					root.HasViewAccess = true;
 					return node.Update(node.Left, null, new ViewRegion(slotInput, requested: node.Left.Type));
+				}
 				if (node.NodeType != ExpressionType.Assign || node.Left is not ParameterExpression local
 					|| !active.Contains(local) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
 					return base.VisitBinary(node);
