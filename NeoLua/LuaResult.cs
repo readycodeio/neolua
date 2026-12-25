@@ -222,7 +222,7 @@ namespace Neo.IronLua
 		// A CLR array is one Lua value. Expand only actual result lists and varargs.
 		// Keep the public array-expanding constructor for existing .NET callers.
 		internal static LuaResult FromValue(object value)
-			=> value as LuaResult ?? new LuaResult(CopyMode.None,
+			=> new LuaResult(CopyMode.None,
 				value is ILuaValues values ? RawValues(values) : new[] { value });
 
 		internal object Raw(int index) => (uint)index < result.Length ? result[index] : null;

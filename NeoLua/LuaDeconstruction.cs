@@ -33,10 +33,10 @@ namespace Neo.IronLua
 		internal static LuaResult ExpandAssignment(object source, int count, Assembly module)
 		{
 			if (source is ILuaValues { Count: not 1 })
-				return LuaResult.FromValue(source);
+				return source as LuaResult ?? LuaResult.FromValue(source);
 			var item = source is ILuaValues values ? LuaResult.RawValues(values)[0] : source;
 			if (item == null || !CanDeconstruct(item.GetType()) || FindReader(item.GetType(), count, module) is not Reader read)
-				return LuaResult.FromValue(source);
+				return source as LuaResult ?? LuaResult.FromValue(source);
 
 			// A typed value was already boxed as a snapshot at the assignment site.
 			// Preserve existing mutable boxes and never overwrite a borrowed list.

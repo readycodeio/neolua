@@ -92,7 +92,7 @@ namespace Neo.IronLua
 			try
 			{
 				var r = chunk.DynamicInvoke(args);
-				return LuaResult.FromValue(r);
+				return r as LuaResult ?? LuaResult.FromValue(r);
 			}
 			catch (TargetInvocationException e)
 			{

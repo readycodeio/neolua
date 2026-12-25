@@ -2824,7 +2824,7 @@ namespace Neo.IronLua
 						}
 
 					default:
-						return new LuaResult(LuaInteger.ToClr(method));
+						return LuaResult.FromValue(LuaInteger.ToClr(method));
 				}
 			}
 			catch (TargetInvocationException e)
