@@ -219,8 +219,16 @@ namespace Neo.IronLua
 					case LuaTryGetMemberReturn.NotReadable:
 						throw new LuaEmitException(LuaEmitException.CanNotReadMember, instance.Type.Name, memberName);
 					case LuaTryGetMemberReturn.ValidExpression:
-						if (result.Type.IsByRef)
+						if (result.Type.IsByRef && instance.Type.IsValueType)
 							throw ParseError(tokenStart, LuaEmitException.GetMessageText(LuaEmitException.ManagedReference, memberName));
+						if (result.Type.IsByRef || !instance.Type.IsValueType && result is MemberExpression { Member: FieldInfo { IsInitOnly: false } }
+							&& LuaStruct.IsStruct(result.Type))
+						{
+							var read = ModuleDynamic(scope, lua.GetGetMemberBinder(memberName), instance);
+							if (LuaStruct.IsStruct(result.Type.GetElementType() ?? result.Type))
+								scope.Root.KnownBorrows.Add(read);
+							return read;
+						}
 						return result;
 					default:
 						throw new ArgumentException("Internal return type of TryGetMember");
@@ -234,7 +242,10 @@ namespace Neo.IronLua
 		private static Expression MemberSetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName, Expression set)
 		{
 			var lua = scope.Runtime;
-			if (LuaEmit.IsDynamicType(instance.Type)) // first call the dynamic interface
+			if (LuaEmit.IsDynamicType(instance.Type) || !instance.Type.IsValueType &&
+				(instance.Type.GetRuntimeProperties().Any(p => p.Name == memberName &&
+					(p.PropertyType.IsByRef || LuaStruct.IsStruct(p.PropertyType) && LuaEmit.IsDynamicType(set.Type)))
+				|| instance.Type.GetRuntimeFields().Any(f => f.Name == memberName && LuaStruct.IsStruct(f.FieldType))))
 			{
 				return ModuleDynamic(scope, lua.GetSetMemberBinder(memberName),
 					ConvertObjectExpression(lua, tokenStart, instance, true),
@@ -250,6 +261,10 @@ namespace Neo.IronLua
 					case LuaTrySetMemberReturn.None:
 						throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type.Name, memberName);
 					case LuaTrySetMemberReturn.NotWritable:
+						if (LuaStruct.IsStruct(instance.Type) || instance.Type.GetRuntimeProperties().Any(p =>
+							p.Name == memberName && LuaStruct.IsStruct(p.PropertyType) && LuaMemberAccess.CanAccess(p, module)))
+							return Expression.Block(instance, set, Lua.ThrowExpression(
+								LuaEmitException.GetMessageText(LuaEmitException.CanNotWriteMember, instance.Type.Name, memberName)));
 						throw new LuaEmitException(LuaEmitException.CanNotWriteMember, instance.Type.Name, memberName);
 					case LuaTrySetMemberReturn.ValidExpression:
 						return result;
@@ -343,7 +358,8 @@ namespace Neo.IronLua
 					instance, null
 				);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type))
+			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
+				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.PropertyType.IsByRef && p.GetIndexParameters().Length != 0))
 				return MemberGetSandbox(scope, ModuleDynamic(scope, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length)),
 					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, getExpressionFunction, getExpressionTypeFunction)), instance, null);
 			else
@@ -394,7 +410,9 @@ namespace Neo.IronLua
 					);
 				}
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type))
+			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
+				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.GetIndexParameters().Length != 0 &&
+					(p.PropertyType.IsByRef || LuaStruct.IsStruct(p.PropertyType) && LuaEmit.IsDynamicType(set.Type))))
 				return ModuleDynamic(scope, runtime.GetSetIndexMember(new CallInfo(indexes.Length)),
 					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, set, getExpressionFunction, getExpressionTypeFunction));
 			else
@@ -502,7 +520,8 @@ namespace Neo.IronLua
 					}), tStart), result, null, memberName
 				);
 			}
-			else if (LuaEmit.IsDynamicType(instance.Type) || dynamicArgs)
+			else if (LuaEmit.IsDynamicType(instance.Type) || dynamicArgs || !instance.Type.IsValueType &&
+				instance.Type.GetRuntimeMethods().Any(m => m.Name == memberName && m.ReturnType.IsByRef))
 			{
 				var dynamicArguments = new Expression[arguments.Count + 1];
 

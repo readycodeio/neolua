@@ -32,6 +32,8 @@ namespace Neo.IronLua
 
 		private readonly int?[] aliases;
 		private readonly System.Type[] annotations;
+		internal System.Type[] Annotations => annotations;
+		internal int?[] Aliases => aliases;
 
 		internal LuaModuleBinder(CallSiteBinder binder, int?[] aliases = null, System.Type[] annotations = null)
 		{
@@ -55,6 +57,30 @@ namespace Neo.IronLua
 				? binders.GetValue(binder, b => new LuaModuleBinder(b))
 				: new LuaModuleBinder(binder, aliases, annotations);
 			return Expression.Dynamic(wrapped, wrapped.ReturnType, args.Append(module));
+		}
+
+		// Ordinary and borrowed calls share the same explicit argument indices.
+		internal static System.Type MapInputs(DynamicMetaObject[] inputs, System.Type[] annotations, int?[] aliases, LuaMemberAccess module)
+		{
+			if (annotations != null || aliases != null)
+			{
+				var count = annotations?.Length ?? aliases.Length;
+				var offset = inputs.Length - count; // table calls prepend self
+				for (var i = 0; i < count; i++)
+				{
+					var annotation = annotations?[i];
+					if (annotation != null && !LuaMemberAccess.CanAccess(annotation, module))
+						return annotation;
+					if (annotation != null && aliases?[i] == null)
+						inputs[offset + i] = new LocalInput(inputs[offset + i], null, annotation);
+				}
+				// Resolve aliases only after wrapping their source arguments.
+				if (aliases != null)
+					for (var i = 0; i < count; i++)
+						if (aliases[i] is int index)
+							inputs[offset + i] = new LocalInput(inputs[offset + i], inputs[offset + index], annotations?[i]);
+			}
+			return null;
 		}
 
 		public override DynamicMetaObject Bind(DynamicMetaObject target, DynamicMetaObject[] args)
@@ -89,25 +115,9 @@ namespace Neo.IronLua
 				target = new DynamicMetaObject(target.Expression, target.Restrictions, target.Value);
 
 			var inputs = args[..^1];
-			if (annotations != null || aliases != null)
-			{
-				var count = annotations?.Length ?? aliases.Length;
-				var offset = inputs.Length - count; // table calls prepend self
-				for (var i = 0; i < count; i++)
-				{
-					var annotation = annotations?[i];
-					if (annotation != null && !LuaMemberAccess.CanAccess(annotation, module))
-						return new DynamicMetaObject(Lua.ThrowExpression($"Argument type '{annotation}' is inaccessible."),
-							BindingRestrictions.GetInstanceRestriction(identity.Expression, module));
-					if (annotation != null && aliases?[i] == null)
-						inputs[offset + i] = new LocalInput(inputs[offset + i], null, annotation);
-				}
-				// Resolve aliases only after wrapping their source arguments.
-				if (aliases != null)
-					for (var i = 0; i < count; i++)
-						if (aliases[i] is int index)
-							inputs[offset + i] = new LocalInput(inputs[offset + i], inputs[offset + index], annotations?[i]);
-			}
+			if (MapInputs(inputs, annotations, aliases, module) is System.Type denied)
+				return new DynamicMetaObject(Lua.ThrowExpression($"Argument type '{denied}' is inaccessible."),
+					BindingRestrictions.GetInstanceRestriction(identity.Expression, module));
 			var rule = binder.Bind(target, inputs);
 			var guard = BindingRestrictions.GetInstanceRestriction(identity.Expression, module);
 			return new DynamicMetaObject(rule.Expression, guard.Merge(rule.Restrictions));

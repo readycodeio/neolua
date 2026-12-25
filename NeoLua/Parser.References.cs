@@ -55,6 +55,12 @@ namespace Neo.IronLua
 				return aliases;
 			}
 
+			public IEnumerable<ParameterExpression> Addressed => locals.Keys;
+
+			public ParameterExpression LocalOf(ParameterExpression reference)
+				=> reference.Type == typeof(LuaReference)
+					? locals.FirstOrDefault(pair => pair.Value.Slot == reference).Key : null;
+
 			public ParameterExpression Address(ParameterExpression local, Type declaredType)
 			{
 				if (!locals.TryGetValue(local, out var entry))

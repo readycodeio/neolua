@@ -1069,7 +1069,7 @@ namespace Neo.IronLua
 			if (typeVariable == typeof(LuaResult))
 				typeVariable = typeof(object);
 
-			var exprTmp = Expression.Variable(typeVariable, "#tmp");
+			var exprTmp = Expression.Variable(typeVariable);
 			Expression exprCondition;
 
 			// Create a condition to follow lua language rules
@@ -2447,6 +2447,22 @@ namespace Neo.IronLua
 			{
 				var value = getExpr(argument);
 				var source = getType(argument);
+				if (argument is DynamicMetaObject { Value: LuaBorrow.Shape shape } && value.Type == typeof(LuaBorrow))
+				{
+					// Keep an exact in/ref input on the original managed address.
+					if (parameter.ParameterType.IsByRef)
+					{
+						if (parameter.ParameterType.GetElementType() != shape.Type)
+							return Lua.ThrowExpression("Incompatible scoped borrow type.", typeof(LuaBorrow));
+						if (RequiresReference(parameter) && !shape.Writable)
+							return Lua.ThrowExpression("Cannot pass a readonly borrow by writable ref.", typeof(LuaBorrow));
+						return value;
+					}
+					if (!type.IsValueType || type.IsByRefLike)
+						return Lua.ThrowExpression(LuaBorrow.Escape, type);
+					var read = Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Read), new[] { shape.Type }, value);
+					return ConvertWithRuntime(lua, read, shape.Type, type, module);
+				}
 				if (type == typeof(LuaReference))
 					return Lua.EnsureType(value, type);
 				if (argument is LuaModuleBinder.LocalInput { Reference: not null } alias && parameter.ParameterType.IsByRef &&

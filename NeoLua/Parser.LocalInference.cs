@@ -32,8 +32,11 @@ namespace Neo.IronLua
 				=> value.Type.IsValueType && !value.Type.IsByRefLike
 					|| value is DynamicExpression call && Binder(call) is Lua.LuaGetMemberBinder;
 
-			internal LambdaExpression Optimize(LambdaExpression chunk)
+			internal LambdaExpression Optimize(LambdaExpression chunk, ReferenceLocals references)
 			{
+				if (references != null)
+					foreach (var local in references.Addressed)
+						bindings.Remove(local);
 				Visit(chunk);
 				var rewrite = new Rewrite(bindings);
 				// Loop bindings can be registered after the body is parsed. Infer

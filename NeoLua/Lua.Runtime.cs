@@ -1132,6 +1132,16 @@ namespace Neo.IronLua
 		{
 			try
 			{
+				// A Lua function always has a result list. CLR callbacks returning
+				// void discard that list after the call, including an empty one.
+				var signature = toType.GetMethod("Invoke");
+				var source = dlg.GetType().GetMethod("Invoke");
+				if (signature?.ReturnType == typeof(void) && source?.ReturnType == typeof(LuaResult)
+					&& source.GetParameters().Select(p => p.ParameterType).SequenceEqual(signature.GetParameters().Select(p => p.ParameterType)))
+				{
+					var parameters = signature.GetParameters().Select(p => Expression.Parameter(p.ParameterType)).ToArray();
+					return Expression.Lambda(toType, Expression.Invoke(Expression.Constant(dlg), parameters), parameters).Compile();
+				}
 				var delegateMethodInfo = dlg.GetMethodInfo();
 				if (delegateMethodInfo.GetType().Name == "RuntimeMethodInfo") // runtime method -> use create delegate
 				{
