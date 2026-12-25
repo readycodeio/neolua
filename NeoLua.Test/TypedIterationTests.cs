@@ -340,7 +340,10 @@ namespace LuaDLR.Test
 				"convert.lua", $"for row : {type} in rows do break end", "rows");
 			var rows = new Rows();
 			var error = Assert.ThrowsExactly<LuaRuntimeException>(() => run(rows));
-			StringAssert.Contains(error.Message, "view");
+			if (type == "object")
+				Assert.AreEqual("Cannot convert ref struct 'View' to 'object'. Consider implementing 'IBoxable' on 'View'.", error.Message);
+			else
+				StringAssert.Contains(error.Message, "view");
 			Assert.AreEqual(1, rows.Closes);
 		}
 
