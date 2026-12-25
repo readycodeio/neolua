@@ -189,7 +189,8 @@ namespace Neo.IronLua
 					&& root.ConversionInput(node) is Expression source && Slot(Visit(source)) is Expression slotInput)
 				{
 					root.HasViewAccess = true;
-					return node.Update(node.Left, null, new ViewRegion(slotInput, requested: node.Left.Type));
+					return node.Update(node.Left, null, new ViewRegion(slotInput, requested: node.Left.Type,
+						variableName: ((ParameterExpression)node.Left).Name));
 				}
 				if (node.NodeType != ExpressionType.Assign || node.Left is not ParameterExpression local
 					|| !active.TryGetValue(local, out var destination) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
@@ -219,6 +220,11 @@ namespace Neo.IronLua
 				if (!hasSlot)
 					storage.Add(local, slot = Expression.Variable(typeof(LuaBorrow), "#borrow"));
 				var rebind = hasSlot && root.BorrowLocals.Contains(local) && node.Right != Scope.ClearBinding && !root.Declared.ContainsKey(local);
+				// A static alias fails before CheckRebind. Supply the live slot
+				// so its diagnostic can still name the destination's pinned type.
+				if (rebind && right is MethodCallExpression copy && copy.Method.DeclaringType == typeof(LuaBorrow)
+					&& copy.Method.Name == nameof(LuaBorrow.RejectViewCopy))
+					right = copy.Update(null, new[] { copy.Arguments[0], copy.Arguments[1], slot });
 				if (rebind && value == null)
 					value = Value(right);
 				var temp = Expression.Variable(typeof(LuaBorrow));
@@ -243,7 +249,7 @@ namespace Neo.IronLua
 					Expression.Block(bind, Expression.Default(local.Type)),
 					OrdinaryStore(Wrap(temp, right.Type)));
 				if (rebind)
-					store = Expression.Block(Call(nameof(LuaBorrow.CheckRebind), slot, sourceSlot), store);
+					store = Expression.Block(Call(nameof(LuaBorrow.CheckRebind), slot, sourceSlot, Expression.Constant(local.Name, typeof(string))), store);
 				return Expression.Block(new[] { temp }, Expression.Assign(temp, value), store);
 			}
 

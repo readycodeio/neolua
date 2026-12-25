@@ -1508,6 +1508,12 @@ namespace Neo.IronLua
 			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
 				: scope.Root.ObjectLocals.Contains(local) ? ExportObject(scope, token, input)
+				: input.Type.IsByRefLike && scope.Root.BorrowLocals.Contains(local)
+					? Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.RejectViewCopy), null,
+						Expression.Block(input, Expression.Constant(input.Type, typeof(Type))),
+						Expression.Constant(local.Name), Expression.Default(typeof(LuaBorrow)))
+				: local.Type.IsByRefLike && local.Type != input.Type
+					? Expression.Block(input, Lua.ThrowExpression(LuaBorrow.RebindError(local.Name, local.Type, input.Type), local.Type))
 				: ConvertExpression(scope, token, input, local.Type));
 
 			// A callback may be parsed before the first ref use. Remember the
