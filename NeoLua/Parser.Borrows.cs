@@ -268,6 +268,17 @@ namespace Neo.IronLua
 
 			protected override Expression VisitMethodCall(MethodCallExpression node)
 			{
+				if (node.Method.DeclaringType == typeof(LuaDeconstruction) && node.Method.Name == nameof(LuaDeconstruction.ExpandAssignment))
+				{
+					var input = node.Arguments[0];
+					if (input is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } box && box.Operand.Type == typeof(LuaResult))
+						input = box.Operand;
+					var value = Visit(input);
+					if (Slot(value) is Expression slot)
+						return Wrap(Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.ExpandSlot), null,
+							slot, node.Arguments[1], Visit(node.Arguments[2])), node.Type);
+					return node.Update(null, node.Arguments.Skip(1).Select(Visit).Prepend(Lua.EnsureType(value, typeof(object))));
+				}
 				if (node.Method == Lua.ResultFromValueMethodInfo)
 				{
 					var operand = Visit(node.Arguments[0]);
@@ -276,11 +287,20 @@ namespace Neo.IronLua
 					return node.Update(null, new[] { operand });
 				}
 				if (node.Method.DeclaringType == typeof(LuaEmit) && node.Method.Name == "GetArgument"
-					&& node.Arguments[0] is UnaryExpression cast && node.Arguments[1] is ConstantExpression { Value: 0 })
+					&& node.Arguments[0] is UnaryExpression cast && node.Arguments[1] is ConstantExpression { Value: int index })
 				{
 					var source = Visit(cast.Operand);
-					if (Slot(source) != null)
-						return Adjust(source, node.Type, x => Expression.Call(node.Method, cast.Update(x), node.Arguments[1]));
+					// Preserve unchanged assignment nodes. Reference lowering
+					// uses their original identities to check pinned values.
+					Expression Read(Expression list) => node.Update(null, new[] { cast.Update(list), node.Arguments[1] });
+					if (Slot(source) is not Expression slot)
+						return Read(source);
+					if (index == 0)
+						return Adjust(source, node.Type, Read);
+					// A live slot represents exactly one value. Later results are nil.
+					var temp = Expression.Variable(typeof(LuaBorrow));
+					return Expression.Block(new[] { temp }, Expression.Assign(temp, slot),
+						Expression.Condition(Live(temp), Expression.Default(node.Type), Read(Wrap(temp, source.Type))));
 				}
 				return base.VisitMethodCall(node);
 			}

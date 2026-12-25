@@ -14,10 +14,11 @@ namespace Neo.IronLua
 		// Deconstruct is resolved against the actual item type and the calling Lua module.
 		// Weak keys avoid retaining a module through its compiled readers.
 		private delegate void Reader(object item, bool byValue, object[] slots);
+		private delegate void BorrowReader(LuaBorrow item, object[] slots);
 
 		private sealed class Readers
 		{
-			internal readonly ConditionalWeakTable<Type, ConcurrentDictionary<int, Reader>> ByType = new();
+			internal readonly ConditionalWeakTable<Type, ConcurrentDictionary<(int Count, bool Borrowed), Delegate>> ByType = new();
 		}
 
 		private static readonly object publicOnly = new();
@@ -45,28 +46,44 @@ namespace Neo.IronLua
 			return new LuaResult(LuaResult.CopyMode.None, slots);
 		}
 
+		// Retain the original slot when no reader applies. A native token
+		// names a stack-only value and must never enter a result list.
+		internal static LuaBorrow ExpandSlot(LuaBorrow source, int count, Assembly module)
+		{
+			if (source.Tag is not LuaBorrow.Shape shape)
+				return LuaBorrow.Value(ExpandAssignment(source.Tag, count, module));
+			if (shape.Type.IsByRefLike || FindReader(shape.Type, count, module, shape) is not BorrowReader read)
+				return source;
+			var slots = new object[count];
+			read(source, slots);
+			return LuaBorrow.Value(new LuaResult(LuaResult.CopyMode.None, slots));
+		}
+
 		internal static LuaResult Unpack(object item, int count, Assembly module, Type elementType, ref LuaResult scratch)
 		{
 			if (item == null)
 				throw new LuaRuntimeException($"Cannot deconstruct nil into {count} values.", null);
 
 			var type = item.GetType();
-			var read = FindReader(type, count, module) ?? throw MissingMethod(type, count);
+			var read = (Reader)FindReader(type, count, module) ?? throw MissingMethod(type, count);
 			scratch ??= new LuaResult(LuaResult.CopyMode.None, new object[count]);
 			read(item, elementType != null, LuaResult.RawValues(scratch));
 			return scratch;
 		}
 
-		private static Reader FindReader(Type type, int count, Assembly module)
+		private static Delegate FindReader(Type type, int count, Assembly module, LuaBorrow.Shape shape = null)
 		{
 			var readers = cache.GetOrAdd((object)module ?? publicOnly, static _ => new Readers());
 			var arities = readers.ByType.GetOrAdd(type, static _ => new());
-			return arities.GetOrAdd(count, static (n, key) => Bind(key.type, n, key.module), (type, module));
+			return arities.GetOrAdd((count, shape != null), static (key, context) =>
+				Bind(context.type, key.Count, context.module, context.shape), (type, module, shape));
 		}
 
-		private static Reader Bind(Type type, int count, Assembly module)
+		private static Delegate Bind(Type type, int count, Assembly module, LuaBorrow.Shape shape)
 		{
-			var item = Expression.Parameter(typeof(object));
+			var item = Expression.Parameter(shape == null ? typeof(object) : typeof(LuaBorrow));
+			Expression ReadValue() => shape == null ? Expression.Convert(item, type)
+				: Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Read), new[] { type }, item);
 			var byValue = Expression.Parameter(typeof(bool));
 			var slots = Expression.Parameter(typeof(object[]));
 			Expression body;
@@ -75,7 +92,7 @@ namespace Neo.IronLua
 				if (!LuaMemberAccess.CanAccess(type, module))
 					throw new LuaRuntimeException($"Cannot access tuple '{type.Name}'.", null);
 				var components = new List<Expression>();
-				Expression tuple = Expression.Convert(item, type);
+				Expression tuple = ReadValue();
 				// Only Rest extends the outer tuple. An ItemN that is a tuple stays intact.
 				while (true)
 				{
@@ -99,7 +116,7 @@ namespace Neo.IronLua
 					return null;
 				var parameters = method.GetParameters();
 				Expression input = item;
-				if (LuaStruct.IsStruct(type) && (method.IsStatic
+				if (shape == null && LuaStruct.IsStruct(type) && (method.IsStatic
 					? LuaStruct.CanHoldBox(parameters[0].ParameterType)
 					: !LuaEmit.IsReadOnly(type, method)))
 					input = Expression.Condition(byValue, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Element), null,
@@ -107,7 +124,16 @@ namespace Neo.IronLua
 				var outputs = parameters.Skip(method.IsStatic ? 1 : 0)
 					.Select(p => Expression.Variable(p.ParameterType.GetElementType())).ToArray();
 				Expression call;
-				if (method.IsStatic)
+				if (shape != null)
+				{
+					if (!method.IsStatic)
+						call = LuaBorrowBinder.Access(type, method, shape, item, false, outputs, false);
+					else if (parameters[0].ParameterType == type)
+						call = Expression.Call(method, outputs.Cast<Expression>().Prepend(ReadValue()));
+					else
+						throw new LuaRuntimeException(LuaBorrow.Escape, null);
+				}
+				else if (method.IsStatic)
 				{
 					var target = parameters[0].ParameterType;
 					Expression receiver = Expression.Convert(item, target);
@@ -128,7 +154,9 @@ namespace Neo.IronLua
 				}
 				body = Expression.Block(outputs, call, Fill(slots, outputs));
 			}
-			return Expression.Lambda<Reader>(body, item, byValue, slots).Compile();
+			return shape == null
+				? Expression.Lambda<Reader>(body, item, byValue, slots).Compile()
+				: Expression.Lambda<BorrowReader>(body, item, slots).Compile();
 		}
 
 		private static bool IsTuple(Type type)

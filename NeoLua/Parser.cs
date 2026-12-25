@@ -1543,6 +1543,19 @@ namespace Neo.IronLua
 
 			Expression BindInitializer(int index, Expression value)
 			{
+				// Reassigning an inferred local can change its type. Keep a
+				// statically resolved view producer typed across the assignment.
+				// A local or field may alias a caller's ref parameter. Passing
+				// such a location to a by-value continuation would detach it.
+				if (registerLocals == null && index < prefixes.Count && value.Type.IsByRefLike
+					&& value is MethodCallExpression or MemberExpression { Member: PropertyInfo } or IndexExpression or NewExpression
+					&& prefixes[index] is { Member: null, Indices: null, Instance: ParameterExpression target }
+					&& scope.Root.BorrowLocals.Contains(target) && scope.GetStructType(target) == null)
+				{
+					scope.Root.HasViewAccess = true;
+					return Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Object), null,
+						new ViewRegion(new ViewProducer(value), operation: true));
+				}
 				if (registerLocals == null || index >= registerLocals.Count)
 					return value;
 

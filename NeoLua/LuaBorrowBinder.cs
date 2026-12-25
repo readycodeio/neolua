@@ -399,7 +399,7 @@ namespace Neo.IronLua
 		// Expression trees cannot pass a T& result to a ref T parameter, or
 		// use it as an addressable receiver. Keep this bridge small: operands
 		// have already been evaluated and converted, in source order.
-		private static Expression Access(Type type, MemberInfo member, LuaBorrow.Shape receiver, Expression target,
+		internal static Expression Access(Type type, MemberInfo member, LuaBorrow.Shape receiver, Expression target,
 			bool replace, Expression[] arguments, bool writable)
 		{
 			var method = member as MethodInfo;
