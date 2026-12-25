@@ -557,6 +557,8 @@ namespace Neo.IronLua
 			switch (result)
 			{
 				case InvokeResult.LuaResult:
+					if (expr.Type == typeof(void))
+						return Lua.EnsureType(MemberGetSandbox(scope, expr, instance, memberName), typeof(LuaResult), forResult: true);
 					if (expr.Type == typeof(object))
 						return ConvertExpression(scope.Runtime, tStart, expr, typeof(LuaResult));
 					else
