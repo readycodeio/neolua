@@ -18,19 +18,25 @@ namespace Neo.IronLua
 		private readonly Type[] operandTypes;
 		private readonly Type[] annotations;
 		private readonly int?[] aliases;
-		private readonly Type planType;
+		internal readonly Type PlanType;
+		private readonly LuaBorrow.Shape[] views;
+		private readonly Parser.ViewContinuation continuation;
 
-		internal LuaBorrowBinder(Lua lua, CallSiteBinder operation, Type[] operandTypes, Type[] annotations, int?[] aliases)
+		internal LuaBorrowBinder(Lua lua, CallSiteBinder operation, Type[] operandTypes, Type[] annotations, int?[] aliases,
+			LuaBorrow.Shape[] views, Parser.ViewContinuation continuation)
 		{
 			this.lua = lua;
 			this.operation = operation;
 			this.operandTypes = operandTypes;
 			this.annotations = annotations;
 			this.aliases = aliases;
-			planType = Expression.GetDelegateType(Enumerable.Repeat(typeof(LuaBorrow), operandTypes.Length + 1).ToArray());
+			this.views = views;
+			this.continuation = continuation;
+			PlanType = Expression.GetDelegateType(Enumerable.Repeat(typeof(LuaBorrow), operandTypes.Length)
+				.Concat(views.Select(v => v.Type)).Append(typeof(LuaBorrow)).ToArray());
 		}
 
-		public override Type ReturnType => planType;
+		public override Type ReturnType => continuation == null ? PlanType : typeof(object);
 
 		public override DynamicMetaObject Bind(DynamicMetaObject target, DynamicMetaObject[] args)
 		{
@@ -49,10 +55,14 @@ namespace Neo.IronLua
 				guard = guard.Merge(BindingRestrictions.GetInstanceRestriction(target.Expression, target.Value));
 
 			var parameters = all.Select(_ => Expression.Parameter(typeof(LuaBorrow))).ToArray();
+			var native = views.Select(v => Expression.Parameter(v.Type)).ToArray();
+			var signature = parameters.Concat(native).ToArray();
 			Expression body;
 			try
 			{
-				body = Plan(all, parameters, (Assembly)identity.Value);
+				body = all.Any(a => a.Value is LuaBorrow.Shape shape && shape.Type.IsByRefLike)
+					? Native(all, parameters, native, (Assembly)identity.Value)
+					: Plan(all, parameters, (Assembly)identity.Value);
 			}
 			catch (LuaEmitException e)
 			{
@@ -61,8 +71,12 @@ namespace Neo.IronLua
 			if (body == null && all.Any(i => i.Value is LuaBorrow.Shape))
 				body = Error(LuaBorrow.Escape);
 
-			var plan = body == null ? null : Expression.Lambda(planType, body, parameters).Compile();
-			return new DynamicMetaObject(Expression.Constant(plan, planType), guard);
+			object plan;
+			if (body?.Type.IsByRefLike == true && body.Type != typeof(LuaBorrow))
+				plan = continuation?.Compile(body, signature);
+			else
+				plan = body == null ? null : Expression.Lambda(PlanType, body, signature).Compile();
+			return new DynamicMetaObject(Expression.Constant(plan, ReturnType), guard);
 		}
 
 		private static Expression Error(string message)
@@ -84,6 +98,77 @@ namespace Neo.IronLua
 		private static Type Actual(DynamicMetaObject input)
 			=> input.Value is LuaBorrow.Shape s ? s.Type : input.LimitType;
 
+		// The DLR only saw opaque, per-binding tokens. The selected delegate
+		// is called immediately with the corresponding real typed arguments.
+		private Expression Native(DynamicMetaObject[] all, ParameterExpression[] slots, ParameterExpression[] native, LuaMemberAccess module)
+		{
+			var inputs = new DynamicMetaObject[all.Length];
+			for (int i = 0; i < all.Length; i++)
+			{
+				if (all[i].Value is LuaBorrow.Shape token)
+				{
+					if (!token.Type.IsByRefLike)
+					{
+						if (i == 0 || operandTypes[i] == typeof(LuaReference))
+							return Error("Cannot pass a scoped view through this managed reference signature.");
+						inputs[i] = new DynamicMetaObject(slots[i], BindingRestrictions.Empty, token);
+						continue;
+					}
+					var position = Array.IndexOf(views, token);
+					if (position < 0 || operandTypes[i] == typeof(LuaReference))
+						return Error("Cannot pass or retain a scoped view outside its binding.");
+					inputs[i] = new DynamicMetaObject(native[position], BindingRestrictions.Empty, token);
+				}
+				else
+					inputs[i] = new DynamicMetaObject(Object(slots[i]), BindingRestrictions.Empty, all[i].Value);
+			}
+			var target = inputs[0];
+			var type = Actual(target);
+			var arguments = inputs[1..];
+			if (LuaModuleBinder.MapInputs(arguments, annotations, aliases, module) is Type denied)
+				return Error($"Argument type '{denied}' is inaccessible.");
+			if (!type.IsByRefLike && (all[0].Value == null || all[0].Value is IDynamicMetaObjectProvider || type.IsValueType))
+				return Error("Cannot pass a scoped view through an object.");
+			Expression body;
+			if (operation is InvokeBinder invoke && target.Value is Delegate)
+			{
+				var callable = Expression.Convert(target.Expression, type);
+				var method = type.GetMethod("Invoke");
+				body = LuaEmit.BindParameter(lua, args => Expression.Invoke(callable, args), method.GetParameters(),
+					invoke.CallInfo, arguments, item => item.Expression, Actual, false, callable, module);
+			}
+			else if (operation is InvokeMemberBinder call)
+			{
+				if (!LuaEmit.TryInvokeMember(lua, LuaType.GetType(type), target, call.CallInfo, arguments,
+					call.Name, call.IgnoreCase, e => e.Expression, Actual, false, out body, module))
+					return Error("A scoped view requires a matching typed parameter.");
+			}
+			else if (!type.IsByRefLike)
+				return Error("Cannot pass or store a scoped view through an object.");
+			else if (operation is GetMemberBinder get)
+			{
+				if (LuaEmit.TryGetMember(target.Expression, type, get.Name, get.IgnoreCase, out body, module) != LuaTryGetMemberReturn.ValidExpression)
+					return Error($"Cannot read member '{get.Name}' of a scoped view.");
+			}
+			else if (operation is SetMemberBinder set)
+			{
+				if (LuaEmit.TrySetMember(target.Expression, type, set.Name, set.IgnoreCase, t =>
+					LuaEmit.ConvertWithRuntime(lua, arguments[0].Expression, Actual(arguments[0]), t, module), out body, module)
+					!= LuaTrySetMemberReturn.ValidExpression)
+					return Error($"Member '{set.Name}' is not writable on a scoped view.");
+			}
+			else if (operation is GetIndexBinder)
+				body = LuaEmit.GetIndex(lua, target, arguments, e => e.Expression, Actual, false, module);
+			else if (operation is SetIndexBinder)
+				body = LuaEmit.SetIndex(lua, target, arguments[..^1], arguments[^1], e => e.Expression, Actual, false, module);
+			else
+				return Error("Cannot pass a scoped view through an object.");
+			if (body.Type.IsByRef)
+				return Error("Cannot retain a reference from a scoped view.");
+			body = Parser.ProtectView(body);
+			return body.Type.IsByRefLike ? body : Value(body);
+		}
+
 		private Expression Plan(DynamicMetaObject[] all, ParameterExpression[] slots, LuaMemberAccess module)
 		{
 			var target = all[0];
@@ -94,7 +179,8 @@ namespace Neo.IronLua
 			var args = all[1..(writing ? all.Length - 1 : all.Length)];
 			if (operation is InvokeBinder)
 			{
-				if (!scoped)
+				var factory = target.Value is Delegate candidate && candidate.GetType().GetMethod("Invoke").ReturnType.IsByRefLike;
+				if (!scoped && !factory)
 					return null;
 				var method = target.Value switch
 				{
@@ -109,7 +195,7 @@ namespace Neo.IronLua
 					return Value(Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Same), null, slots[1], slots[2]));
 				// Only an actual CLR delegate with by-reference parameters
 				// can consume a borrowed input without Lua object transport.
-				if (target.Value is not Delegate d || !d.GetType().GetMethod("Invoke").GetParameters().Any(p => p.ParameterType.IsByRef))
+				if (!factory && (target.Value is not Delegate d || !d.GetType().GetMethod("Invoke").GetParameters().Any(p => p.ParameterType.IsByRef)))
 					return null;
 			}
 			if (target.Value == null || target.Value is IDynamicMetaObjectProvider || type.IsPrimitive || type == typeof(string))
@@ -149,14 +235,14 @@ namespace Neo.IronLua
 			{
 				var properties = type.GetRuntimeProperties().Where(p => p.GetIndexParameters().Length != 0
 					&& !(p.GetMethod ?? p.SetMethod).IsStatic && LuaMemberAccess.CanAccess(p, module)).ToArray();
-				if (!scoped && !properties.Any(p => p.PropertyType.IsByRef))
+				if (!scoped && !properties.Any(p => p.PropertyType.IsByRef || p.PropertyType.IsByRefLike))
 					return null;
 				member = LuaEmit.FindMember(properties, new CallInfo(args.Length), args, Actual, false);
 			}
 			else if (operation is InvokeMemberBinder call)
 			{
 				var candidates = owner.EnumerateMembers<MethodInfo>(mode, call.Name, call.IgnoreCase, module).ToArray();
-				if (!scoped && !candidates.Any(m => m.ReturnType.IsByRef))
+				if (!scoped && !candidates.Any(m => m.ReturnType.IsByRef || m.ReturnType.IsByRefLike))
 					return null;
 				if (annotations?.Any(a => a != null && !LuaMemberAccess.CanAccess(a, module)) == true)
 					return Error("Inaccessible argument type.");
@@ -207,7 +293,7 @@ namespace Neo.IronLua
 			MethodInfo accessor;
 			if (member is PropertyInfo property)
 			{
-				if (!scoped && !property.PropertyType.IsByRef)
+				if (!scoped && !property.PropertyType.IsByRef && (writing || !property.PropertyType.IsByRefLike))
 					return null;
 				accessor = writing && !property.PropertyType.IsByRef ? property.SetMethod : property.GetMethod;
 				if (!LuaMemberAccess.CanAccess(accessor, module) || LuaEmit.IsInitOnlySetter(accessor))
@@ -215,14 +301,14 @@ namespace Neo.IronLua
 			}
 			else if (member is MethodInfo method && operation is InvokeMemberBinder or InvokeBinder)
 			{
-				if (!scoped && !method.ReturnType.IsByRef)
+				if (!scoped && !method.ReturnType.IsByRef && !method.ReturnType.IsByRefLike)
 					return null;
 				accessor = method;
 			}
 			else
 				return null;
 
-			if (accessor.IsStatic || accessor.ContainsGenericParameters || accessor.ReturnType.IsByRefLike || LuaEmit.IsInitOnlySetter(accessor))
+			if (accessor.IsStatic || accessor.ContainsGenericParameters || LuaEmit.IsInitOnlySetter(accessor))
 				return null;
 
 			var result = accessor.ReturnType;
@@ -236,7 +322,9 @@ namespace Neo.IronLua
 			if (byRef && (result.GetElementType().IsByRefLike || signature.Any(p => p.ParameterType.IsByRef || p.ParameterType.IsByRefLike)))
 				return Error("Cannot retain a scoped borrow from this signature.");
 			var replace = writing && byRef;
-			if (signature.Length != slots.Length - (replace ? 2 : 1))
+			if (result.IsByRefLike && (continuation == null || signature.Any(p => p.ParameterType.IsByRef)))
+				return null;
+			if (!result.IsByRefLike && signature.Length != slots.Length - (replace ? 2 : 1))
 				return null;
 			if (writing && !replace)
 				args = all[1..];
@@ -256,6 +344,17 @@ namespace Neo.IronLua
 
 			Expression Invoke(Expression[] arguments)
 			{
+				if (result.IsByRefLike)
+				{
+					if (receiver != null)
+						return Access(type, accessor, receiver, slots[0], false, arguments, false);
+					var instance = Object(slots[0]);
+					if (type.IsValueType)
+						instance = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null, instance,
+							Expression.Constant(accessor, typeof(MemberInfo)), Expression.Constant(member is PropertyInfo));
+					return Expression.Call(type.IsValueType ? Expression.Unbox(instance, type)
+						: Expression.Convert(instance, type), accessor, arguments);
+				}
 				if (replace)
 				{
 					// Acquire a writable destination before reading the current
@@ -284,8 +383,11 @@ namespace Neo.IronLua
 				InvokeBinder invocation => invocation.CallInfo,
 				_ => new CallInfo(signature.Length)
 			};
-			var callBody = Value(LuaEmit.BindParameter(lua, Invoke, signature, info, supplied,
-				item => item.Expression, InputType, false, module: module));
+			var callBody = LuaEmit.BindParameter(lua, Invoke, signature, info, supplied,
+				item => item.Expression, InputType, false, module: module);
+			if (result.IsByRefLike && callBody.Type == result)
+				return callBody;
+			callBody = Value(callBody);
 			// A snapshot can share a DLR rule with an existing box. Check the
 			// actual receiver before exposing a mutable address to a method.
 			if (receiver == null && type.IsValueType && (!LuaEmit.IsReadOnly(type, accessor) || byRef && !readOnly))
@@ -305,7 +407,7 @@ namespace Neo.IronLua
 			var result = method?.ReturnType ?? field.FieldType;
 			var address = !replace && (result.IsByRef || field != null && writable);
 			var element = result.IsByRef ? result.GetElementType() : result;
-			if (element.IsPointer || element.IsFunctionPointer || element.IsByRefLike || element.IsByRef)
+			if (element.IsPointer || element.IsFunctionPointer || element.IsByRefLike && address || element.IsByRef)
 				return Error("Unsupported scoped reference result.");
 			var location = address && LuaStruct.IsStruct(element);
 			var output = replace ? typeof(void) : location ? typeof(LuaBorrow) : element;
@@ -369,7 +471,8 @@ namespace Neo.IronLua
 			else if (address && result.IsByRef)
 				il.Emit(OpCodes.Ldobj, element);
 			il.Emit(OpCodes.Ret);
-			return Value(Expression.Call(bridge, operands));
+			var call = Expression.Call(bridge, operands);
+			return output.IsByRefLike ? call : Value(call);
 		}
 	}
 }

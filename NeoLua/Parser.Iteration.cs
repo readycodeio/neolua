@@ -133,7 +133,10 @@ namespace Neo.IronLua
 				if (dispose != null)
 					loop = Expression.TryFinally(loop, dispose);
 				if (cursor.Type.IsByRefLike)
+				{
+					scope.Root.Iterators.Add(cursor);
 					loop = GuardViewScope(loop);
+				}
 				loop = Expression.Block(new[] { cursor }, Expression.Assign(cursor, start), CheckNotNull(cursor), loop);
 				if (source.Type.IsByRefLike)
 					loop = GuardViewScope(loop);

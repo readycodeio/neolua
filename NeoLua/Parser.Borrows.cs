@@ -16,7 +16,8 @@ namespace Neo.IronLua
 		{
 			private readonly GlobalScope root;
 			private readonly Dictionary<ParameterExpression, ParameterExpression> storage = new();
-			private readonly HashSet<ParameterExpression> active = new();
+			private readonly Dictionary<ParameterExpression, int> active = new();
+			private int scopeDepth;
 
 			internal BorrowLowering(GlobalScope root)
 			{
@@ -67,7 +68,7 @@ namespace Neo.IronLua
 			private static Expression Assign(Expression slot, Expression value)
 				=> Call(nameof(LuaBorrow.Assign), slot, value);
 
-			private static Expression WithStorage(IEnumerable<ParameterExpression> slots, Expression body)
+			internal static Expression WithStorage(IEnumerable<ParameterExpression> slots, Expression body)
 			{
 				var cleanup = slots.Select(s => Assign(s, Expression.Default(typeof(LuaBorrow))));
 				var initialize = slots.Select(s => (Expression)Expression.Assign(s, Expression.Default(typeof(LuaBorrow))));
@@ -76,8 +77,11 @@ namespace Neo.IronLua
 
 			protected override Expression VisitBlock(BlockExpression node)
 			{
+				var previous = scopeDepth;
+				if (node.Variables.Any(root.BorrowLocals.Contains))
+					scopeDepth++;
 				foreach (var variable in node.Variables)
-					active.Add(variable);
+					active.Add(variable, scopeDepth);
 				var body = Visit(node.Expressions).ToArray();
 				var slots = node.Variables.Where(storage.ContainsKey).Select(v => storage[v]).ToArray();
 				foreach (var variable in node.Variables)
@@ -86,9 +90,26 @@ namespace Neo.IronLua
 				if (output != null)
 					body[^1] = output;
 				Expression block = output == null ? node.Update(node.Variables, body) : Expression.Block(node.Variables, body);
+				// A multi-declaration stores through compiler temporaries.
+				// Its final consumer is the surrounding declaring scope.
+				var forwards = root.AssignmentTemps != null && node.Variables.Any(root.AssignmentTemps.Contains);
+				if (root.HasViewAccess && !forwards && (slots.Length > 0 || node.Variables.Any(root.Captures.Contains)))
+					block = new ViewRegion(block, stores: slots, scopeDepth: scopeDepth);
+				scopeDepth = previous;
 				if (slots.Length > 0)
 					block = WithStorage(slots, block);
 				return output == null ? block : Wrap(block, node.Type);
+			}
+
+			protected override Expression VisitTry(TryExpression node)
+			{
+				// Stop at the protected body. A Lua closer or exception filter
+				// belongs to its original frame and must execute only there.
+				var depth = ++scopeDepth;
+				var visited = (TryExpression)base.VisitTry(node);
+				scopeDepth--;
+				return root.HasViewAccess ? visited.Update(new ViewRegion(visited.Body, scopeDepth: depth), visited.Handlers,
+					visited.Finally, visited.Fault) : visited;
 			}
 
 			protected override Expression VisitParameter(ParameterExpression node)
@@ -101,8 +122,14 @@ namespace Neo.IronLua
 
 			protected override Expression VisitBinary(BinaryExpression node)
 			{
+				if (node.NodeType == ExpressionType.Assign && node.Left.Type.IsByRefLike
+					&& root.ConversionInput(node) is Expression source && Slot(Visit(source)) is Expression slotInput)
+				{
+					root.HasViewAccess = true;
+					return node.Update(node.Left, null, new ViewRegion(slotInput, requested: node.Left.Type));
+				}
 				if (node.NodeType != ExpressionType.Assign || node.Left is not ParameterExpression local
-					|| !active.Contains(local) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
+					|| !active.TryGetValue(local, out var destination) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
 					return base.VisitBinary(node);
 				var input = root.ConversionInput(node);
 				var right = Visit(input ?? node.Right);
@@ -134,7 +161,8 @@ namespace Neo.IronLua
 				if (value == null)
 					return OrdinaryStore(right);
 
-				Expression bind = Assign(slot, temp);
+				Expression bind = Assign(slot, root.BorrowLocals.Contains(local) && scopeDepth > destination
+					? Call(nameof(LuaBorrow.Outer), temp, Expression.Constant(destination)) : temp);
 				if (root.Declared.TryGetValue(local, out var declared))
 					bind = Expression.IfThenElse(Expression.Equal(Expression.Field(Expression.Convert(Tag(temp), typeof(LuaBorrow.Shape)),
 						nameof(LuaBorrow.Shape.Type)), Expression.Constant(declared, typeof(Type))), bind,
@@ -215,17 +243,15 @@ namespace Neo.IronLua
 				if (binder is ConvertBinder && (node.Type == typeof(object) || node.Type == typeof(LuaResult)) && Slot(args[0]) != null)
 					return Adjust(args[0], node.Type, x => node.Update(args.Skip(1).Prepend(x)));
 				if (binder is not (GetMemberBinder or SetMemberBinder or GetIndexBinder or SetIndexBinder or InvokeMemberBinder or InvokeBinder)
-					|| binder is InvokeBinder && !args.Any(a => Slot(a) != null)
 					|| args[0] == root.Environment && !args.Any(a => Slot(a) != null))
 					return node.Update(args);
 
 				var count = wrapper == null ? args.Length : args.Length - 1;
 				var types = args.Take(count).Select(a => a.Type).ToArray();
-				var selector = new LuaBorrowBinder(root.Runtime, binder, types, wrapper?.Annotations, wrapper?.Aliases);
-				var plan = Expression.Variable(selector.ReturnType);
+				root.HasViewAccess = true;
 				var operands = new Expression[count];
 				var fallback = new Expression[args.Length];
-				var variables = new List<ParameterExpression> { plan };
+				var variables = new List<ParameterExpression>();
 				var guarded = new List<ParameterExpression>();
 				var statements = new List<Expression>();
 				for (int i = 0; i < count; i++)
@@ -234,7 +260,13 @@ namespace Neo.IronLua
 					{
 						var temp = Expression.Variable(typeof(LuaBorrow));
 						guarded.Add(temp);
-						statements.Add(Assign(temp, slot));
+						// Finish any nested selection before taking the address
+						// of the guarded slot. Control flow inside a ref argument
+						// can force the expression compiler to spill a copy.
+						var source = Expression.Variable(typeof(LuaBorrow));
+						variables.Add(source);
+						statements.Add(Expression.Assign(source, slot));
+						statements.Add(Assign(temp, source));
 						operands[i] = temp;
 						fallback[i] = Wrap(temp, args[i].Type);
 					}
@@ -251,21 +283,22 @@ namespace Neo.IronLua
 				if (wrapper != null)
 					module = fallback[^1] = args[^1];
 				var descriptors = operands.Select((a, i) => a is ParameterExpression ? Tag(a) : Lua.EnsureType(fallback[i], typeof(object)));
-				Expression choose = Expression.Dynamic(selector, selector.ReturnType, descriptors.Append(module));
 				// Ordinary Lua calls have no managed receiver. In particular do
 				// not box numeric arguments merely to probe a library function.
+				Expression enabled = null;
 				if (binder is InvokeBinder)
 				{
-					Expression live = guarded.Select(Live).Aggregate(Expression.OrElse);
-					choose = Expression.Condition(live, choose, Expression.Default(plan.Type));
+					// Only a real CLR delegate can produce a native return.
+					enabled = Expression.TypeIs(operands[0] is ParameterExpression receiver ? Tag(receiver) : fallback[0], typeof(Delegate));
+					foreach (var guard in guarded)
+						enabled = Expression.OrElse(Live(guard), enabled);
 				}
-				statements.Add(Expression.Assign(plan, choose));
-				statements.Add(Expression.Condition(Expression.ReferenceEqual(plan, Expression.Default(plan.Type)),
-					Value(node.Update(fallback)), Expression.Invoke(plan, operands)));
+				statements.Add(new ViewAccess(root.Runtime, binder, wrapper, types, descriptors.Append(module).ToArray(),
+					operands, Value(node.Update(fallback)), enabled));
 				Expression body = Expression.Block(variables, statements);
 				if (guarded.Count != 0)
 					body = WithStorage(guarded, body);
-				return Wrap(body, node.Type);
+				return Wrap(new ViewRegion(body, operation: true), node.Type);
 			}
 		}
 	}

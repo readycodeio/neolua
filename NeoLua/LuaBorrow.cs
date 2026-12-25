@@ -13,7 +13,9 @@ namespace Neo.IronLua
 		{
 			internal readonly Type Type;
 			internal readonly bool Writable;
-			internal Shape(Type type, bool writable) => (Type, Writable) = (type, writable);
+			internal readonly int ScopeDepth;
+			internal Shape(Type type, bool writable, int scopeDepth = 0)
+				=> (Type, Writable, ScopeDepth) = (type, writable, scopeDepth);
 		}
 
 		private static class Shapes<T>
@@ -37,6 +39,12 @@ namespace Neo.IronLua
 
 		internal static LuaBorrow Value(object value)
 			=> value is Shape ? throw new InvalidOperationException() : new LuaBorrow(value, default);
+
+		// A continuation's token names a typed parameter. It holds neither
+		// the view nor an address and cannot be dereferenced by Address<T>.
+		internal static LuaBorrow Native(Shape token)
+			=> token.Type.IsByRefLike && !token.Writable
+				? new LuaBorrow(token, default) : throw new InvalidOperationException();
 
 		internal static LuaBorrow Location<T>(ref T location, bool writable)
 		{
@@ -65,9 +73,16 @@ namespace Neo.IronLua
 				&& Unsafe.AreSame(ref MemoryMarshal.GetReference(a.address), ref MemoryMarshal.GetReference(b.address));
 
 		internal static object Object(LuaBorrow slot)
-			=> slot.Live ? throw new LuaRuntimeException(Escape, null) : slot.Tag;
+			=> slot.Live ? throw new LuaRuntimeException(slot.Tag is Shape shape && shape.Type.IsByRefLike
+				? "Cannot box, store or return a scoped view." : Escape, null) : slot.Tag;
 		internal static LuaResult Results(LuaBorrow slot) => (LuaResult)Object(slot);
 		internal static LuaReference Reference(LuaBorrow slot) => (LuaReference)Object(slot);
+
+		// A later binding may name an earlier view. Compare the lifetime
+		// of the actual producer with that of the destination.
+		internal static LuaBorrow Outer(LuaBorrow slot, int destination)
+			=> slot.Tag is Shape shape && shape.Type.IsByRefLike && shape.ScopeDepth > destination
+				? throw new LuaRuntimeException("Cannot store a scoped view in an outer local.", null) : slot;
 
 		internal static object Capture(LuaBorrow slot)
 			=> slot.Live ? throw new LuaRuntimeException("Cannot capture a scoped borrow.", null) : slot.Tag;

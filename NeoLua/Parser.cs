@@ -247,7 +247,7 @@ namespace Neo.IronLua
 			public bool IsConstLocal(ParameterExpression local)
 				=> constLocals?.Contains(local) == true || parent?.IsConstLocal(local) == true;
 
-			private static Expression WithCleanup(ParameterExpression local, List<Expression> statements)
+			private static Expression WithCleanup(ParameterExpression local, List<ParameterExpression> locals, List<Expression> statements)
 			{
 				var value = Lua.EnsureType(local, typeof(object));
 				var noError = Expression.Default(typeof(Exception));
@@ -262,7 +262,7 @@ namespace Neo.IronLua
 				var cleanup = Expression.Call(typeof(LuaClose), nameof(LuaClose.Close), null, value, error);
 				return Expression.Block(new[] { error },
 					Expression.Assign(error, noError), // Reset on every iteration, including backward jumps.
-					Expression.TryCatchFinally(Expression.Block(typeof(void), statements), cleanup,
+					Expression.TryCatchFinally(Expression.Block(typeof(void), locals, statements), cleanup,
 						Expression.Catch(caught, Expression.Empty(), filter)));
 			}
 
@@ -280,13 +280,11 @@ namespace Neo.IronLua
 					CloseViewScope(start);
 					var statements = block.GetRange(start, block.Count - start);
 					block.RemoveRange(start, statements.Count);
-					if (close != null)
-						block.Add(WithCleanup(close, statements));
-					else
-					{
-						block.Add(Expression.Block(variables.GetRange(firstLocal, count), statements));
-						variables.RemoveRange(firstLocal, count);
-					}
+					// Keep later bindings inside the protected body so their
+					// storage and suspension guards unwind before this closer.
+					var locals = variables.GetRange(firstLocal, count);
+					variables.RemoveRange(firstLocal, count);
+					block.Add(close != null ? WithCleanup(close, locals, statements) : Expression.Block(locals, statements));
 				}
 				CloseViewScope(0);
 			}
@@ -544,7 +542,7 @@ namespace Neo.IronLua
 			/// <returns>Access to the argument</returns>
 			public ParameterExpression RegisterParameter(Type type, string name)
 			{
-				if (type.IsByRefLike)
+				if (type.IsByRefLike || type.IsByRef && type.GetElementType().IsByRefLike)
 					viewScopeStart = 0;
 				var parameter = Expression.Parameter(type, name);
 				RegisterBinding(name, parameter);
@@ -665,6 +663,10 @@ namespace Neo.IronLua
 			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
 			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
+			internal HashSet<ParameterExpression> AssignmentTemps { get; set; }
+			internal bool HasViewAccess { get; set; }
+			internal bool HasViewReceivers { get; set; }
+			internal HashSet<Expression> Iterators { get; } = new();
 			internal HashSet<Expression> KnownBorrows { get; } = new();
 			internal Dictionary<BinaryExpression, Expression> AssignmentInputs { get; set; }
 			private Dictionary<Assembly, ParameterExpression> accessTests;
@@ -871,6 +873,13 @@ namespace Neo.IronLua
 			{
 				if (value == null || !value.Type.IsByRefLike || value is ParameterExpression)
 					return value;
+				// A field chain rooted in a live view already has its guard.
+				// Materializing a temporary would also lose a ref parent's address.
+				var root = value;
+				while (root is MemberExpression { Member: FieldInfo } field && field.Expression?.Type.IsByRefLike == true)
+					root = field.Expression;
+				if (root is ParameterExpression)
+					return value;
 				active ??= Expression.Variable(typeof(bool), "#viewActive");
 				var temp = Expression.Variable(value.Type, "#view");
 				return Expression.Block(new[] { temp },
@@ -916,6 +925,8 @@ namespace Neo.IronLua
 
 			public Expression GenerateSet(Scope scope, Expression exprToSet)
 			{
+				if (Instance?.Type.IsByRefLike == true)
+					scope.Root.HasViewReceivers = true;
 				var views = TrackViews();
 				Expression expr;
 				if (Instance != null && Member is null && Indices != null && Arguments is null)
@@ -965,6 +976,8 @@ namespace Neo.IronLua
 
 			public Expression GenerateGet(Scope scope, InvokeResult result)
 			{
+				if (Instance?.Type.IsByRefLike == true)
+					scope.Root.HasViewReceivers = true;
 				var views = TrackViews();
 				var receiver = Instance?.Type.IsByRefLike == true
 					&& (Indices?.Any(i => i.Type.IsByRefLike) == true || Arguments?.Expressions.Any(a => a.Type.IsByRefLike) == true)
@@ -1132,8 +1145,11 @@ namespace Neo.IronLua
 			// Infer proven value reads while the original member operations are
 			// visible. Address-taken locals always need their own storage.
 			chunk = globalScope.Inference?.Optimize(chunk, globalScope.References) ?? chunk;
+			if (globalScope.HasViewReceivers)
+				chunk = (LambdaExpression)new ViewBindings(globalScope.Iterators).Visit(chunk);
 			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
-			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
+			chunk = (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
+			return globalScope.HasViewAccess ? (LambdaExpression)new ViewCompiler().Visit(chunk) : chunk;
 		} // func ParseChunk
 
 		// A later capture needs a separate binding, so the prior borrow
@@ -1462,7 +1478,7 @@ namespace Neo.IronLua
 
 			// A callback may be parsed before the first ref use. Remember the
 			// original input when a typed assignment could coerce it.
-			if (declared != null || (local.Type != typeof(object) && !local.Type.IsByRefLike && local.Type != input.Type))
+			if (declared != null || (local.Type != typeof(object) && local.Type != input.Type))
 				scope.RecordConversion(assignment, input);
 			return assignment;
 		}
@@ -1633,6 +1649,8 @@ namespace Neo.IronLua
 						var firstView = assignTempVars.FindIndex(static temp => temp.Type.IsByRefLike);
 						if (firstView >= 0)
 							GuardViewSuffix(assignExprs, firstView + 1);
+						if (prefixes.Any(p => p.Instance is ParameterExpression && p.Member == null && p.Indices == null))
+							(scope.Root.AssignmentTemps ??= new()).UnionWith(assignTempVars);
 						scope.AddExpression(Expression.Block(assignTempVars, assignExprs));
 
 						#endregion

@@ -20,7 +20,7 @@ namespace LuaDLR.Test
 				set { Saved = row; Saved.Value = value; }
 			}
 			public void Store(NativeViewTests.View row) => Saved = row;
-			public int Peek(scoped NativeViewTests.View row) => row.Value;
+			public readonly int Peek(scoped NativeViewTests.View row) => row.Value;
 			public readonly int Read(NativeViewTests.View row) => row.Read();
 		}
 
@@ -54,13 +54,21 @@ namespace LuaDLR.Test
 			var run = lua.CreateLambda<Func<Rows, Holder, int>>("scope.lua", """
 				for row in rows do
 					local same : LuaDLR.Test.TypedIterationTests.Holder = holder
-					same:Store(row)
-					row.Value = holder:Peek(row) + holder:Read(row)
-					return same.Saved.Value
+					row.Value = holder:Peek(row) + same:Read(row)
+					return row.Value
 				end
 				return 0
 				""", "rows", "holder");
 			Assert.AreEqual(4, run(new Rows(), default));
+
+			// Sharing a scope prevents escape but grants no write permission.
+			var store = lua.CreateLambda<Action<Rows, Holder>>("store.lua", """
+				for row in rows do
+					local same = holder
+					same:Store(row)
+				end
+				""", "rows", "holder");
+			StringAssert.Contains(Assert.ThrowsExactly<LuaRuntimeException>(() => store(new Rows(), default)).Message, "immutable");
 		}
 
 		public sealed class Rows
