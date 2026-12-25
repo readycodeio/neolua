@@ -781,10 +781,15 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		[LuaMember("rawset")]
 		public static LuaTable LuaRawSet(LuaTable t, object index, object value)
+			=> RawSetValue(t, index, LuaStruct.Export(value));
+
+		// A borrow or view may already have supplied its representation, which
+		// must be stored as-is even when the provider returned another snapshot.
+		internal static LuaTable RawSetValue(LuaTable t, object index, object value)
 		{
-			t.SetValue(index, LuaStruct.Export(value), true);
+			t.SetValue(index, value, true);
 			return t;
-		} // func LuaRawSet
+		} // func RawSetValue
 
 		// Check the callable, not its spelling. Scripts can alias or replace rawset.
 		internal static bool IsRawSet(object callable)

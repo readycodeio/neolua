@@ -509,11 +509,14 @@ namespace Neo.IronLua
 					var table = Expression.Variable(operands[1].Type);
 					var read = Expression.Assign(callable, operands[0]);
 					var target = Expression.Assign(table, operands[1]);
-					operands[0] = callable;
+					var raw = Expression.Variable(typeof(bool));
+					var check = Expression.Assign(raw, Expression.AndAlso(Expression.TypeIs(table, typeof(LuaTable)),
+						Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.IsRawSet), null, callable)));
+					operands[0] = Expression.Condition(raw,
+						Expression.Constant((Func<LuaTable, object, object, LuaTable>)LuaGlobal.RawSetValue, typeof(object)), callable);
 					operands[1] = table;
-					operands[3] = TableOperand(scope, tStart, Expression.AndAlso(Expression.TypeIs(table, typeof(LuaTable)),
-						Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.IsRawSet), null, callable)), args[2], operands[3]);
-					return Expression.Block(new[] { callable, table }, read, target, EnsureInvokeResult(scope, tStart,
+					operands[3] = TableOperand(scope, tStart, raw, args[2], operands[3]);
+					return Expression.Block(new[] { callable, table, raw }, read, target, check, EnsureInvokeResult(scope, tStart,
 						ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands), result, instance, null));
 				}
 				return EnsureInvokeResult(scope, tStart,
