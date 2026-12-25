@@ -9,6 +9,27 @@ namespace Neo.IronLua
 {
 	internal static partial class Parser
 	{
+		private static Expression ExportValue(Expression value, bool writable)
+		{
+			var type = value.Type;
+			if (!type.GetInterfaces().Contains(typeof(IBoxable)))
+				return Expression.Block(value, Lua.ThrowExpression(
+					$"Cannot convert ref struct '{type.Name}' to 'object'. Consider implementing 'IBoxable' on '{type.Name}'."));
+
+			// A ref struct cannot be cast to the interface. Use the actual
+			// implementation, including a private explicit implementation.
+			var name = writable ? nameof(IBoxable.BoxMutable) : nameof(IBoxable.Box);
+			var map = type.GetInterfaceMap(typeof(IBoxable));
+			var method = map.TargetMethods[Array.FindIndex(map.InterfaceMethods, m => m.Name == name)];
+			Expression call = Expression.Call(value, method);
+			if (!writable && !LuaEmit.IsReadOnly(type, method))
+			{
+				var copy = Expression.Variable(type);
+				call = Expression.Block(new[] { copy }, Expression.Assign(copy, value), Expression.Call(copy, method));
+			}
+			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.RequireBox), null, call, Expression.Constant(writable));
+		}
+
 		// Native views need no erased address. A Lua binding either holds a
 		// readonly value or names one of the delegate's actual ref parameters.
 		// Copy the selection on assignment, independently of later rebinding.
@@ -107,6 +128,10 @@ namespace Neo.IronLua
 				}
 				return result;
 			}
+
+			protected override Expression VisitExtension(Expression node)
+				=> node is ViewRegion region && region.Requested == typeof(object)
+					? Select(region.Body, ExportValue) : base.VisitExtension(node);
 
 			protected override Expression VisitParameter(ParameterExpression node)
 				=> origins.ContainsKey(node) ? Select(node, (value, _) => value) : node;
