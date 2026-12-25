@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Neo.IronLua
 {
@@ -16,9 +17,20 @@ namespace Neo.IronLua
 			private readonly HashSet<Expression> iterators;
 			private readonly Dictionary<ParameterExpression, ParameterExpression> origins = new();
 			private readonly Dictionary<ParameterExpression, ParameterExpression> values = new();
-			private readonly List<(ParameterExpression Parameter, bool Writable)> references = new();
+			private readonly List<(Expression Parameter, bool Writable)> references = new();
 
 			internal ViewBindings(HashSet<Expression> iterators) => this.iterators = iterators;
+
+			private sealed class Fields : DynamicExpressionVisitor
+			{
+				internal readonly HashSet<FieldInfo> Used = new();
+				protected override Expression VisitMember(MemberExpression node)
+				{
+					if (node.Type.IsByRefLike && node.Member is FieldInfo field)
+						Used.Add(field);
+					return base.VisitMember(node);
+				}
+			}
 
 			protected override Expression VisitLambda<T>(Expression<T> node)
 			{
@@ -45,6 +57,23 @@ namespace Neo.IronLua
 				}
 				if (references.Count == 0)
 					return node.Update(Visit(node.Body), node.Parameters);
+				// Retain the complete field path, never a copy of the value at
+				// the time of the read. Only paths used by this body are needed.
+				var fields = new Fields();
+				fields.Visit(node.Body);
+				for (int i = 0; i < references.Count; i++)
+				{
+					var (target, writable) = references[i];
+					foreach (var field in fields.Used.Where(f => f.DeclaringType == target.Type))
+						references.Add((Expression.Field(target, field), writable && !field.IsInitOnly));
+				}
+				foreach (var parameter in node.Parameters)
+					if (!parameter.IsByRef && references.Any(r => r.Parameter.Type == parameter.Type))
+					{
+						var origin = Expression.Variable(typeof(int));
+						variables.Add(origin);
+						origins.Add(parameter, origin);
+					}
 				body.Add(Visit(node.Body));
 				return node.Update(Expression.Block(variables, body), node.Parameters);
 			}
@@ -64,6 +93,8 @@ namespace Neo.IronLua
 
 			private Expression Select(Expression receiver, Func<Expression, bool, Expression> access)
 			{
+				if (receiver is MemberExpression { Member: FieldInfo field } member && member.Expression?.Type.IsByRefLike == true)
+					return Select(member.Expression, (target, writable) => access(member.Update(target), writable && !field.IsInitOnly));
 				if (receiver is not ParameterExpression p || !origins.TryGetValue(p, out var origin))
 					return access(Visit(receiver), false);
 				var result = access(Value(p), false);
@@ -84,6 +115,49 @@ namespace Neo.IronLua
 				=> Expression.Block(inputs.Prepend(target).Append(
 					Lua.ThrowExpression($"Cannot edit an immutable scoped view '{target.Type.Name}'.", result)));
 
+			private Expression Origin(Expression source)
+			{
+				if (source is ParameterExpression p && origins.TryGetValue(p, out var origin))
+					return origin;
+				if (source is MemberExpression { Member: FieldInfo field } member && member.Expression != null
+					&& Origin(member.Expression) is Expression parent)
+				{
+					Expression index = Expression.Constant(0);
+					for (int i = 0; i < references.Count; i++)
+						if (references[i].Parameter is MemberExpression child && child.Member == field)
+						{
+							var owner = references.FindIndex(r => r.Parameter == child.Expression);
+							index = Expression.Condition(Expression.Equal(parent, Expression.Constant(owner + 1)),
+								Expression.Constant(i + 1), index);
+						}
+					return index;
+				}
+				return null;
+			}
+
+			// A ref receiver may be an alias declared in a shorter scope.
+			// Its mutable members can retain any unscoped view argument.
+			private Expression CheckRetention(Expression target, MethodInfo method, IEnumerable<Expression> inputs, Expression operation)
+			{
+				if (LuaEmit.IsReadOnly(target.Type, method))
+					return operation;
+				var parameters = method?.GetParameters();
+				int i = 0;
+				foreach (var input in inputs)
+				{
+					var parameter = parameters?[i++];
+					if (!input.Type.IsByRefLike || parameter?.IsDefined(typeof(ScopedRefAttribute), false) == true)
+						continue;
+					var error = Expression.Block(inputs.Select(Visit).Append(
+						Lua.ThrowExpression("Cannot retain a scoped view in caller storage.", operation.Type)));
+					var origin = Origin(input);
+					if (origin == null)
+						return error;
+					operation = Expression.Condition(Expression.Equal(origin, Expression.Constant(0)), error, operation);
+				}
+				return operation;
+			}
+
 			protected override Expression VisitBinary(BinaryExpression node)
 			{
 				if (node.NodeType != ExpressionType.Assign)
@@ -91,9 +165,9 @@ namespace Neo.IronLua
 				if (node.Left is ParameterExpression p && origins.TryGetValue(p, out var origin))
 				{
 					var value = Value(p);
-					if (node.Right is ParameterExpression q && origins.TryGetValue(q, out var source))
+					if (Origin(node.Right) is Expression source)
 						return Expression.Block(
-							Expression.IfThen(Expression.Equal(source, Expression.Constant(0)), Expression.Assign(value, Value(q))),
+							Expression.IfThen(Expression.Equal(source, Expression.Constant(0)), Expression.Assign(value, Visit(node.Right))),
 							Expression.Assign(origin, source), Visit(p));
 					return Expression.Block(Expression.Assign(value, Visit(node.Right)),
 						Expression.Assign(origin, Expression.Constant(0)), value);
@@ -104,7 +178,7 @@ namespace Neo.IronLua
 					var setter = (member.Member as PropertyInfo)?.SetMethod;
 					return Select(member.Expression, (target, writable) =>
 						writable || LuaEmit.IsReadOnly(target.Type, setter)
-							? Expression.Assign(member.Update(target), right)
+							? CheckRetention(target, setter, new[] { node.Right }, Expression.Assign(member.Update(target), right))
 							: Deny(target, new[] { right }, node.Type));
 				}
 				if (node.Left is IndexExpression index && index.Object.Type.IsByRefLike)
@@ -113,7 +187,7 @@ namespace Neo.IronLua
 					var args = Visit(index.Arguments);
 					return Select(index.Object, (target, writable) =>
 						writable || LuaEmit.IsReadOnly(target.Type, index.Indexer.SetMethod)
-							? Expression.Assign(index.Update(target, args), right)
+							? CheckRetention(target, index.Indexer.SetMethod, index.Arguments.Append(node.Right), Expression.Assign(index.Update(target, args), right))
 							: Deny(target, args.Append(right), node.Type));
 				}
 				return base.VisitBinary(node);
@@ -126,14 +200,14 @@ namespace Neo.IronLua
 				var args = Visit(node.Arguments);
 				return Select(node.Object, (target, writable) =>
 					writable || LuaEmit.IsReadOnly(target.Type, node.Method)
-						? node.Update(target, args) : Deny(target, args, node.Type));
+						? CheckRetention(target, node.Method, node.Arguments, node.Update(target, args)) : Deny(target, args, node.Type));
 			}
 
-			private Expression Getter(Expression receiver, MethodInfo getter, Func<Expression, Expression> read)
+			private Expression Getter(Expression receiver, MethodInfo getter, Func<Expression, Expression> read, IEnumerable<Expression> inputs = null)
 				=> Select(receiver, (target, writable) =>
 				{
 					if (writable || LuaEmit.IsReadOnly(target.Type, getter))
-						return read(target);
+						return inputs == null ? read(target) : CheckRetention(target, getter, inputs, read(target));
 					var copy = Expression.Variable(target.Type);
 					return Expression.Block(new[] { copy }, Expression.Assign(copy, target), read(copy));
 				});
@@ -144,7 +218,7 @@ namespace Neo.IronLua
 
 			protected override Expression VisitIndex(IndexExpression node)
 				=> node.Object.Type.IsByRefLike
-					? Getter(node.Object, node.Indexer.GetMethod, target => node.Update(target, Visit(node.Arguments)))
+					? Getter(node.Object, node.Indexer.GetMethod, target => node.Update(target, Visit(node.Arguments)), node.Arguments)
 					: base.VisitIndex(node);
 		}
 	}

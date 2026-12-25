@@ -873,6 +873,13 @@ namespace Neo.IronLua
 			{
 				if (value == null || !value.Type.IsByRefLike || value is ParameterExpression)
 					return value;
+				// A field chain rooted in a live view already has its guard.
+				// Materializing a temporary would also lose a ref parent's address.
+				var root = value;
+				while (root is MemberExpression { Member: FieldInfo } field && field.Expression?.Type.IsByRefLike == true)
+					root = field.Expression;
+				if (root is ParameterExpression)
+					return value;
 				active ??= Expression.Variable(typeof(bool), "#viewActive");
 				var temp = Expression.Variable(value.Type, "#view");
 				return Expression.Block(new[] { temp },
