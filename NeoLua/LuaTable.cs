@@ -3774,7 +3774,7 @@ namespace Neo.IronLua
 			}
 
 			public static void insert([LuaArgumentList] params object[] args)
-				=> Insert(args.ElementAtOrDefault(0), null, null, args.Length, args);
+				=> Insert(args.Length == 0 ? null : args[0], null, null, args.Length, args);
 
 			private static void Append(object receiver, object value)
 				=> Insert(receiver, null, value, 2, null);
