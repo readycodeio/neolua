@@ -126,6 +126,8 @@ namespace Neo.IronLua
 		public ILuaDebug DebugEngine { get; set; }
 		/// <summary>Wether or not to recognize the local</summary>
 		public bool ClrEnabled { get; set; } = true;
+		/// <summary>Specialize eligible Lua locals at compile time. Explicit types and scoped views are always preserved.</summary>
+		public bool EnableLocalInference { get; set; } = true;
 	} // class LuaCompileOptions
 
 	#endregion
@@ -311,6 +313,10 @@ namespace Neo.IronLua
 		} // func IsConstantScript
 
 		internal LuaChunk CompileChunkCore(ILuaLexer lex, LuaCompileOptions options, IEnumerable<KeyValuePair<string, Type>> args)
+			=> CompileCore(lex, options, args, true, null, typeof(LuaResult)).Chunk;
+
+		private (Delegate Function, LuaChunk Chunk) CompileCore(ILuaLexer lex, LuaCompileOptions options,
+			IEnumerable<KeyValuePair<string, Type>> args, bool hasEnvironment, Type delegateType, Type returnType)
 		{
 			if (options == null)
 				options = new LuaCompileOptions();
@@ -320,7 +326,7 @@ namespace Neo.IronLua
 				BeginCompile();
 			try
 			{
-				var expr = Parser.ParseChunk(this, options, true, lex, null, typeof(LuaResult), args);
+				var expr = Parser.ParseChunk(this, options, hasEnvironment, lex, delegateType, returnType, args);
 
 				if (printExpressionTree != null)
 				{
@@ -328,19 +334,22 @@ namespace Neo.IronLua
 					printExpressionTree.WriteLine(new string('=', 79));
 				}
 
-				// compile the chunk
+				// A standalone delegate needs no chunk wrapper unless a debugger supplies one.
+				if (!hasEnvironment && options.DebugEngine == null)
+					return (expr.Compile(), null);
+
 				var result = options.DebugEngine == null
 					? new LuaChunk(this, expr.Name, expr.Compile())
 					: options.DebugEngine.CreateChunk(this, expr);
 				result.AllowsDump = AllowsDump(options);
-				return result;
+				return (result.Chunk, result);
 			}
 			finally
 			{
 				if (registerMethods)
 					EndCompile();
 			}
-		} // func CompileChunkCore
+		} // func CompileCore
 
 		/// <summary>Creates a simple lua-lambda-expression without any environment.</summary>
 		/// <param name="name">Name of the delegate</param>
@@ -350,19 +359,14 @@ namespace Neo.IronLua
 		/// <param name="arguments">Arguments of the delegate.</param>
 		/// <returns></returns>
 		public Delegate CreateLambda(string name, string code, Type delegateType, Type returnType, params KeyValuePair<string, Type>[] arguments)
+			=> CreateLambda(null, name, code, delegateType, returnType, arguments);
+
+		/// <summary>Creates a Lua delegate without an environment using the supplied compile options.</summary>
+		public Delegate CreateLambda(LuaCompileOptions options, string name, string code, Type delegateType, Type returnType, params KeyValuePair<string, Type>[] arguments)
 		{
-			using (var l = LuaLexer.Create(name, new StringReader(code)))
-			{
-				var expr = Parser.ParseChunk(this, new LuaCompileOptions(), false, l, delegateType, returnType, arguments);
-
-				if (printExpressionTree != null)
-				{
-					printExpressionTree.WriteLine(Parser.ExpressionToString(expr));
-					printExpressionTree.WriteLine(new string('=', 79));
-				}
-
-				return LuaEmit.RegisterLuaFunction(expr.Compile());
-			}
+			options ??= new LuaCompileOptions();
+			using (var lex = options.CreateLexer(name, new StringReader(code)))
+				return LuaEmit.RegisterLuaFunction(CompileCore(lex, options, arguments, false, delegateType, returnType).Function);
 		} // func CreateLambda
 
 		/// <summary>Creates a simple lua-delegate without any environment.</summary>
@@ -371,6 +375,11 @@ namespace Neo.IronLua
 		/// <param name="argumentNames">Possible to override the argument names.</param>
 		/// <returns></returns>
 		public T CreateLambda<T>(string name, string code, params string[] argumentNames)
+			where T : class
+			=> CreateLambda<T>(null, name, code, argumentNames);
+
+		/// <summary>Creates a typed Lua delegate without an environment using the supplied compile options.</summary>
+		public T CreateLambda<T>(LuaCompileOptions options, string name, string code, params string[] argumentNames)
 			where T : class
 		{
 			var typeDelegate = typeof(T);
@@ -391,7 +400,7 @@ namespace Neo.IronLua
 					p.ParameterType);
 			}
 
-			return (T)(object)CreateLambda(name, code, typeDelegate, mi.ReturnParameter.ParameterType, arguments);
+			return (T)(object)CreateLambda(options, name, code, typeDelegate, mi.ReturnParameter.ParameterType, arguments);
 		} // func CreateLambda
 
 		#endregion
