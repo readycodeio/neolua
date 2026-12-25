@@ -4,11 +4,11 @@
 		<Product>Neo.Lua</Product>
 		<Company>TecWare Gesellschaft für Softwareentwicklung mbH</Company>
 		<Copyright>Copyright © 2013-$([System.DateTime]::Now.Year.ToString())</Copyright>
-		<Authors>Neolithos</Authors>
+		<Authors>Neolithos;ReadyCode</Authors>
 
-		<PackageProjectUrl>https://github.com/neolithos/neolua/</PackageProjectUrl>
+		<PackageProjectUrl>https://github.com/readycodeio/neolua/</PackageProjectUrl>
 		<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-		<RepositoryUrl>https://github.com/neolithos/neolua.git</RepositoryUrl>
+		<RepositoryUrl>https://github.com/readycodeio/neolua.git</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
 
 		<AssemblyVersion>5.3.0.0</AssemblyVersion>

@@ -5,16 +5,9 @@
         <RootNamespace>Neo.IronLua</RootNamespace>
         <TargetFramework>net10.0</TargetFramework>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <Description>A Lua implementation for the Dynamic Language Runtime (DLR).</Description>
+        <Description>NeoLua for ReadyM. A Lua compiler and runtime for .NET 10 with C# interoperability.</Description>
         <PackageId>NeoLua</PackageId>
-        <PackageReleaseNotes>A Lua implementation for the Dynamic Language Runtime (DLR).
-
-NeoLua is an implementation of the Lua language. Currently the implementation is on the level of Lua
-5.3 http://www.lua.org/manual/5.3/manual.html). The goal is to match the reference of the C-Lua implementation and combine this with full .net framework support.
-
-NeoLua is implemented in C# and uses the Dynamic Language Runtime. It therefore integrates very well with the .net framework.
-
-This library contains the desktop parts of the lua implementation.</PackageReleaseNotes>
+        <PackageReleaseNotes>ReadyCode maintains this fork of NeoLua by Neolithos. It targets Lua 5.4 source compatibility on .NET 10 and extends support for C# types, references and callbacks.</PackageReleaseNotes>
     <PackageTags>Lua C# .net DLR Dynamic Language</PackageTags>
     <SignAssembly>true</SignAssembly>
     <AssemblyOriginatorKeyFile>NeoLua.snk</AssemblyOriginatorKeyFile>
