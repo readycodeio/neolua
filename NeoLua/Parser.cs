@@ -2815,12 +2815,16 @@ namespace Neo.IronLua
 					loopStep = Expression.Constant(Lua.RtConvertValue(1, loopStart.Type));
 
 				var loopScope = new LoopScope(scope);
-				var loopVarParameter = loopScope.RegisterVariable(typeLoopVar == typeof(object) ? LuaEmit.LiftType(LuaEmit.LiftType(loopStart.Type, loopEnd.Type), loopStep.Type) : typeLoopVar, tLoopVar.Value);
+				var counterType = typeLoopVar == typeof(object)
+					? LuaEmit.LiftType(LuaEmit.LiftType(loopStart.Type, loopEnd.Type), loopStep.Type) : typeLoopVar;
+				var loopVarParameter = loopScope.RegisterVariable(inferLoopVar ? counterType : typeLoopVar, tLoopVar.Value);
+				if (!inferLoopVar && typeLoopVar == typeof(object))
+					scope.Root.ObjectLocals.Add(loopVarParameter);
 
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
-				scope.AddExpression(GenerateForLoop(loopScope, tLoopVar, loopVarParameter, loopStart, loopEnd, loopStep));
+				scope.AddExpression(GenerateForLoop(loopScope, tLoopVar, loopVarParameter, counterType, loopStart, loopEnd, loopStep));
 			}
 			else
 			{
@@ -2865,18 +2869,21 @@ namespace Neo.IronLua
 			}
 		} // func ParseForLoop
 
-		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, ParameterExpression loopVar, Expression loopStart, Expression loopEnd, Expression loopStep)
+		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, ParameterExpression loopVar, Type counterType, Expression loopStart, Expression loopEnd, Expression loopStep)
 		{
 			const string csVar = "#var";
 			const string csEnd = "#end";
 			const string csStep = "#step";
-			var internLoopVar = Expression.Variable(loopVar.Type, csVar);
+			var internLoopVar = Expression.Variable(counterType, csVar);
 			var endVar = Expression.Variable(loopEnd.Type, csEnd);
 			var stepVar = Expression.Variable(loopStep.Type, csStep);
 			var labelLoop = Expression.Label("#loop");
 
-			// Initialize the visible loop variable on each iteration.
-			loopScope.InsertExpression(0, Expression.Assign(loopVar, internLoopVar));
+			// Replacing an explicitly object-typed local never changes the
+			// numeric type or the current value of the private counter.
+			loopScope.InsertExpression(0, loopScope.Root.ObjectLocals.Contains(loopVar)
+				? AssignLocal(loopScope, tStart, loopVar, internLoopVar)
+				: Expression.Assign(loopVar, internLoopVar));
 
 			// Build the loop block.
 			return Expression.Block(new ParameterExpression[] { internLoopVar, endVar, stepVar },
