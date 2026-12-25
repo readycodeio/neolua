@@ -388,7 +388,10 @@ namespace Neo.IronLua
 
 					if (arg.Value == null)
 					{
-						expr = Expression.Default(typeof(object));
+						expr = binder is ILuaBinder
+							? Expression.Call(Lua.EnsureType(Expression, typeof(LuaTable)), Lua.TableGetValueKeyObjectMethodInfo,
+								Expression.Default(typeof(object)), Expression.Constant(false))
+							: Expression.Default(typeof(object));
 						restrictions = restrictions.Merge(BindingRestrictions.GetInstanceRestriction(arg.Expression, null));
 					}
 					else if (IsIndexKey(arg.LimitType)) // integer access
@@ -759,7 +762,7 @@ namespace Neo.IronLua
 			#region -- IEnumerable<object> ----------------------------------------------
 
 			public IEnumerator<object> GetEnumerator()
-				=> table.EnumerateArray(forLua: false).GetEnumerator();
+				=> table.EnumerateArray().GetEnumerator();
 
 			IEnumerator IEnumerable.GetEnumerator()
 				=> GetEnumerator();
@@ -1272,12 +1275,15 @@ namespace Neo.IronLua
 			private readonly LuaTableDefine[] defines = null;
 			public bool OverridesOnIndex { get; }
 			public bool OverridesOnNewIndex { get; }
+			public bool OverridesOnLen { get; }
 
 			#region -- Ctor/Dtor --------------------------------------------------------
 
 			public LuaTableClass(Type type)
 			{
 				this.type = type;
+				OverridesOnLen = type.GetMethod(nameof(OnLen), BindingFlags.Instance | BindingFlags.NonPublic,
+					null, Type.EmptyTypes, null)?.DeclaringType != typeof(LuaTable);
 				OverridesOnIndex = type.GetMethod(nameof(OnIndex), BindingFlags.Instance | BindingFlags.NonPublic,
 					null, new[] { typeof(object) }, null)?.DeclaringType != typeof(LuaTable);
 				OverridesOnNewIndex = type.GetMethod(nameof(OnNewIndex), BindingFlags.Instance | BindingFlags.NonPublic,
@@ -2387,9 +2393,7 @@ namespace Neo.IronLua
 				return false;
 		} // func ArrayOnlyRemove
 
-		internal IEnumerable<object> LuaArrayValues => EnumerateArray(forLua: true);
-
-		private IEnumerable<object> EnumerateArray(bool forLua)
+		private IEnumerable<object> EnumerateArray()
 		{
 			var version = this.version;
 			for (var i = 0; i < arrayLength; i++)
@@ -2397,7 +2401,7 @@ namespace Neo.IronLua
 				if (version != this.version)
 					throw new InvalidOperationException();
 
-				yield return forLua ? arrayList[i] : LuaInteger.ToClr(arrayList[i]);
+				yield return LuaInteger.ToClr(arrayList[i]);
 			}
 		} // func EnumerateArray
 
@@ -2564,12 +2568,12 @@ namespace Neo.IronLua
 		/// <param name="rawGet">Is OnIndex called, if no key exists.</param>
 		/// <returns>The value or <c>null</c>.</returns>
 		public object GetValue(object key, bool rawGet = false)
-			=> LuaInteger.ToClr(GetValueCore(key, rawGet));
+			=> key == null ? null : LuaInteger.ToClr(GetValueCore(key, rawGet));
 
 		internal object GetValueCore(object key, bool rawGet = false)
 		{
 			if (key == null)
-				return null;
+				return rawGet ? null : DispatchIndex(null);
 			else if (TryGetIndex(key, out var index, out var hashKey))
 				return GetArrayValue(index, rawGet, key);
 			else if (key is string memberKey)
@@ -3720,17 +3724,102 @@ namespace Neo.IronLua
 				return ConcatCore(args[0], args.ElementAtOrDefault(1), args.ElementAtOrDefault(2), args.ElementAtOrDefault(3), forLua: true);
 			}
 
-			public static void move(LuaTable t1, int f, int e, int t, LuaTable t2 = null)
-				=> MoveCore(t1, f, e, t, t2 ?? t1, forLua: true);
+			public static void insert([LuaArgumentList] params object[] args)
+			{
+				if (args.Length == 0 || args[0] is not LuaTable table)
+					throw new LuaRuntimeException("bad argument #1 to 'table.insert' (table expected)", 1, true);
+				var end = unchecked(table.SequenceLength() + 1);
+				if (args.Length is not (2 or 3))
+					throw new LuaRuntimeException("wrong number of arguments to 'insert'", 1, true);
+				var pos = args.Length == 2 ? end : CheckInteger(args[1], 2, "insert");
+				if (args.Length == 3 && unchecked((ulong)pos - 1) >= (ulong)end)
+					throw new LuaRuntimeException("bad argument #2 to 'table.insert' (position out of bounds)", 1, true);
+				// Only the new last slot can trigger __newindex on a dense list.
+				if (args[^1] != null && end == table.arrayLength + 1L && !table.classDefinition.OverridesOnNewIndex
+					&& table.metaTable?.GetMemberValueCore("__newindex", rawGet: true) == null)
+					table.ArrayOnlyInsert((int)pos - 1, args[^1]);
+				else
+				{
+					for (var i = end; i > pos; i--)
+						table.SetSequenceValue(i, table.GetSequenceValue(i - 1));
+					table.SetSequenceValue(pos, args[^1]);
+				}
+			}
 
-			public static object remove(LuaTable t, int? pos = null)
-				=> RemoveCore(t, pos ?? t.Length);
+			public static LuaTable move(LuaTable t1, object f, object e, object t, LuaTable t2 = null)
+			{
+				t2 ??= t1;
+				MoveCore(t1, CheckInteger(f, 2, "move"), CheckInteger(e, 3, "move"), CheckInteger(t, 4, "move"), t2, forLua: true);
+				return t2;
+			}
+
+			public static object remove(LuaTable t, object pos = null)
+			{
+				var size = t.SequenceLength();
+				var index = pos == null ? size : CheckInteger(pos, 2, "remove");
+				if (index != size && unchecked((ulong)index - 1) > (ulong)size)
+					throw new LuaRuntimeException("bad argument #2 to 'table.remove' (position out of bounds)", 1, true);
+				if (index >= 1 && index <= size && size == t.arrayLength)
+					return RemoveCore(t, (int)index);
+
+				var value = t.GetSequenceValue(index);
+				for (; index < size; index++)
+					t.SetSequenceValue(index, t.GetSequenceValue(index + 1));
+				t.SetSequenceValue(index, null);
+				return value ?? new LuaResult((object)null);
+			}
+
+			public static void sort(LuaTable t, object sort = null)
+			{
+				var size = t.SequenceLength();
+				if (size <= 1)
+					return;
+				if (size >= int.MaxValue)
+					throw new LuaRuntimeException("array too big", 1, true);
+				if (sort != null && sort is not (Delegate or ILuaMethod))
+					throw new LuaRuntimeException("bad argument #2 to 'table.sort' (function expected)", 1, true);
+				new SortComparer(t, sort).SortRange(1, (int)size);
+			}
 
 			public static LuaResult unpack(LuaTable t, object i = null, object j = null)
 				=> UnpackCore(t, i, j, forLua: true);
 
 			public static LuaResult collect(LuaTable t, int i = 1, int? j = null)
 				=> new LuaResult(LuaResult.CopyMode.None, CollectRange(t, i, j ?? t.Length, LuaResult.Empty.Values, forLua: true));
+		}
+
+		// Lua passes the receiver twice to __len. The # operator keeps the
+		// first result unchanged, while table functions require an integer.
+		internal object LuaLength(bool wide)
+		{
+			if (!classDefinition.OverridesOnLen && metaTable?.GetMemberValueCore("__len", rawGet: true) is object handler)
+				return InvokeDirect(handler, new object[] { this, this }).Raw(0);
+			var size = classDefinition.OverridesOnLen ? OnLen() : arrayLength;
+			return wide ? (object)new LuaInteger(size) : size;
+		}
+
+		private long SequenceLength()
+		{
+			if (classDefinition.OverridesOnLen)
+				return OnLen();
+			return metaTable?.GetMemberValueCore("__len", rawGet: true) is object handler
+				? CheckInteger(InvokeDirect(handler, new object[] { this, this }).Raw(0), 0)
+				: arrayLength;
+		}
+
+		internal object GetSequenceValue(long index, bool forLua = true)
+			=> index is >= int.MinValue and <= int.MaxValue
+				? GetArrayValue((int)index, false, null, forLua)
+				: GetValueCore(forLua ? (object)new LuaInteger(index) : index);
+
+		private void SetSequenceValue(long index, object value, bool forLua = true)
+		{
+			if (index is >= int.MinValue and <= int.MaxValue)
+				SetArrayValue((int)index, value, false,
+					forLua && (metaTable != null || classDefinition.OverridesOnNewIndex) && (index <= 0 || index > arrayLength)
+						? (object)new LuaInteger(index) : null);
+			else
+				SetValueCore(forLua ? (object)new LuaInteger(index) : index, value, false);
 		}
 
 		#region -- concat --
@@ -3746,7 +3835,7 @@ namespace Neo.IronLua
 		private static LuaRuntimeException ConcatArgumentError(int position, string reason)
 			=> new LuaRuntimeException($"bad argument #{position} to 'table.concat' ({reason})", 1, true);
 
-		private static long ConcatInteger(object value, int position)
+		internal static long CheckInteger(object value, int position, string function = "concat")
 		{
 			var number = value is string text ? Lua.RtParseLuaNumber(text, true) : value;
 			if (TryGetIndex(number, out var index, out var key))
@@ -3755,9 +3844,11 @@ namespace Neo.IronLua
 				return wide;
 			if (position == 0)
 				throw new LuaRuntimeException("object length is not an integer", 1, true);
-			throw ConcatArgumentError(position, number is double or float or ulong
+			var reason = number is double or float or ulong
 				? "number has no integer representation"
-				: $"number expected, got {LuaGlobal.LuaTypeTest(value)}");
+				: $"number expected, got {LuaGlobal.LuaTypeTest(value)}";
+			var name = function == "ipairs" ? function : $"table.{function}";
+			throw new LuaRuntimeException($"bad argument #{position} to '{name}' ({reason})", 1, true);
 		}
 
 		internal static string ConcatString(object value)
@@ -3785,13 +3876,11 @@ namespace Neo.IronLua
 				throw ConcatArgumentError(1, $"table expected, got {LuaGlobal.LuaTypeTest(table)}");
 
 			// Lua evaluates #t before the optional arguments, even with an explicit end.
-			var length = t.metaTable?.GetMemberValue("__len", rawGet: true) is object handler
-				? ConcatInteger(t.InvokeDirect(handler, new object[] { t, t })[0], 0)
-				: t.arrayLength;
+			var length = t.SequenceLength();
 			var sep = separator == null ? "" : ConcatString(separator)
 				?? throw ConcatArgumentError(2, $"string expected, got {LuaGlobal.LuaTypeTest(separator)}");
-			var first = start == null ? 1 : ConcatInteger(start, 3);
-			var last = end == null ? length : ConcatInteger(end, 4);
+			var first = start == null ? 1 : CheckInteger(start, 3);
+			var last = end == null ? length : CheckInteger(end, 4);
 			if (first > last)
 				return "";
 
@@ -3800,9 +3889,7 @@ namespace Neo.IronLua
 			var result = new StringBuilder();
 			for (var i = first; ; i++)
 			{
-				var value = i is >= int.MinValue and <= int.MaxValue
-					? t.GetArrayValue((int)i, false, null, forLua)
-					: t.GetValueCore(forLua ? (object)new LuaInteger(i) : i);
+				var value = t.GetSequenceValue(i, forLua);
 				var part = ConcatString(value)
 					?? throw new LuaRuntimeException($"invalid value ({LuaGlobal.LuaTypeTest(value)}) at index {i} in table for 'concat'", 1, true);
 				result.Append(part);
@@ -3866,22 +3953,30 @@ namespace Neo.IronLua
 		public static void move(LuaTable t1, int f, int e, int t, LuaTable t2)
 			=> MoveCore(t1, f, e, t, t2, forLua: false);
 
-		private static void MoveCore(LuaTable t1, int f, int e, int t, LuaTable t2, bool forLua)
+		private static void MoveCore(LuaTable t1, long f, long e, long t, LuaTable t2, bool forLua)
 		{
-			if (f < 0)
-				throw new ArgumentOutOfRangeException(nameof(f));
-			if (t < 0)
-				throw new ArgumentOutOfRangeException(nameof(t));
 			if (f > e)
 				return;
+			if (f <= 0 && e >= long.MaxValue + f)
+				throw new LuaRuntimeException("too many elements to move", 1, true);
+			var count = e - f + 1;
+			if (t > long.MaxValue - count + 1)
+				throw new LuaRuntimeException("destination wrap around", 1, true);
 
-			while (f < e)
+			// Equality itself can run a hook. Check it only for possible overlap.
+			var backwards = t > f && t <= e && (ReferenceEquals(t1, t2) || forLua && t1.OnEqual(t2));
+			if (f >= 1 && e <= t1.arrayLength && t >= 1 && t + (count - 1) <= t2.arrayLength)
 			{
-				var value = t1.GetArrayValue(f++, false, null, forLua);
-				t2.SetArrayValue(t, value, false, forLua ? (object)new LuaInteger(t) : null);
-				t++;
+				Array.Copy(t1.arrayList, (int)f - 1, t2.arrayList, (int)t - 1, (int)count);
+				return;
 			}
-		} // proc move
+
+			for (long i = 0; i < count; i++)
+			{
+				var offset = backwards ? count - 1 - i : i;
+				t2.SetSequenceValue(t + offset, t1.GetSequenceValue(f + offset, forLua), forLua);
+			}
+		}
 
 		#endregion
 
@@ -4003,6 +4098,95 @@ namespace Neo.IronLua
 				return Comparer<object>.Default.Compare(x, y);
 			}
 
+			private bool Less(object left, object right)
+			{
+				if (compare != null)
+					return t.InvokeDirect(compare, new[] { left, right }).Raw(0) is not null and not false;
+				if (left is LuaTable table)
+					return table.OnLessThan(right);
+				if (left is null or bool || right is null or bool)
+					throw new LuaRuntimeException($"attempt to compare {LuaGlobal.LuaTypeTest(left)} with {LuaGlobal.LuaTypeTest(right)}", 1, true);
+				if (left is double a && double.IsNaN(a) || right is double b && double.IsNaN(b))
+					return false;
+				return CompareValues(left, right) < 0;
+			}
+
+			private void Swap(int first, int second, object a, object b)
+			{
+				t.SetSequenceValue(first, b);
+				t.SetSequenceValue(second, a);
+			}
+
+			// A proxy can observe each read, comparison and store. Match Lua
+			// 5.4.9's median-of-three quicksort (ltablib.c), including re-reads.
+			public void SortRange(int low, int high, bool randomize = false)
+			{
+				while (low < high)
+				{
+					var first = t.GetSequenceValue(low);
+					var last = t.GetSequenceValue(high);
+					if (Less(last, first))
+						Swap(low, high, first, last);
+					var span = high - low;
+					if (span == 1)
+						return;
+					var middle = low + (randomize && span >= 100
+						? span / 4 + Random.Shared.Next(span / 4 * 2) : span / 2);
+					var center = t.GetSequenceValue(middle);
+					first = t.GetSequenceValue(low);
+					if (Less(center, first))
+						Swap(middle, low, center, first);
+					else
+					{
+						last = t.GetSequenceValue(high);
+						if (Less(last, center))
+							Swap(middle, high, center, last);
+					}
+					if (span == 2)
+						return;
+
+					var pivot = Partition(low, high, middle);
+					// Limit recursion to the smaller partition.
+					var smaller = Math.Min(pivot - low, high - pivot);
+					if (pivot - low < high - pivot)
+					{
+						SortRange(low, pivot - 1, randomize);
+						low = pivot + 1;
+					}
+					else
+					{
+						SortRange(pivot + 1, high, randomize);
+						high = pivot - 1;
+					}
+					randomize |= (high - low) / 128 > smaller;
+				}
+			}
+
+			private int Partition(int low, int high, int middle)
+			{
+				var pivot = t.GetSequenceValue(middle);
+				var end = high - 1;
+				Swap(middle, end, pivot, t.GetSequenceValue(end));
+				var left = low;
+				var right = end;
+				while (true)
+				{
+					object a, b;
+					while (Less(a = t.GetSequenceValue(++left), pivot))
+						if (left == end)
+							throw new LuaRuntimeException("invalid order function for sorting", 1, true);
+					while (Less(pivot, b = t.GetSequenceValue(--right)))
+						if (right < left)
+							throw new LuaRuntimeException("invalid order function for sorting", 1, true);
+					if (right < left)
+					{
+						Swap(end, left, pivot, a);
+						return left;
+					}
+					Swap(left, right, a, b);
+				}
+			}
+
 			public int Compare(object x, object y)
 			{
 				if (compare == null)
@@ -4064,14 +4248,20 @@ namespace Neo.IronLua
 
 		private static LuaResult UnpackCore(LuaTable t, object i, object j, bool forLua)
 		{
-			var first = IsIndexKey(i, out var start) ? start : 1;
-			var last = IsIndexKey(j, out var end) ? end : t.Length;
+			var first = forLua ? (i == null ? 1 : CheckInteger(i, 2, "unpack"))
+				: IsIndexKey(i, out var start) ? start : 1;
+			var last = forLua ? (j == null ? t.SequenceLength() : CheckInteger(j, 3, "unpack"))
+				: IsIndexKey(j, out var end) ? end : t.Length;
 			if (last < first)
 				return LuaResult.Empty;
-
-			var list = new object[last - first + 1];
+			// Bound allocation by the stock build's LUAI_MAXSTACK. Use an
+			// unsigned distance so a range crossing zero cannot overflow.
+			const uint maxLuaStack = 1_000_000;
+			if (unchecked((ulong)(last - first)) >= (forLua ? maxLuaStack : int.MaxValue))
+				throw new LuaRuntimeException("too many results to unpack", 1, true);
+			var list = new object[(int)(last - first + 1)];
 			for (var k = 0; k < list.Length; k++)
-				list[k] = forLua ? t.GetArrayValue(k + first, false, null, luaIndex: true) : t.GetArrayValue(k + first);
+				list[k] = forLua ? t.GetSequenceValue(k + first) : t.GetArrayValue(k + (int)first);
 
 			return new LuaResult(LuaResult.CopyMode.None, list);
 		} // func unpack

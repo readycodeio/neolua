@@ -144,30 +144,6 @@ namespace Neo.IronLua
 
 		#region -- Basic Functions ----------------------------------------------------
 
-		#region -- class ArrayIndexEnumerator -----------------------------------------
-
-		private sealed class ArrayIndexEnumerator : IEnumerable<KeyValuePair<int, object>>
-		{
-			private readonly IEnumerable<object> array;
-
-			public ArrayIndexEnumerator(IEnumerable<object> array)
-			{
-				this.array = array;
-			} // ctor
-
-			public IEnumerator<KeyValuePair<int, object>> GetEnumerator()
-			{
-				var i = 1;
-				foreach (var c in array)
-					yield return new KeyValuePair<int, object>(i++, c);
-			} // func GetEnumerator
-
-			IEnumerator IEnumerable.GetEnumerator()
-				=> GetEnumerator();
-		} // class ArrayIndexEnumerator
-
-		#endregion
-
 		private static bool IsTrue(object value)
 		{
 			if (value == null)
@@ -631,9 +607,16 @@ namespace Neo.IronLua
 			if (t == null)
 				throw new ArgumentNullException("#1");
 
-			var e = new ArrayIndexEnumerator(t.LuaArrayValues).GetEnumerator(); // todo: possible memory leak if the enumeration does not reach the end
-			return new LuaResult(new Func<object, object, LuaResult>(PairsEnum<int>), e, e);
-		} // func ipairs
+			return new LuaResult(IPairsNext, t, new LuaInteger(0));
+		}
+
+		private static readonly Func<LuaTable, object, LuaResult> IPairsNext = (table, control) =>
+		{
+			var index = unchecked(LuaTable.CheckInteger(control, 2, "ipairs") + 1);
+			var value = table.GetSequenceValue(index);
+			return value == null ? new LuaResult((object)null)
+				: new LuaResult(LuaResult.CopyMode.None, new object[] { new LuaInteger(index), value });
+		};
 
 		/// <summary></summary>
 		/// <param name="t"></param>

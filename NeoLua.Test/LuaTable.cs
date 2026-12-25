@@ -663,8 +663,10 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local t = {1, 2, 3, [8] = 8};",
-				"return table.remove(t, 8), #t;"),
-				8, 3);
+				// Stock 5.4.9 bounds remove by #t, even if a sparse key exists.
+				"local ok, err = pcall(table.remove, t, 8)",
+				"return ok, string.find(err, 'position out of bounds') ~= nil, t[8], #t;"),
+				false, true, 8, 3);
 		}
 
 		[TestMethod]
@@ -672,8 +674,9 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local t = {1, 2, 3, [8] = 8};",
-				"return table.remove(t, 7), #t;"),
-				null, 3);
+				"local ok, err = pcall(table.remove, t, 7)",
+				"return ok, string.find(err, 'position out of bounds') ~= nil, t[8], #t;"),
+				false, true, 8, 3);
 		}
 
 		[TestMethod]
@@ -700,7 +703,8 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 				"local t = {2, 3, 1};",
-				"table.sort(t, function (x,y) return y - x; end);",
+				// A Lua comparator returns whether x precedes y. Even zero is truthy.
+				"table.sort(t, function (x,y) return x > y; end);",
 				"return t[1], t[2], t[3];"),
 				3, 2, 1);
 		}

@@ -374,6 +374,10 @@ namespace Neo.IronLua
 				return false;
 			}
 
+			public bool IsUpvalue(ParameterExpression local)
+				=> scopeVariables?.ContainsValue(local) != true
+					&& (this is LambdaScope || parent.IsUpvalue(local));
+
 			public bool IsOuterLocal(ParameterExpression local)
 				=> parent != null && (parent.scopeVariables?.ContainsValue(local) == true || parent.IsOuterLocal(local));
 
@@ -1464,7 +1468,15 @@ namespace Neo.IronLua
 				{
 					expr.MoveNext();
 
-					if (prefixes.Count == 1) // one expression, one variable?
+					// Preserve the direct path for declarations and simple stores. A
+					// computed RHS may rebind a local receiver or index before the store.
+					var first = prefixes[0];
+					var directStore = code.Current.Typ != LuaToken.Comma &&
+						(first.Member == null && first.Indices == null
+							|| first.Instance.Type.IsByRefLike || expr.Current.Type.IsByRefLike
+							|| expr.Current is ConstantExpression or ParameterExpression
+								&& first.Indices?.Any(key => key is not (ConstantExpression or ParameterExpression)) != true);
+					if (prefixes.Count == 1 && (isLocal || directStore))
 					{
 						var input = BindInitializer(0, expr.Current ?? Expression.Constant(null, typeof(object)));
 						if (isLocal && registerLocals[0].Infer && closeLocal == null && !input.Type.IsByRefLike && LocalInference.IsCandidate(input))
@@ -1483,21 +1495,8 @@ namespace Neo.IronLua
 						var assignExprs = new List<Expression>();
 						int expressionVarOffset;
 
-						// Safe the prefixes in variables
-						for (var k = 0; k < prefixes.Count; k++)
-						{
-							var p = prefixes[k];
-							if (p.Member != null || prefixes[k].Indices != null)
-							{
-								p.Instance = ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs, p.Instance);
-
-								if (p.Indices != null)
-								{
-									for (var l = 0; l < p.Indices.Length; l++)
-										p.Indices[l] = ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs, p.Indices[l]);
-								}
-							}
-						}
+						if (!isLocal)
+							CaptureTargets(scope, prefixes, assignTempVars, assignExprs);
 
 						// collect the results of the expressions
 						expressionVarOffset = assignTempVars.Count;
@@ -1520,8 +1519,10 @@ namespace Neo.IronLua
 									scope.Module ?? Expression.Constant(null, typeof(Assembly))));
 						}
 
-						for (var i = 0; i < prefixes.Count; i++)
+						// Lua 5.4.9 stores right to left. Declarations still initialize in order.
+						for (var n = 0; n < prefixes.Count; n++)
 						{
+							var i = isLocal ? n : prefixes.Count - 1 - n;
 							Expression value;
 							if (i >= last && (tail.Type == typeof(LuaResult) || tail.Type == typeof(LuaVarArg)))
 								value = GetResultExpression(scope.Runtime, code.Current, tail, i - last);
@@ -1542,8 +1543,7 @@ namespace Neo.IronLua
 						#endregion
 					}
 
-					// Surplus expressions run after the first assignment but before
-					// the local is registered for subsequent statements.
+					// A single declaration is still invisible to surplus initializers.
 					while (expr.MoveNext())
 						scope.AddExpression(registerLocals?[0].Local.Type.IsByRefLike == true ? GuardViewScope(expr.Current) : expr.Current);
 				}
@@ -1581,6 +1581,51 @@ namespace Neo.IronLua
 					scope.RegisterClose(closeLocal);
 			}
 		} // proc ParseExpressionStatement
+
+		private static void CaptureTargets(Scope scope, List<PrefixMemberInfo> targets,
+			List<ParameterExpression> temps, List<Expression> expressions)
+		{
+			// Like lparser.c's check_conflict, leave direct locals in their
+			// registers until a later destination overwrites one. Computed keys
+			// and receivers have already been evaluated at their position.
+			const int maxShortStringBytes = 40;
+			Expression Capture(Expression value, string field = null)
+				=> value is ConstantExpression || value is ParameterExpression local
+					&& !local.Type.IsByRefLike && (!scope.IsUpvalue(local) || field != null && LuaString.Length(field) <= maxShortStringBytes)
+					? value : ParseExpressionStatementExchangeToTempVar(temps, expressions, value);
+
+			for (var i = 0; i < targets.Count; i++)
+			{
+				var target = targets[i];
+				if (target.Member != null || target.Indices != null)
+				{
+					// Lua 5.4.9 can write an upvalue directly only for a
+					// short literal string (VINDEXUP), in either dot or bracket form.
+					var key = target.Member ?? (target.Indices?.Length == 1
+						&& target.Indices[0] is ConstantExpression { Value: string literal } ? literal : null);
+					target.Instance = Capture(target.Instance, key);
+					if (target.Indices != null)
+						for (var j = 0; j < target.Indices.Length; j++)
+							target.Indices[j] = Capture(target.Indices[j]);
+				}
+				else if (target.Instance is ParameterExpression variable)
+				{
+					ParameterExpression saved = null;
+					for (var k = 0; k < i; k++)
+					{
+						var earlier = targets[k];
+						if (earlier.Member == null && earlier.Indices == null)
+							continue;
+						if (earlier.Instance == variable)
+							earlier.Instance = saved ??= ParseExpressionStatementExchangeToTempVar(temps, expressions, variable);
+						if (earlier.Indices != null)
+							for (var j = 0; j < earlier.Indices.Length; j++)
+								if (earlier.Indices[j] == variable)
+									earlier.Indices[j] = saved ??= ParseExpressionStatementExchangeToTempVar(temps, expressions, variable);
+					}
+				}
+			}
+		}
 
 		private static ParameterExpression ParseExpressionStatementExchangeToTempVar(List<ParameterExpression> assignTempVars, List<Expression> assignExprs, Expression expr)
 		{
