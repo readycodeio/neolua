@@ -1313,8 +1313,7 @@ namespace Neo.IronLua
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
 		{
-			var inferLocal = isLocal && code.LookAhead.Typ != LuaToken.Colon;
-			List<(ParameterExpression Local, bool IsConst)> registerLocals = null;
+			List<(ParameterExpression Local, bool IsConst, bool Infer)> registerLocals = null;
 			ParameterExpression closeLocal = null;
 			var prefixes = new List<PrefixMemberInfo>();
 
@@ -1323,6 +1322,7 @@ namespace Neo.IronLua
 			{
 				if (isLocal) // parse local variables
 				{
+					var infer = code.LookAhead.Typ != LuaToken.Colon;
 					ParseIdentifierAndType(scope, code, out var tVar, out var typeVar);
 
 					var exprVar = scope.CreateLocal(typeVar, tVar.Value);
@@ -1342,14 +1342,10 @@ namespace Neo.IronLua
 						FetchToken(LuaToken.Greater, code);
 						isConst = true; // Both <const> and <close> prevent rebinding.
 					}
-					(registerLocals ??= new List<(ParameterExpression, bool)>()).Add((exprVar, isConst));
+					(registerLocals ??= new()).Add((exprVar, isConst, infer));
 
 					var prefixMemberInfo = new PrefixMemberInfo(tVar, exprVar, null, null, null);
 					prefixes.Add(prefixMemberInfo);
-					if (code.Current.Typ != LuaToken.Assign && !typeVar.IsByRefLike)
-					{
-						scope.AddExpression(prefixMemberInfo.GenerateSet(scope, Expression.Constant(null, typeof(object))));
-					}
 				}
 				else // parse a assignee
 				{
@@ -1364,12 +1360,24 @@ namespace Neo.IronLua
 					break;
 			}
 
-			Expression BindTypeAlias(int index, Expression value)
+			Expression BindInitializer(int index, Expression value)
 			{
-				if (registerLocals == null || index >= registerLocals.Count || !registerLocals[index].IsConst)
+				if (registerLocals == null || index >= registerLocals.Count)
 					return value;
 
-				var local = registerLocals[index].Local;
+				var (local, isConst, infer) = registerLocals[index];
+				// A view has no object representation. Give the binding its real
+				// type before parsing any later reads, captures or assignments.
+				if (infer && local != closeLocal && value.Type.IsByRefLike)
+				{
+					var view = Expression.Variable(value.Type, local.Name);
+					registerLocals[index] = (view, isConst, infer);
+					prefixes[index].Instance = view;
+					return value;
+				}
+
+				if (!isConst)
+					return value;
 				if (local == closeLocal || local.Type != typeof(object) || scope.GetStructType(local) != null)
 					return value;
 
@@ -1395,8 +1403,8 @@ namespace Neo.IronLua
 
 					if (prefixes.Count == 1) // one expression, one variable?
 					{
-						var input = BindTypeAlias(0, expr.Current ?? Expression.Constant(null, typeof(object)));
-						if (inferLocal && closeLocal == null && LocalInference.IsCandidate(input))
+						var input = BindInitializer(0, expr.Current ?? Expression.Constant(null, typeof(object)));
+						if (isLocal && registerLocals[0].Infer && closeLocal == null && !input.Type.IsByRefLike && LocalInference.IsCandidate(input))
 							scope.RegisterCandidate(registerLocals[0].Local);
 						scope.AddExpression(prefixes[0].GenerateSet(scope, input));
 					}
@@ -1432,7 +1440,7 @@ namespace Neo.IronLua
 						expressionVarOffset = assignTempVars.Count;
 						do
 						{
-							var initializer = BindTypeAlias(assignTempVars.Count - expressionVarOffset, expr.Current);
+							var initializer = BindInitializer(assignTempVars.Count - expressionVarOffset, expr.Current);
 							ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs, initializer);
 						} while (expr.MoveNext());
 
@@ -1482,9 +1490,16 @@ namespace Neo.IronLua
 						scope.AddExpression(registerLocals?[0].Local.Type.IsByRefLike == true ? GuardViewScope(expr.Current) : expr.Current);
 				}
 			}
-			else if (isLocal && registerLocals.Any(p => p.Local.Type.IsByRefLike))
-				throw ParseError(prefixes.First(p => p.Instance.Type.IsByRefLike).Position, "A scoped view needs a typed initializer.");
-			else if (!isLocal)
+			else if (isLocal)
+			{
+				foreach (var prefix in prefixes)
+				{
+					if (prefix.Instance.Type.IsByRefLike)
+						throw ParseError(prefix.Position, "A scoped view needs a typed initializer.");
+					scope.AddExpression(prefix.GenerateSet(scope, Expression.Constant(null, typeof(object))));
+				}
+			}
+			else
 			{
 				for (var i = 0; i < prefixes.Count; i++)
 				{
@@ -1498,7 +1513,7 @@ namespace Neo.IronLua
 			// register the variables
 			if (registerLocals != null)
 			{
-				foreach (var (local, isConst) in registerLocals)
+				foreach (var (local, isConst, _) in registerLocals)
 				{
 					scope.RegisterVariable(local);
 					if (isConst)

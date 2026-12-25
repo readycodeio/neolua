@@ -34,7 +34,7 @@ namespace Neo.IronLua
 			internal LambdaExpression Optimize(LambdaExpression chunk)
 			{
 				Visit(chunk);
-				var rewrite = new Rewrite();
+				var rewrite = new Rewrite(bindings);
 				// Process declarations in source order. A proven field read can
 				// itself supply the exact initializer of a later local.
 				foreach (var pair in bindings)
@@ -91,8 +91,12 @@ namespace Neo.IronLua
 
 			private sealed class Rewrite : DynamicExpressionVisitor
 			{
+				private readonly Dictionary<ParameterExpression, Binding> bindings;
 				private readonly Dictionary<ParameterExpression, ParameterExpression> storage = new();
 				private readonly Dictionary<DynamicExpression, Expression> members = new();
+
+				internal Rewrite(Dictionary<ParameterExpression, Binding> bindings)
+					=> this.bindings = bindings;
 
 				internal LambdaExpression Apply(LambdaExpression chunk)
 					=> storage.Count == 0 ? chunk : (LambdaExpression)Visit(chunk);
@@ -114,6 +118,18 @@ namespace Neo.IronLua
 
 				private static bool Number(Expression value)
 					=> value != null && LuaEmit.IsLuaNumber(value.Type);
+
+				// The other operand may be declared later than this local. A numeric
+				// read is safe only when every possible value is numeric, even if the
+				// other binding ultimately stays dynamic.
+				private bool NumericOperand(Expression value)
+					=> value is ParameterExpression variable
+						? bindings.TryGetValue(variable, out var other) && other.Writes.Count != 0
+							&& other.Writes.All(write => Number(Input(write)))
+						: Number(Input(value));
+
+				private static bool Arithmetic(ExpressionType op)
+					=> op is ExpressionType.Add or ExpressionType.Subtract or ExpressionType.Multiply;
 
 				internal void Infer(ParameterExpression local, Binding binding)
 				{
@@ -143,8 +159,8 @@ namespace Neo.IronLua
 								break;
 							case Lua.LuaConvertBinder convert when convert.Type == type && type.IsPrimitive:
 								break;
-							case Lua.LuaBinaryOperationBinder { Operation: ExpressionType.Add } when Number(slot):
-								if (!Number(Unbox(read.Arguments[read.Arguments[0] == local ? 1 : 0])))
+							case Lua.LuaBinaryOperationBinder op when Arithmetic(op.Operation) && Number(slot):
+								if (!NumericOperand(read.Arguments[read.Arguments[0] == local ? 1 : 0]))
 									return;
 								break;
 							default:
@@ -184,12 +200,23 @@ namespace Neo.IronLua
 					var left = Unbox(call.Arguments[0]);
 					if (Binder(call) is Lua.LuaConvertBinder && left?.Type == node.Type && node.Type.IsPrimitive)
 						return left;
-					if (Binder(call) is Lua.LuaBinaryOperationBinder { Operation: ExpressionType.Add } add && Number(left))
+					if (Binder(call) is Lua.LuaBinaryOperationBinder op && Arithmetic(op.Operation) && Number(left))
 					{
 						var right = Unbox(call.Arguments[1]);
 						if (Number(right))
-							return Lua.EnsureType(LuaEmit.BinaryOperationExpression(add.Lua, add.Operation,
-								left, left.Type, right, right.Type, false), typeof(object));
+						{
+							try
+							{
+								return Lua.EnsureType(LuaEmit.BinaryOperationExpression(op.Lua, op.Operation,
+									left, left.Type, right, right.Type, false), typeof(object));
+							}
+							catch (LuaEmitException)
+							{
+								// Some numeric pairs (e.g. int and ulong) have no operator.
+								// Only the executed branch may report a binding failure.
+								return call;
+							}
+						}
 					}
 					return call;
 				}

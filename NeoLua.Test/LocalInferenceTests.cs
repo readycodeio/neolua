@@ -78,6 +78,15 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void GettersWithSideEffectsReadADefensiveCopy()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, LuaResult>>("getter.lua",
+				"local p = host.Position return p.Next, p.Next, p.X", "host");
+			CollectionAssert.AreEqual(new object[] { 6, 6, 5 }, run(new Host()).Values);
+		}
+
+		[TestMethod]
 		public void SnapshotsRetainIdentityAndGettersCannotMutateTheirStorage()
 		{
 			using var lua = new Lua();

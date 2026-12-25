@@ -109,6 +109,9 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		[DataRow("local v = host:Open() coroutine.yield('unsafe') return v:Read()")]
+		[DataRow("local v <const> = host:Open(), host:Pause() return v:Read()")]
+		[DataRow("local v, n = host:Open(), host:Pause() return v:Read()")]
 		[DataRow("local v : LuaDLR.Test.ViewSuspensionTests.View = host:Open() coroutine.yield('unsafe') return v:Read()")]
 		[DataRow("local v : LuaDLR.Test.ViewSuspensionTests.View = host:Open(), host:Pause() return v:Read()")]
 		[DataRow("local n, v : LuaDLR.Test.ViewSuspensionTests.View = 1, host:Open(), host:Pause() return v:Read()")]
