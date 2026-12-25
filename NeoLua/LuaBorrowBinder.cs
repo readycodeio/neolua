@@ -246,13 +246,9 @@ namespace Neo.IronLua
 				var slot = slots[i + 1];
 				Expression input = args[i].Value is LuaBorrow.Shape ? slot : Object(slot);
 				supplied[i] = new DynamicMetaObject(input, BindingRestrictions.Empty, args[i].Value);
-				if (annotations?[i] is Type annotation)
-					supplied[i] = new LuaModuleBinder.LocalInput(supplied[i], null, annotation);
 			}
-			if (aliases != null)
-				for (int i = 0; i < supplied.Length; i++)
-					if (aliases[i] is int index)
-						supplied[i] = new LuaModuleBinder.LocalInput(supplied[i], supplied[index], annotations?[i]);
+			if (LuaModuleBinder.MapInputs(supplied, annotations, aliases, module) is Type denied)
+				return Error($"Argument type '{denied}' is inaccessible.");
 
 			Type InputType(DynamicMetaObject item)
 				=> operandTypes[Array.IndexOf(supplied, item) + 1] == typeof(LuaReference)
@@ -269,7 +265,10 @@ namespace Neo.IronLua
 					if (LuaStruct.IsStruct(element))
 					{
 						var destination = Access(type, accessor, receiver, slots[0], false, arguments, true);
-						return Value(Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Replace), new[] { element }, destination, source));
+						var views = new Parser.TemporaryViews();
+						var store = Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Replace), new[] { element },
+							views.Track(destination), source);
+						return Value(views.Guard(store));
 					}
 					arguments = arguments.Append(source).ToArray();
 				}

@@ -180,18 +180,25 @@ namespace Neo.IronLua
 				return this is LambdaScope ? null : parent.FindLabel(name);
 			}
 
-			// A constant store in the declaring block unconditionally ends
-			// an earlier borrow. A later closure may capture the new binding
-			// if no previous closure or jump can observe the old one.
-			public void EndBorrow(ParameterExpression local)
+			// After an unconditional assignment in the declaring block a
+			// subsequent closure can only observe the new binding. Do not
+			// split storage across a prior capture or a possible jump.
+			public void RebindLocal(ParameterExpression local, Expression source)
 			{
 				if (labels != null || pendingGotos != null || variables?.Contains(local) != true
-					|| !Root.BorrowLocals.Contains(local) || Root.Captures.Contains(local)
+					|| !Root.BorrowLocals.Contains(local) || !Root.PossibleBorrows.Contains(local) || Root.Captures.Contains(local)
 					|| GetStructType(local) != null)
 					return;
 				var next = RegisterVariable(typeof(object), local.Name);
 				Root.BorrowLocals.Add(next);
+				if (BorrowLowering.MayCarryLocation(source))
+					Root.PossibleBorrows.Add(next);
+				if (Root.KnownBorrows.Contains(source))
+					Root.KnownBorrows.Add(next);
 				AddExpression(Expression.Assign(next, local));
+				// Move any live guard to the new slot. The prior binding is
+				// unreachable and must not inhibit a later ordinary yield.
+				AddExpression(Expression.Assign(local, Expression.Default(typeof(object))));
 			}
 
 			public void AddGoto(Token name)
@@ -651,6 +658,7 @@ namespace Neo.IronLua
 			internal ParameterExpression Environment { get; set; }
 			internal HashSet<ParameterExpression> BorrowLocals { get; } = new();
 			internal HashSet<ParameterExpression> Rebound { get; } = new();
+			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
 			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
 			internal HashSet<Expression> KnownBorrows { get; } = new();
@@ -1402,8 +1410,12 @@ namespace Neo.IronLua
 			var declared = scope.GetStructType(local);
 			if (declared != null)
 				scope.Root.Declared[local] = declared;
-			if (scope.Root.BorrowLocals.Contains(local) && BorrowLowering.MayCarryLocation(input))
-				scope.Root.Rebound.Add(local);
+			if (local.Type == typeof(object) && BorrowLowering.MayCarryLocation(input))
+			{
+				scope.Root.PossibleBorrows.Add(local);
+				if (scope.Root.BorrowLocals.Contains(local))
+					scope.Root.Rebound.Add(local);
+			}
 			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
 				: ConvertExpression(scope, token, input, local.Type));
@@ -1522,9 +1534,9 @@ namespace Neo.IronLua
 						if (isLocal && registerLocals[0].Infer && closeLocal == null && !input.Type.IsByRefLike && LocalInference.IsCandidate(input))
 							scope.RegisterCandidate(registerLocals[0].Local);
 						scope.AddExpression(prefixes[0].GenerateSet(scope, input));
-						if (!isLocal && input is ConstantExpression && first.Instance is ParameterExpression target
-							&& first.Member == null && first.Indices == null)
-							scope.EndBorrow(target);
+						if (!isLocal && first.Instance is ParameterExpression target && first.Member == null && first.Indices == null
+							&& (input is ConstantExpression || LuaStruct.IsStruct(input.Type) || BorrowLowering.MayCarryLocation(input)))
+							scope.RebindLocal(target, input);
 					}
 					else if (expr.Current is null) // No expression, assign null
 					{
