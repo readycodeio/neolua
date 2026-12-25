@@ -23,8 +23,9 @@ namespace Neo.IronLua
 			internal readonly bool Operation;
 			internal readonly Type Requested;
 			internal readonly ParameterExpression[] Stores;
-			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null)
-				=> (Body, Operation, Requested, Stores) = (body, operation, requested, stores ?? Array.Empty<ParameterExpression>());
+			internal readonly int ScopeDepth;
+			internal ViewRegion(Expression body, bool operation = false, Type requested = null, ParameterExpression[] stores = null, int scopeDepth = 0)
+				=> (Body, Operation, Requested, Stores, ScopeDepth) = (body, operation, requested, stores ?? Array.Empty<ParameterExpression>(), scopeDepth);
 
 			public override ExpressionType NodeType => ExpressionType.Extension;
 			public override Type Type => Requested ?? Body.Type;
@@ -32,7 +33,7 @@ namespace Neo.IronLua
 			protected override Expression VisitChildren(ExpressionVisitor visitor)
 			{
 				var body = visitor.Visit(Body);
-				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores);
+				return body == Body ? this : new ViewRegion(body, Operation, Requested, Stores, ScopeDepth);
 			}
 		}
 
@@ -138,6 +139,7 @@ namespace Neo.IronLua
 				if (access.Binder is GetMemberBinder or GetIndexBinder or InvokeMemberBinder or InvokeBinder && regions.Count > 1)
 				{
 					Expression selected = null;
+					int scopeDepth = 0;
 					foreach (var (frame, exit) in regions.Skip(1))
 					{
 						var suffix = Remaining(path, frame);
@@ -145,11 +147,12 @@ namespace Neo.IronLua
 							break;
 						target = exit;
 						selected = suffix;
+						scopeDepth = frame.ScopeDepth;
 						if (!frame.Operation)
 							break;
 					}
 					if (selected != null)
-						continuation = new ViewContinuation(selected, tokens, views);
+						continuation = new ViewContinuation(selected, tokens, views, scopeDepth);
 				}
 
 				var selector = new LuaBorrowBinder(access.Runtime, access.Binder, access.Types,
@@ -182,7 +185,7 @@ namespace Neo.IronLua
 				foreach (var parent in path)
 				{
 					if (parent == frame)
-						return new ViewRegion(result, frame.Operation, frame.Requested);
+						return new ViewRegion(result, frame.Operation, frame.Requested, scopeDepth: frame.ScopeDepth);
 					if (child != null)
 					{
 						switch (parent)
@@ -240,6 +243,7 @@ namespace Neo.IronLua
 		{
 			internal static readonly ParameterExpression Input = Expression.Parameter(typeof(LuaBorrow));
 			private readonly Expression suffix;
+			private readonly int scopeDepth;
 			private readonly LuaBorrow.Shape[] tokens;
 			private readonly ParameterExpression[] views;
 			private readonly ParameterExpression[] inputs, captured;
@@ -250,9 +254,10 @@ namespace Neo.IronLua
 			// A nested plan gets explicit references to the caller's existing
 			// variables. There is no captured frame and no access to the caller
 			// after the synchronous invocation returns.
-			internal ViewContinuation(Expression suffix, LuaBorrow.Shape[] tokens, ParameterExpression[] views)
+			internal ViewContinuation(Expression suffix, LuaBorrow.Shape[] tokens, ParameterExpression[] views, int scopeDepth)
 			{
 				this.suffix = suffix;
+				this.scopeDepth = scopeDepth;
 				this.tokens = tokens;
 				this.views = views;
 				var free = new Variables();
@@ -490,7 +495,7 @@ namespace Neo.IronLua
 			internal NativePlan Compile(Expression producer, ParameterExpression[] parameters)
 			{
 				var view = Expression.Variable(producer.Type);
-				var token = new LuaBorrow.Shape(view.Type, false);
+				var token = new LuaBorrow.Shape(view.Type, false, scopeDepth);
 				var substitute = new Substitute();
 				substitute.Map.Add(Input, Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Native), null, Expression.Constant(token)));
 				var arguments = inputs.Concat(transfers).Select(p => Expression.Parameter(p.Type.MakeByRefType())).ToArray();

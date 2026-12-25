@@ -13,7 +13,9 @@ namespace Neo.IronLua
 		{
 			internal readonly Type Type;
 			internal readonly bool Writable;
-			internal Shape(Type type, bool writable) => (Type, Writable) = (type, writable);
+			internal readonly int ScopeDepth;
+			internal Shape(Type type, bool writable, int scopeDepth = 0)
+				=> (Type, Writable, ScopeDepth) = (type, writable, scopeDepth);
 		}
 
 		private static class Shapes<T>
@@ -76,8 +78,10 @@ namespace Neo.IronLua
 		internal static LuaResult Results(LuaBorrow slot) => (LuaResult)Object(slot);
 		internal static LuaReference Reference(LuaBorrow slot) => (LuaReference)Object(slot);
 
-		internal static LuaBorrow Outer(LuaBorrow slot)
-			=> slot.Tag is Shape shape && shape.Type.IsByRefLike
+		// A later binding may name an earlier view. Compare the lifetime
+		// of the actual producer with that of the destination.
+		internal static LuaBorrow Outer(LuaBorrow slot, int destination)
+			=> slot.Tag is Shape shape && shape.Type.IsByRefLike && shape.ScopeDepth > destination
 				? throw new LuaRuntimeException("Cannot store a scoped view in an outer local.", null) : slot;
 
 		internal static object Capture(LuaBorrow slot)

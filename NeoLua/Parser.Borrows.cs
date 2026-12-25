@@ -16,8 +16,8 @@ namespace Neo.IronLua
 		{
 			private readonly GlobalScope root;
 			private readonly Dictionary<ParameterExpression, ParameterExpression> storage = new();
-			private readonly HashSet<ParameterExpression> active = new();
-			private IReadOnlyList<ParameterExpression> current;
+			private readonly Dictionary<ParameterExpression, int> active = new();
+			private int scopeDepth;
 
 			internal BorrowLowering(GlobalScope root)
 			{
@@ -77,13 +77,12 @@ namespace Neo.IronLua
 
 			protected override Expression VisitBlock(BlockExpression node)
 			{
-				foreach (var variable in node.Variables)
-					active.Add(variable);
-				var previous = current;
+				var previous = scopeDepth;
 				if (node.Variables.Any(root.BorrowLocals.Contains))
-					current = node.Variables;
+					scopeDepth++;
+				foreach (var variable in node.Variables)
+					active.Add(variable, scopeDepth);
 				var body = Visit(node.Expressions).ToArray();
-				current = previous;
 				var slots = node.Variables.Where(storage.ContainsKey).Select(v => storage[v]).ToArray();
 				foreach (var variable in node.Variables)
 					active.Remove(variable);
@@ -95,7 +94,8 @@ namespace Neo.IronLua
 				// Its final consumer is the surrounding declaring scope.
 				var forwards = root.AssignmentTemps != null && node.Variables.Any(root.AssignmentTemps.Contains);
 				if (root.HasViewAccess && !forwards && (slots.Length > 0 || node.Variables.Any(root.Captures.Contains)))
-					block = new ViewRegion(block, stores: slots);
+					block = new ViewRegion(block, stores: slots, scopeDepth: scopeDepth);
+				scopeDepth = previous;
 				if (slots.Length > 0)
 					block = WithStorage(slots, block);
 				return output == null ? block : Wrap(block, node.Type);
@@ -105,8 +105,10 @@ namespace Neo.IronLua
 			{
 				// Stop at the protected body. A Lua closer or exception filter
 				// belongs to its original frame and must execute only there.
+				var depth = ++scopeDepth;
 				var visited = (TryExpression)base.VisitTry(node);
-				return root.HasViewAccess ? visited.Update(new ViewRegion(visited.Body), visited.Handlers,
+				scopeDepth--;
+				return root.HasViewAccess ? visited.Update(new ViewRegion(visited.Body, scopeDepth: depth), visited.Handlers,
 					visited.Finally, visited.Fault) : visited;
 			}
 
@@ -127,7 +129,7 @@ namespace Neo.IronLua
 					return node.Update(node.Left, null, new ViewRegion(slotInput, requested: node.Left.Type));
 				}
 				if (node.NodeType != ExpressionType.Assign || node.Left is not ParameterExpression local
-					|| !active.Contains(local) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
+					|| !active.TryGetValue(local, out var destination) || local.Type != typeof(object) && local.Type != typeof(LuaResult) && local.Type != typeof(LuaReference))
 					return base.VisitBinary(node);
 				var input = root.ConversionInput(node);
 				var right = Visit(input ?? node.Right);
@@ -159,8 +161,8 @@ namespace Neo.IronLua
 				if (value == null)
 					return OrdinaryStore(right);
 
-				Expression bind = Assign(slot, root.BorrowLocals.Contains(local) && current?.Contains(local) != true
-					? Call(nameof(LuaBorrow.Outer), temp) : temp);
+				Expression bind = Assign(slot, root.BorrowLocals.Contains(local) && scopeDepth > destination
+					? Call(nameof(LuaBorrow.Outer), temp, Expression.Constant(destination)) : temp);
 				if (root.Declared.TryGetValue(local, out var declared))
 					bind = Expression.IfThenElse(Expression.Equal(Expression.Field(Expression.Convert(Tag(temp), typeof(LuaBorrow.Shape)),
 						nameof(LuaBorrow.Shape.Type)), Expression.Constant(declared, typeof(Type))), bind,
