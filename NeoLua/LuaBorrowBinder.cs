@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Dynamic;
 using System.Linq;
 using System.Linq.Expressions;
@@ -87,14 +88,19 @@ namespace Neo.IronLua
 			var target = all[0];
 			var receiver = target.Value as LuaBorrow.Shape;
 			var scoped = all.Any(i => i.Value is LuaBorrow.Shape);
-			var type = operandTypes[0].IsInterface && !LuaEmit.IsDynamicType(operandTypes[0]) ? operandTypes[0] : Actual(target);
+			var type = receiver == null && !LuaEmit.IsDynamicType(operandTypes[0]) ? operandTypes[0] : Actual(target);
 			var writing = operation is SetIndexBinder or SetMemberBinder;
 			var args = all[1..(writing ? all.Length - 1 : all.Length)];
 			if (operation is InvokeBinder)
 			{
 				if (!scoped)
 					return null;
-				var method = target.Value switch { LuaMethod m => m.Method, Delegate d => d.Method, _ => null };
+				var method = target.Value switch
+				{
+					LuaMethod m => m.Method,
+					Delegate d when d.GetInvocationList().Length == 1 => d.Method,
+					_ => null
+				};
 				if (method == typeof(LuaGlobal).GetMethod("LuaClone", BindingFlags.NonPublic | BindingFlags.Static)
 					&& args.Length == 1 && args[0].Value is LuaBorrow.Shape source)
 					return Value(Expression.Convert(Read(slots[1], source.Type), typeof(object)));
@@ -149,8 +155,9 @@ namespace Neo.IronLua
 					return Error("Inaccessible argument type.");
 				var refs = new LuaReference[args.Length];
 				for (int i = 0; i < args.Length; i++)
-					if (operandTypes[i + 1] == typeof(LuaReference) && args[i].Value is LuaBorrow.Shape shape)
-						refs[i] = new LuaReference(null, shape.Type, true);
+					if (operandTypes[i + 1] == typeof(LuaReference))
+						refs[i] = args[i].Value is LuaBorrow.Shape shape
+							? new LuaReference(null, shape.Type, true) : args[i].Value as LuaReference;
 				var types = args.Select((a, i) => refs[i] == null ? LuaEmit.ClrArgumentType(a.Value) : typeof(LuaReference)).ToArray();
 				for (var i = 0; i < args.Length; i++)
 					if (refs[i] == null && args[i].Value is LuaBorrow.Shape shape)
@@ -216,7 +223,7 @@ namespace Neo.IronLua
 			bool readOnly = byRef && (accessor.ReturnParameter.IsIn
 				|| accessor.ReturnParameter.IsDefined(typeof(IsReadOnlyAttribute), false)
 				|| accessor.ReturnParameter.GetRequiredCustomModifiers().Length != 0);
-			if (writing && readOnly)
+			if (writing && (readOnly || byRef && receiver?.Writable == false))
 				return Immutable(accessor);
 			var signature = accessor.GetParameters();
 			if (byRef && (result.GetElementType().IsByRefLike || signature.Any(p => p.ParameterType.IsByRef || p.ParameterType.IsByRefLike)))
@@ -225,25 +232,50 @@ namespace Neo.IronLua
 			if (signature.Length != slots.Length - (replace ? 2 : 1))
 				return null;
 			var converted = new Expression[slots.Length - 1];
+			IList<string> names = operation is InvokeMemberBinder invocation ? invocation.CallInfo.ArgumentNames : Array.Empty<string>();
+			var positional = signature.Length - names.Count;
+			var pinned = false;
 			for (var i = 0; i < signature.Length; i++)
 			{
 				var parameter = signature[i];
 				var dest = parameter.ParameterType;
-				var arg = i + 1;
+				var index = i < positional ? i : positional + names.IndexOf(parameter.Name);
+				if (index < positional && i >= positional)
+					return Error("Invalid named argument for a scoped borrow.");
+				var arg = index + 1;
 				if (LuaEmit.RequiresReference(parameter) != (operandTypes[arg] == typeof(LuaReference)))
 					return Error("A writable CLR reference requires an explicit ref argument.");
 				if (dest.IsByRef)
 				{
-					if (all[arg].Value is not LuaBorrow.Shape shape || dest.GetElementType() != shape.Type)
-						return Error("A scoped borrow must match the exact CLR reference type.");
-					converted[i] = slots[arg];
+					if (all[arg].Value is LuaReference)
+					{
+						converted[i] = Expression.Convert(Object(slots[arg]), typeof(LuaReference));
+						pinned = true;
+					}
+					else
+					{
+						if (all[arg].Value is not LuaBorrow.Shape shape || dest.GetElementType() != shape.Type)
+							return Error("A scoped borrow must match the exact CLR reference type.");
+						if (LuaEmit.RequiresReference(parameter) && !shape.Writable)
+							return Immutable(accessor);
+						converted[i] = slots[arg];
+					}
 				}
 				else
 					converted[i] = ConvertArgument(arg, dest);
 			}
 			if (replace)
 				converted[^1] = ConvertArgument(slots.Length - 1, result.GetElementType());
-			return Access(type, accessor, receiver, slots[0], replace, converted, !readOnly);
+			Expression Invoke(Expression[] arguments) => Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly);
+			var callBody = pinned
+				? LuaEmit.BindByRefCall(signature, converted, positional, names, new(), Invoke)
+				: Invoke(converted);
+			// A snapshot can share a DLR rule with an existing box. Check the
+			// actual receiver before exposing a mutable address to a method.
+			if (receiver == null && type.IsValueType && (!LuaEmit.IsReadOnly(type, accessor) || byRef && !readOnly))
+				return Expression.Condition(Expression.Call(typeof(LuaStruct), nameof(LuaStruct.IsSnapshot), null,
+					Object(slots[0])), Immutable(accessor), callBody);
+			return callBody;
 		}
 
 		// Expression trees cannot pass a T& result to a ref T parameter, or
@@ -262,7 +294,13 @@ namespace Neo.IronLua
 			var location = address && LuaStruct.IsStruct(element);
 			var output = replace ? typeof(void) : location ? typeof(LuaBorrow) : element;
 			var operands = arguments.Prepend(target).ToArray();
-			var bridge = new DynamicMethod("LuaAccess", output, operands.Select(a => a.Type).ToArray(), typeof(LuaBorrow));
+			var inputs = operands.Select(a => a.Type).ToArray();
+			var signature = method?.GetParameters();
+			if (signature != null)
+				for (var i = 0; i < signature.Length; i++)
+					if (signature[i].ParameterType.IsByRef && inputs[i + 1] != typeof(LuaBorrow))
+						inputs[i + 1] = signature[i].ParameterType;
+			var bridge = new DynamicMethod("LuaAccess", output, inputs, typeof(LuaBorrow));
 			var il = bridge.GetILGenerator();
 
 			void LoadAddress(Type t, bool write)
@@ -283,11 +321,10 @@ namespace Neo.IronLua
 
 			if (method != null)
 			{
-				var signature = method.GetParameters();
 				for (short i = 0; i < signature.Length; i++)
 				{
 					il.Emit(OpCodes.Ldarg, (short)(i + 1));
-					if (signature[i].ParameterType.IsByRef)
+					if (signature[i].ParameterType.IsByRef && inputs[i + 1] == typeof(LuaBorrow))
 						LoadAddress(signature[i].ParameterType.GetElementType(), LuaEmit.RequiresReference(signature[i]));
 				}
 				if (type.IsValueType && method.DeclaringType != type)

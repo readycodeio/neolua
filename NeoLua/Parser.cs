@@ -636,6 +636,7 @@ namespace Neo.IronLua
 			internal LocalInference Inference { get; set; }
 			internal ParameterExpression Environment { get; set; }
 			internal HashSet<ParameterExpression> BorrowLocals { get; } = new();
+			internal HashSet<ParameterExpression> Rebound { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
 			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
 			internal HashSet<Expression> KnownBorrows { get; } = new();
@@ -1385,6 +1386,10 @@ namespace Neo.IronLua
 			if (local.Type.IsByRefLike && scope.IsOuterLocal(local))
 				throw ParseError(token, $"Cannot store a scoped view in the outer local '{local.Name}'.");
 			var declared = scope.GetStructType(local);
+			if (declared != null)
+				scope.Root.Declared[local] = declared;
+			if (scope.Root.BorrowLocals.Contains(local) && (input.Type == typeof(object) || input.Type == typeof(LuaResult)))
+				scope.Root.Rebound.Add(local);
 			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
 				: ConvertExpression(scope, token, input, local.Type));
@@ -1596,11 +1601,7 @@ namespace Neo.IronLua
 				{
 					scope.RegisterVariable(local);
 					if (local.Type == typeof(object) && local != closeLocal && (infer || scope.GetStructType(local) != null))
-					{
 						scope.Root.BorrowLocals.Add(local);
-						if (scope.GetStructType(local) is Type declared)
-							scope.Root.Declared[local] = declared;
-					}
 					if (isConst)
 						scope.MarkConst(local);
 				}

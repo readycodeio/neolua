@@ -2707,7 +2707,7 @@ namespace Neo.IronLua
 			#endregion
 		} // func BindParameter
 
-		private static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int positional,
+		internal static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int positional,
 			IList<string> names, List<(int Index, Expression Value)> extras, Func<Expression[], Expression> emitCall)
 		{
 			// Evaluate each input once, in source order, before acquiring any

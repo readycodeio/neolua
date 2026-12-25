@@ -18,7 +18,15 @@ namespace Neo.IronLua
 			private readonly Dictionary<ParameterExpression, ParameterExpression> storage = new();
 			private readonly HashSet<ParameterExpression> active = new();
 
-			internal BorrowLowering(GlobalScope root) => this.root = root;
+			internal BorrowLowering(GlobalScope root)
+			{
+				this.root = root;
+				// Reads on a loop backedge can precede the assignment in the
+				// tree. Give a rebindable local its slot from declaration onward.
+				foreach (var local in root.Rebound)
+					if (!root.Captures.Contains(local))
+						storage.Add(local, Expression.Variable(typeof(LuaBorrow), "#borrow"));
+			}
 
 			private static Expression Call(string name, params Expression[] args)
 				=> Expression.Call(typeof(LuaBorrow), name, null, args);
@@ -145,6 +153,18 @@ namespace Neo.IronLua
 				var slot = Expression.Variable(typeof(LuaBorrow));
 				return Wrap(Expression.Block(new[] { slot }, Expression.Assign(slot, Slot(operand)),
 					Expression.Condition(Live(slot), slot, Value(convert(Wrap(slot, operand.Type))))), result);
+			}
+
+			protected override Expression VisitNew(NewExpression node)
+			{
+				if (node.Type == typeof(LuaReference))
+				{
+					var source = Visit(node.Arguments[0]);
+					if (Slot(source) != null)
+						return Adjust(source, node.Type, x => node.Update(node.Arguments.Skip(1).Prepend(x)));
+					return node.Update(node.Arguments.Skip(1).Prepend(source));
+				}
+				return base.VisitNew(node);
 			}
 
 			protected override Expression VisitMethodCall(MethodCallExpression node)
