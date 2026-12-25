@@ -356,6 +356,9 @@ namespace Neo.IronLua
 			public Type ExpressionBlockType { get; set; }
 			public bool ExistExpressions => block.Count > 0;
 
+			public Expression SimpleLoopBody()
+				=> Root.References == null && variables.Count == 1 ? Expression.Block(block) : null;
+
 			public bool IsOuterLocal(ParameterExpression local)
 				=> parent != null && (parent.scopeVariables?.ContainsValue(local) == true || parent.IsOuterLocal(local));
 
@@ -2533,6 +2536,7 @@ namespace Neo.IronLua
 		{
 			// for name
 			FetchToken(LuaToken.KwFor, code);
+			var inferLoopVar = code.LookAhead.Typ != LuaToken.Colon;
 			ParseIdentifierAndType(scope, code, out var tLoopVar, out var typeLoopVar);
 			if (code.Current.Typ == LuaToken.Assign)
 			{
@@ -2579,27 +2583,31 @@ namespace Neo.IronLua
 				// The iterator state outlives each individual loop body.
 				var iteratorScope = new Scope(scope);
 				var loopScope = new LoopScope(iteratorScope);
-				var loopVars = new List<ParameterExpression>
-				{
-					loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value))
-				};
+				var names = new List<(Token Name, Type Type)> { (tLoopVar, typeLoopVar) };
 				while (code.Current.Typ == LuaToken.Comma)
 				{
 					code.Next();
 					ParseIdentifierAndType(scope, code, out tLoopVar, out typeLoopVar);
-					loopVars.Add(loopScope.RegisterVariable(loopScope.CreateLocal(typeLoopVar, tLoopVar.Value)));
+					names.Add((tLoopVar, typeLoopVar));
 				}
 
 				// Keep CLR arrays intact. StartForLoop expands actual Lua result lists.
 				FetchToken(LuaToken.KwIn, code);
 				var explist = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
 
-				// parse the loop body
+				// Resolve a by-value view before parsing its uses, including captures.
+				var iteration = names.Count == 1 && explist.Length == 1
+					? TypedIteration.TryCreate(scope, explist[0]) : null;
+				if (inferLoopVar && iteration?.Current.Type.IsByRefLike == true)
+					names[0] = (tLoopVar, iteration.Current.Type);
+				var loopVars = names.Select(v => loopScope.RegisterVariable(loopScope.CreateLocal(v.Type, v.Name.Value))).ToList();
+
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
 
-				scope.AddExpression(GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
+				scope.AddExpression(iteration?.Generate(iteratorScope, loopScope, tLoopVar, loopVars, inferLoopVar)
+					?? GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
 			}
 		} // func ParseForLoop
 
