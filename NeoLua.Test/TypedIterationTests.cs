@@ -188,6 +188,87 @@ namespace LuaDLR.Test
 			Assert.AreEqual(1, rows.Closes);
 		}
 
+		public sealed class DynamicDisposal
+		{
+			public bool Closed;
+			public Cursor GetEnumerator() => new OwnedCursor(this);
+			public class Cursor
+			{
+				public int Current => throw new InvalidOperationException();
+				public bool MoveNext() => true;
+			}
+
+			private sealed class OwnedCursor(DynamicDisposal owner) : Cursor, IDisposable
+			{
+				public void Dispose() => owner.Closed = true;
+			}
+		}
+
+		[TestMethod]
+		public void CurrentFailureDisposesRuntimeEnumerator()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Action<DynamicDisposal>>("current.lua", "for value in items do break end", "items");
+			var items = new DynamicDisposal();
+			Assert.ThrowsExactly<InvalidOperationException>(() => run(items));
+			Assert.IsTrue(items.Closed);
+		}
+
+		[TestMethod]
+		public void NativeRowsAllocateNoPerElementBoxes()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Rows, int, int>>("read.lua",
+				"local last : int = 0 for row in rows do row.Value = delta last = row.Value end return last", "rows", "delta");
+			var rows = new Rows();
+			Assert.AreEqual(42, run(rows, 42));
+			int last = 0;
+			long before = GC.GetAllocatedBytesForCurrentThread();
+			for (int i = 0; i < 128; i++)
+				last = run(rows, i);
+			long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+			Assert.AreEqual(127, last);
+			Assert.IsTrue(bytes < 1024, $"Allocated {bytes} bytes");
+		}
+
+		[TestMethod]
+		public void TypedStringUsesTheSameNullConversionAsAnUnknownSource()
+		{
+			using var lua = new Lua();
+			const string script = "for text : string in items do return text end";
+			var untyped = lua.CreateLambda<Func<object, LuaResult>>("unknown.lua", script, "items");
+			var typed = lua.CreateLambda<Func<string[], LuaResult>>("typed.lua", script, "items");
+			string[] values = { null };
+			CollectionAssert.AreEqual(untyped(values).Values, typed(values).Values);
+		}
+
+		[TestMethod]
+		[DataRow("object")]
+		[DataRow("LuaDLR.Test.SnapshotIdentityTests.Point")]
+		public void ViewCannotBeStoredInAnObjectLoopLocal(string type)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Action<Rows>>(
+				"convert.lua", $"for row : {type} in rows do break end", "rows");
+			var rows = new Rows();
+			var error = Assert.ThrowsExactly<LuaRuntimeException>(() => run(rows));
+			StringAssert.Contains(error.Message, "view");
+			Assert.AreEqual(1, rows.Closes);
+		}
+
+		[TestMethod]
+		[DataRow("break")]
+		[DataRow("goto done")]
+		[DataRow("return n")]
+		public void EarlyListExitKeepsTheCorrectBranchAndTarget(string exit)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<List<int>, object>>("list.lua",
+				$"local value for n in items do value = n {exit} end ::done:: return value", "items");
+			Assert.AreEqual(2, run(new() { 2, 4 }));
+			Assert.AreEqual("custom", run(new AlternateList { 1 }));
+		}
+
 		[TestMethod]
 		public void TypedCallableStillWins()
 		{

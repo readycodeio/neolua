@@ -39,6 +39,8 @@ namespace Neo.IronLua
 				Current = Expression.Property(cursor, current);
 				if (close != null)
 					dispose = Expression.Call(cursor, close);
+				else if (!cursor.Type.IsSealed)
+					dispose = Expression.Call(typeof(Parser), nameof(DisposeEnumerator), null, cursor);
 			}
 
 			private static MethodInfo PatternMethod(Type type, string name)
@@ -88,9 +90,7 @@ namespace Neo.IronLua
 				// Keep object aliases intact. Only a fresh value from a typed element
 				// read can become an immutable snapshot. Preserve annotation conversions.
 				if (local.Type == typeof(object) && scope.GetStructType(local) == null)
-				{
 					return Expression.Assign(local, Lua.EnsureType(Current, typeof(object)));
-				}
 				return AssignLocal(scope, token, local, local.Type == Current.Type || Current.Type.IsByRefLike
 					? Current : Lua.EnsureType(Current, typeof(object)));
 			}

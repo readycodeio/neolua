@@ -2694,7 +2694,7 @@ namespace Neo.IronLua
 			return ((IEnumerable)LuaStruct.CopySnapshot(items)).GetEnumerator() ?? throw new LuaRuntimeException(Properties.Resources.rsExpressionNotEnumerable, 1, true);
 		}
 
-		private static void DisposeEnumerator(IEnumerator enumerator)
+		private static void DisposeEnumerator(object enumerator)
 			=> (enumerator as IDisposable)?.Dispose();
 
 		private static Expression GenerateForLoop(Scope iteratorScope, LoopScope loopScope, Token tStart, List<ParameterExpression> loopVars, Expression[] explist)
