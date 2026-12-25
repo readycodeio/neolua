@@ -1564,7 +1564,7 @@ namespace Neo.IronLua
 		private int freeTopIndex = -1;                            // Start of the free lists
 		private Stack<WeakReference<object>> spareCursors;
 
-		internal int ListSize = -1;                               // Logical Lua array capacity for list constructors
+		internal int ListSize = -1;                               // Logical array capacity, -1 for CLR-created tables
 		private int spareHashSlots;
 		// A positive value identifies a sparse key in CLR array storage.
 		// A negative value is the complement of a deleted hash cursor slot.
@@ -3875,7 +3875,14 @@ namespace Neo.IronLua
 				: RawSequenceLength();
 		}
 
-		internal void ReserveList(int fields, int keyedFields)
+		internal static LuaTable Create(int fields, int keyedFields)
+		{
+			var table = new LuaTable();
+			table.ReserveList(fields, keyedFields);
+			return table;
+		}
+
+		private void ReserveList(int fields, int keyedFields)
 		{
 			ListSize = fields;
 			spareHashSlots = (int)BitOperations.RoundUpToPowerOf2((uint)keyedFields);
@@ -3934,15 +3941,18 @@ namespace Neo.IronLua
 		// Keep the contiguous prefix for CLR Length and dense fast paths.
 		internal int RawSequenceLength()
 		{
-			if (arrayLength >= ListSize)
+			if (ListSize < 0 || arrayLength == ListSize || count - classDefinition.Count == arrayLength)
 				return arrayLength;
 
 			var low = 0;
 			var high = ListSize;
-			if (ContainsIndex(high))
+			if (high == 0 || ContainsIndex(high))
 			{
 				if (high == int.MaxValue || !ContainsIndex(high + 1))
 					return high;
+				// With no list fields the first present key starts the doubling search.
+				if (high == 0)
+					high = 1;
 				do
 				{
 					low = high;

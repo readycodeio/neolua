@@ -3188,7 +3188,6 @@ namespace Neo.IronLua
 
 				// Create the variable for the table
 				var tableVar = scopeTable.RegisterVariable(typeof(LuaTable), "#table");
-				scopeTable.AddExpression(Expression.Assign(tableVar, CreateEmptyTableExpression()));
 
 				var fieldCount = 1;
 				ParseTableField(tableVar, scopeTable, code, ref index);
@@ -3208,9 +3207,8 @@ namespace Neo.IronLua
 
 				// List fields reserve Lua array slots even if their values are nil.
 				// A dynamic final field adjusts this count in RtTableSetObjects.
-				if (index > 1)
-					scopeTable.InsertExpression(1, Expression.Call(tableVar, nameof(LuaTable.ReserveList), null,
-						Expression.Constant(index - 1), Expression.Constant(fieldCount - (index - 1))));
+				scopeTable.InsertExpression(0, Expression.Assign(tableVar,
+					CreateTableExpression(index - 1, fieldCount - (index - 1))));
 				scopeTable.AddExpression(tableVar);
 				scopeTable.ExpressionBlockType = typeof(LuaTable);
 
@@ -3222,7 +3220,7 @@ namespace Neo.IronLua
 			else
 			{
 				FetchToken(LuaToken.BracketCurlyClose, code);
-				return CreateEmptyTableExpression();
+				return CreateTableExpression(0, 0);
 			}
 		} // func ParseTableConstructor
 
@@ -3283,8 +3281,9 @@ namespace Neo.IronLua
 			}
 		} // proc ParseTableField
 
-		private static Expression CreateEmptyTableExpression()
-			=> Expression.New(typeof(LuaTable));
+		private static Expression CreateTableExpression(int fields, int keyedFields)
+			=> Expression.Call(typeof(LuaTable), nameof(LuaTable.Create), null,
+				Expression.Constant(fields), Expression.Constant(keyedFields));
 
 		#endregion
 
