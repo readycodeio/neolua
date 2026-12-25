@@ -3631,6 +3631,8 @@ namespace Neo.IronLua
 					emitCall = convertedArguments => Expression.Call(targetExpression, methodInfo, convertedArguments);
 				}
 			}
+			else if (methodInfo.DeclaringType == typeof(LuaTable.LuaFunctions))
+				emitCall = convertedArguments => LuaTable.LuaFunctions.EmitCall(methodInfo, convertedArguments);
 			else
 			{
 				emitCall = convertedArguments => Expression.Call(null, methodInfo, convertedArguments);

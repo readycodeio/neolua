@@ -3753,25 +3753,57 @@ namespace Neo.IronLua
 				return ConcatCore(args[0], args.ElementAtOrDefault(1), args.ElementAtOrDefault(2), args.ElementAtOrDefault(3), forLua: true);
 			}
 
-			public static void insert([LuaArgumentList] params object[] args)
+			private static readonly MethodInfo insertMethod = ((Action<object[]>)insert).Method;
+			private static readonly MethodInfo removeMethod = ((Func<LuaTable, object, object>)remove).Method;
+
+			// BindParameter has already adjusted results and converted arguments.
+			// Only elide packing for a fixed list. Expansion keeps the array entry.
+			internal static Expression EmitCall(MethodInfo method, Expression[] args)
 			{
-				if (args.Length == 0 || args[0] is not LuaTable table)
+				if (method == insertMethod && args[0] is NewArrayExpression { NodeType: ExpressionType.NewArrayInit } list
+					&& list.Type == typeof(object[]) && list.Expressions.Count is 2 or 3)
+				{
+					var entry = list.Expressions.Count == 2 ? ((Action<object, object>)Append).Method
+						: ((Action<object, object, object>)InsertAt).Method;
+					return Expression.Call(entry, list.Expressions);
+				}
+				if (method == removeMethod && args[1] is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } box
+					&& box.Type == typeof(object) && box.Operand.Type == typeof(LuaInteger))
+					return Expression.Call(((Func<LuaTable, LuaInteger, object>)RemoveAt).Method, args[0], box.Operand);
+				return Expression.Call(method, args);
+			}
+
+			public static void insert([LuaArgumentList] params object[] args)
+				=> Insert(args.ElementAtOrDefault(0), null, null, args.Length, args);
+
+			private static void Append(object receiver, object value)
+				=> Insert(receiver, null, value, 2, null);
+
+			private static void InsertAt(object receiver, object position, object value)
+				=> Insert(receiver, position, value, 3, null);
+
+			private static void Insert(object receiver, object position, object value, int count, object[] args)
+			{
+				// A hook may edit an explicitly supplied CLR argument array.
+				object Value() => args == null ? value : args[^1];
+
+				if (receiver is not LuaTable table)
 					throw new LuaRuntimeException("bad argument #1 to 'table.insert' (table expected)", 1, true);
 				var end = unchecked(table.SequenceLength() + 1);
-				if (args.Length is not (2 or 3))
+				if (count is not (2 or 3))
 					throw new LuaRuntimeException("wrong number of arguments to 'insert'", 1, true);
-				var pos = args.Length == 2 ? end : CheckInteger(args[1], 2, "insert");
-				if (args.Length == 3 && unchecked((ulong)pos - 1) >= (ulong)end)
+				var pos = count == 2 ? end : CheckInteger(args == null ? position : args[1], 2, "insert");
+				if (count == 3 && unchecked((ulong)pos - 1) >= (ulong)end)
 					throw new LuaRuntimeException("bad argument #2 to 'table.insert' (position out of bounds)", 1, true);
 				// Only the new last slot can trigger __newindex on a dense list.
-				if (args[^1] != null && end == table.arrayLength + 1L && !table.classDefinition.OverridesOnNewIndex
+				if (Value() != null && end == table.arrayLength + 1L && !table.classDefinition.OverridesOnNewIndex
 					&& table.metaTable?.GetMemberValueCore("__newindex", rawGet: true) == null)
-					table.ArrayOnlyInsert((int)pos - 1, args[^1]);
+					table.ArrayOnlyInsert((int)pos - 1, Value());
 				else
 				{
 					for (var i = end; i > pos; i--)
 						table.SetSequenceValue(i, table.GetSequenceValue(i - 1));
-					table.SetSequenceValue(pos, args[^1]);
+					table.SetSequenceValue(pos, Value());
 				}
 			}
 
@@ -3785,7 +3817,14 @@ namespace Neo.IronLua
 			public static object remove(LuaTable t, object pos = null)
 			{
 				var size = t.SequenceLength();
-				var index = pos == null ? size : CheckInteger(pos, 2, "remove");
+				return Remove(t, size, pos == null ? size : CheckInteger(pos, 2, "remove"));
+			}
+
+			private static object RemoveAt(LuaTable t, LuaInteger pos)
+				=> Remove(t, t.SequenceLength(), pos.Value);
+
+			private static object Remove(LuaTable t, long size, long index)
+			{
 				if (index != size && unchecked((ulong)index - 1) > (ulong)size)
 					throw new LuaRuntimeException("bad argument #2 to 'table.remove' (position out of bounds)", 1, true);
 				if (index >= 1 && index <= size && size == t.arrayLength)

@@ -338,9 +338,10 @@ namespace Neo.IronLua
 				Expression module = Expression.Constant(null, typeof(Assembly));
 				if (wrapper != null)
 					module = fallback[^1] = args[^1];
-				var descriptors = operands.Select((a, i) => a is ParameterExpression ? Tag(a) : Lua.EnsureType(fallback[i], typeof(object)));
-				// Ordinary Lua calls have no managed receiver. In particular do
-				// not box numeric arguments merely to probe a library function.
+				// Keep the same unboxed integer arguments as the ordinary call
+				// site. Its DLR restrictions already handle both integer widths.
+				var descriptors = operands.Select((a, i) => a is ParameterExpression ? Tag(a)
+					: types[i] == typeof(LuaInteger) ? fallback[i] : Lua.EnsureType(fallback[i], typeof(object)));
 				Expression enabled = null;
 				if (binder is InvokeBinder)
 				{
