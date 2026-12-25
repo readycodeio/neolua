@@ -1,203 +1,189 @@
-# Standard Libraries 
-This sections gives an overview of the implementation state of the lua system libraries. 
+# Standard libraries
 
-## Basic library
+NeoLua targets Lua 5.4 and also exposes .NET services. This guide covers
+the default `LuaGlobal` environment and the differences that matter when
+moving scripts between runtimes.
 
-* ![Is compatible to the lua reference.][done] `assert`  Calls `System.Diagnostics.Debug.Assert`.
-* ![Not full compatible to the lua reference.][noco] `collectgarbage`  Only the parameter "count" and "collect" are supported. "step" and "isrunning" return always "true". "setpause" returns "false".
-"* ![Not full compatible to the lua reference.][noco] `dofile`  Redirects to DoChunk to load and run a text file. Optional add parameters for the script.
-```Lua
-dofile('test.lua', 'a', 1, 'b', 2);
+## Basic functions
+
+- Inspect values with `type`, `tostring` and `tonumber`. For userdata,
+  `type(value, true)` returns the full CLR type name. `_G` holds the global
+  environment and `_VERSION` identifies the runtime.
+- `assert` raises an error for `nil` or `false` and returns its first
+  argument on success. Use `error`, `pcall` and `xpcall` for
+  [error handling](02_basics.md#errors-and-protected-calls).
+- `print` separates values with tabs. The default `LuaGlobal.OnPrint`
+  writes to the console in interactive processes and to debug output
+  otherwise. A host can override it.
+- Use `select("#", ...)` to count arguments, including trailing nils.
+  `select(i, ...)` returns the arguments starting at position `i`.
+- `collectgarbage("count")` reports managed memory in KiB and a byte
+  remainder. `"collect"` requests a .NET collection. `"step"` and
+  `"isrunning"` return true and `"setpause"` returns false. These options
+  do not provide Lua's collector tuning controls.
+
+## Loading code
+
+`load` accepts source text or a reader function. `loadfile` reads a named
+file. On successful compilation they return a callable. A syntax error
+returns `nil` and a message. The optional environment supplies globals.
+
+```lua
+local run, err = load("return price * 3", "order", "t", { price = 7 })
+assert(run, err)
+assert(run() == 21)
 ```
-stdin is not supported."
-* ![Not full compatible to the lua reference.][noco] `dochunk`  Redirects to DoChunk.
-* ![Is compatible to the lua reference.][done] `error`  Throws a {{LuaRuntimeException}}.
-* ![Is compatible to the lua reference.][done] `_G`  
-* ![Not full compatible to the lua reference.][noco] `getmetatable`  No metatable for userdata, operators are used.
-* ![Is compatible to the lua reference.][done] `ipairs`  
-* ![Not full compatible to the lua reference.][noco] `load`  The "mode" "b" is not supported.
-* ![Not full compatible to the lua reference.][noco] `loadfile`  The "mode" "b" is not supported.
-* ![Is compatible to the lua reference.][done] `next`  
-* ![Is compatible to the lua reference.][done] `pairs`  
-* ![Is compatible to the lua reference.][done] `pcall`  
-* ![Is compatible to the lua reference.][done] `print`  Prints on the debug output.
-* ![Is compatible to the lua reference.][done] `rawequal`  
-* ![Is compatible to the lua reference.][done] `rawget`  
-* ![Is compatible to the lua reference.][done] `rawlen`  
-* ![Is compatible to the lua reference.][done] `rawset`  
-* ![Is compatible to the lua reference.][done] `select`  
-* ![Not full compatible to the lua reference.][noco] `setmetatable`  No metatable for userdata, operators are used.
-* ![Is compatible to the lua reference.][done] `tonumber`  
-* ![Is compatible to the lua reference.][done] `tostring`  
-* ![Is compatible to the lua reference.][done] `type`  “type” is extended with a second boolean parameter, that replaces “userdata” with the clr-type-name: type(obj, true);
-* ![Is compatible to the lua reference.][done] `_VERSION`  
-* ![Is compatible to the lua reference.][done] `xpcall`  
 
-## Coroutine library (coroutine)
+`dofile(filename)` compiles and runs a named text file. NeoLua's
+`dochunk(code, name)` runs source directly and can also run a compiled
+chunk supplied by the host.
 
-Coroutines are implemented in the LuaThread class. This class creates a managed thread for every coroutine. The resume-steps can run asynchronous.
+Use mode `"t"` for text, `"b"` for binary or `"bt"` to allow either.
+The default `new Lua()` engine disables binary loading and `string.dump`.
+A host can enable authenticated dumps by passing a 32-byte key to the
+`Lua` constructor. Loading requires a compatible runtime and matching key.
+Only a subset of compiled Lua functions can be dumped. For example, a
+generic `for` loop prevents dumping. Distribute source for portability.
+The binary format is specific to NeoLua.
 
-* ![Is compatible to the lua reference.][done] `create`  
-* ![Is compatible to the lua reference.][done] `resume`  
-* ![Is compatible to the lua reference.][done] `running`  
-* ![Is compatible to the lua reference.][done] `status`  
-* ![Is compatible to the lua reference.][done] `wrap`  
-* ![Is compatible to the lua reference.][done] `yield`  
-* ![Not full compatible to the lua reference.][noco] `:BeginResume`  Starts the execution of the next part of the thread.
-* ![Not full compatible to the lua reference.][noco] `:EndResume`  Waits for the end of currently running part.
+## Modules and `require`
 
-## Package library (package)
+`require(name)` checks `package.loaded` for a value other than `nil` or
+`false`. Otherwise it looks for a loader in `package.preload` and then
+searches `package.path` for a Lua file. A fresh load returns the module
+and loader data. A cache hit returns just the module.
 
-* ![Not full compatible to the lua reference.][noco] `require`  Different implementation, that fits better with the NeoLua framework.
-* ![Is compatible to the lua reference.][done] `config`  
-* ![Not implemented. Yet.][noti] `cpath`  
-* ![Not implemented. Yet.][noti] `loaded`  
-* ![Not implemented. Yet.][noti] `loadlib`  
-* ![Is compatible to the lua reference.][done] `path`  
-* ![Not implemented. Yet.][noti] `preload`  
-* ![Not implemented. Yet.][noti] `searchers`  
-* ![Not implemented. Yet.][noti] `searchpath`  
+```lua
+package.preload["prices"] = function(name, source)
+    return { unit = 7 }
+end
+local prices, source = require("prices")
+assert(source == ":preload:" and prices.unit == 7)
+assert(require("prices") == prices)
+```
 
-## String manipulation (string)
+A loader can set `package.loaded[name]` itself and return `nil`. If no
+value is supplied, `require` caches `true`. The file search accepts
+semicolon-separated directories or templates such as `scripts/?.lua`.
+When several files match, NeoLua chooses the newest by modification time.
+The package library has no native C module loader or configurable
+`package.searchers` list.
 
-* ![Is compatible to the lua reference.][done] `byte`  
-* ![Is compatible to the lua reference.][done] `char`  
-* ![Not implemented. Yet.][noti] `dump`  
-* ![Not full compatible to the lua reference.][done] `find`  .net regex syntax with an exchange of the escape symbol % is \. But you can set string.__TranslateRegEx to false to use .net regulare expressions.
-* ![Is compatible to the lua reference.][done] `format`  
-* ![Not full compatible to the lua reference.][done] `gmatch`  .net regex syntax with an exchange of the escape symbol % is \. But you can set string.__TranslateRegEx to false to use .net regulare expressions.
-* ![Not full compatible to the lua reference.][done] `gsub`  .net regex syntax with an exchange of the escape symbol % is \. But you can set string.__TranslateRegEx to false to use .net regulare expressions.
-* ![Is compatible to the lua reference.][done] `len`  
-* ![Is compatible to the lua reference.][done] `lower`  
-* ![Not full compatible to the lua reference.][noco] `match`  
-* ![Not implemented. Yet.][noti] `pack`  
-* ![Not implemented. Yet.][noti] `packsize`  
-* ![Is compatible to the lua reference.][done] `rep`  
-* ![Is compatible to the lua reference.][done] `reverse`  
-* ![Is compatible to the lua reference.][done] `sub`  
-* ![Not implemented. Yet.][noti] `unpack`  
-* ![Is compatible to the lua reference.][done] `upper`  
+## Strings and UTF-8
 
-## Table manipulation (table)
+Lua string operations use byte positions starting at 1. Use `string.byte`,
+`string.char`, `string.len` and `string.sub` to inspect and construct byte
+strings. A slice can split a UTF-8 sequence. Use `utf8.len`, `utf8.codes`,
+`utf8.offset`, `utf8.char` and `utf8.codepoint` to work with code points.
 
-* ![Is compatible to the lua reference.][done] `concat`  
-* ![Is compatible to the lua reference.][done] `insert`  
-* ![Not implemented. Yet.][noti] `move`  
-* ![Is compatible to the lua reference.][done] `pack`  
-* ![Is compatible to the lua reference.][done] `remove`  
-* ![Is compatible to the lua reference.][done] `sort`  
-* ![Is compatible to the lua reference.][done] `unpack`  
+```lua
+local text = "A😀"
+assert(#text == 5 and text.Length == 3 and utf8.len(text) == 2)
+local data = string.char(255, 0)
+assert(string.byte(data, 1) == 255 and #data == 2)
+```
 
-## Mathematical functions (math)
+Lua strings cross the .NET boundary as `System.String`. NeoLua preserves
+undecodable bytes using isolated low surrogates. When passing binary data
+through C#, keep the string unchanged. A standard text encoder can replace
+those values. Use Lua concatenation to rejoin byte fragments.
 
-* ![Is compatible to the lua reference.][done] `abs`  
-* ![Is compatible to the lua reference.][done] `acos`  
-* ![Is compatible to the lua reference.][done] `asin`  
-* ![Is compatible to the lua reference.][done] `atan`  
-* ![Is compatible to the lua reference.][done] `atan2`  
-* ![Is compatible to the lua reference.][done] `ceil`  
-* ![Is compatible to the lua reference.][done] `cos`  
-* ![Is compatible to the lua reference.][done] `cosh`  
-* ![Is compatible to the lua reference.][done] `deg`  
-* ![Is compatible to the lua reference.][done] `e`  
-* ![Is compatible to the lua reference.][done] `exp`  
-* ![Is compatible to the lua reference.][done] `floar`  
-* ![Is compatible to the lua reference.][done] `fmod`  
-* ![Is compatible to the lua reference.][done] `frexp`  
-* ![Is compatible to the lua reference.][done] `huge`  
-* ![Is compatible to the lua reference.][done] `ldexp`  
-* ![Is compatible to the lua reference.][done] `log`  
-* ![Is compatible to the lua reference.][done] `max`  
-* ![Is compatible to the lua reference.][done] `maxinteger`  
-* ![Is compatible to the lua reference.][done] `min`  
-* ![Is compatible to the lua reference.][done] `mininteger`  
-* ![Is compatible to the lua reference.][done] `modf`  
-* ![Is compatible to the lua reference.][done] `pi`  
-* ![Is compatible to the lua reference.][done] `pow`  
-* ![Is compatible to the lua reference.][done] `rad`  
-* ![Is compatible to the lua reference.][done] `random`  
-* ![Is compatible to the lua reference.][done] `randomseed`  
-* ![Is compatible to the lua reference.][done] `sin`  
-* ![Is compatible to the lua reference.][done] `sinh`  
-* ![Is compatible to the lua reference.][done] `sqrt`  
-* ![Is compatible to the lua reference.][done] `tan`  
-* ![Is compatible to the lua reference.][done] `tanh`  
-* ![Is compatible to the lua reference.][done] `tointeger`  
-* ![Is compatible to the lua reference.][done] `type`  
-* ![Is compatible to the lua reference.][done] `ult`  
+`string.find`, `match`, `gmatch` and `gsub` use Lua patterns by default.
+Pass `true` as the fourth argument to `string.find` for a literal search.
+Other helpers include `format`, `lower`, `upper`, `rep` and `reverse`.
 
-## Bitwise operations (bit32)
+Use `string.pack`, `packsize` and `unpack` for binary records. The final
+result of `unpack` gives the next byte position.
 
-* ![Is compatible to the lua reference.][done] `arshift`  
-* ![Is compatible to the lua reference.][done] `band`  
-* ![Is compatible to the lua reference.][done] `bnot`  
-* ![Is compatible to the lua reference.][done] `bor`  
-* ![Is compatible to the lua reference.][done] `btest`  
-* ![Is compatible to the lua reference.][done] `bxor`  
-* ![Is compatible to the lua reference.][done] `extract`  
-* ![Is compatible to the lua reference.][done] `replace`  
-* ![Is compatible to the lua reference.][done] `lrotate`  
-* ![Is compatible to the lua reference.][done] `lshift`  
-* ![Is compatible to the lua reference.][done] `rrotate`  
-* ![Is compatible to the lua reference.][done] `rshift`  
+```lua
+local record = string.pack("<I2B", 513, 7)
+local id, flag, pos = string.unpack("<I2B", record)
+assert(id == 513 and flag == 7 and pos == 4)
+```
 
-## Input and output (io)
-"Works only with ASCII files.
-The file-handle uses the IDisposable-Pattern."
-* ![Is compatible to the lua reference.][done] `close`  
-* ![Is compatible to the lua reference.][done] `flush`  
-* ![Is compatible to the lua reference.][done] `input`  
-* ![Is compatible to the lua reference.][done] `lines`  
-* ![Is compatible to the lua reference.][done] `open`  
-* ![Is compatible to the lua reference.][done] `output`  
-* ![Is compatible to the lua reference.][done] `popen`  
-* ![Is compatible to the lua reference.][done] `read`  
-* ![Is compatible to the lua reference.][done] `tmpfile`  
-* ![Not full compatible to the lua reference.][noco] `tmpfilenew`  Creates a temporary file, that is deleted, when it is closed.
-* ![Is compatible to the lua reference.][done] `type`  
-* ![Is compatible to the lua reference.][done] `write`  
-* ![Is compatible to the lua reference.][done] `:close`  
-* ![Is compatible to the lua reference.][done] `:flush`  
-* ![Is compatible to the lua reference.][done] `:lines`  
-* ![Is compatible to the lua reference.][done] `:read`  
-* ![Is compatible to the lua reference.][done] `:seek`  
-* ![Is compatible to the lua reference.][done] `:setvbuf`  Ignored.
-* ![Is compatible to the lua reference.][done] `:write`  
+## Tables
 
-## Operating system facilities (os)
+Use `next`, `pairs` and `ipairs` for traversal. `rawget`, `rawset`,
+`rawlen` and `rawequal` bypass the corresponding metamethods.
+See [metatables](02_basics.md#metatables-and-metamethods) for `getmetatable`,
+`setmetatable` and `clone`. NeoLua also exposes `mpairs` for named members,
+`rawmembers` for the member collection and `rawarray` for the array list.
 
-* ![Is compatible to the lua reference.][done] `clock`  Returns TotalProcessorTime in seconds.
-* ![Is compatible to the lua reference.][done] `date`  
-* ![Is compatible to the lua reference.][done] `difftime`  
-* ![Is compatible to the lua reference.][done] `execute`  On windows is no signal-result.
-* ![Is compatible to the lua reference.][done] `exit`  
-* ![Is compatible to the lua reference.][done] `getenv`  
-* ![Is compatible to the lua reference.][done] `remove`  
-* ![Is compatible to the lua reference.][done] `rename`  
-* ![Not implemented. Yet.][noti] `setlocale`  
-* ![Is compatible to the lua reference.][done] `time`  
-* ![Is compatible to the lua reference.][done] `tmpname`  
+`table.concat`, `insert`, `remove` and `sort` work with sequences.
+`table.move` copies an inclusive range, including overlapping ranges.
+`table.pack` records the argument count in `n`. Pass it to `table.unpack`
+to preserve trailing nils.
 
-## Debug facilities (debug)
+```lua
+local values = table.pack("first", nil, "third", nil)
+assert(select("#", table.unpack(values, 1, values.n)) == 4)
+local copy = table.move(values, 1, values.n, 1, {})
+assert(copy[3] == "third")
+```
 
-* ![Not implemented. Yet.][noti] `debug`  
-* ![Not implemented. Yet.][noti] `getuservalue`  
-* ![Not implemented. Yet.][noti] `gethook`  
-* ![Not implemented. Yet.][noti] `getinfo`  
-* ![Not implemented. Yet.][noti] `getlocal`  
-* ![Not implemented. Yet.][noti] `getmetatable`  
-* ![Not implemented. Yet.][noti] `getregistry`  
-* ![Is compatible to the lua reference.][done] `getupvalue`  Works on closures and classes.
-* ![Not implemented. Yet.][noti] `setuservalue`  
-* ![Not implemented. Yet.][noti] `sethook`  
-* ![Not implemented. Yet.][noti] `setlocal`  
-* ![Not implemented. Yet.][noti] `setmetatable`  
-* ![Is compatible to the lua reference.][done] `setupvalue`  Works on closures and classes.
-* ![Not implemented. Yet.][noti] `traceback`  
-* ![Not full compatible to the lua reference.][noco] `upvalueid`  Do not trust the returned integer. The return value is only good for comparison.
-* ![Not full compatible to the lua reference.][noco] `upvaluejoin`  Only works on closures (Lambda's). For example, the upvalues of the function that is returned by load are not join-able.
+## Numbers and bit operations
 
+`math.type` distinguishes `"integer"` and `"float"`. `math.tointeger`
+returns `nil` when exact conversion fails. `math.mininteger` and
+`math.maxinteger` give the signed 64-bit limits. `math.ult` compares
+integers as unsigned values.
 
-[done]: imgs/done.png
-[noco]: imgs/noco.png
-[noti]: imgs/noti.png
+The math library includes rounding, powers, logarithms, trigonometry and
+extrema. `math.huge` is `Double.MaxValue`. `math.random` uses `System.Random`
+with 32-bit integer bounds and an exclusive upper bound for distinct limits.
+`math.randomseed` takes a single seed. Scripts that depend on Lua's random
+sequence or inclusive upper bound need adjustment.
+
+Use Lua's integer bit operators for full-width operations. The optional
+compatibility library `bit32` uses the low 32 bits of operands. It provides
+`band`, `bor`, `bxor`, `bnot`, `btest`, `extract`, `replace`, `lshift`,
+`rshift`, `arshift`, `lrotate` and `rrotate`.
+
+## Coroutines
+
+`coroutine.create` prepares a coroutine. `resume` runs it until it yields,
+returns or fails. `running` identifies the current thread and whether it is
+the main thread. Use `status` to check its state. `wrap` returns a callable
+that propagates errors. The library does not expose `coroutine.isyieldable`.
+
+```lua
+local co = coroutine.create(function()
+    coroutine.yield("ready")
+end)
+local ok, state = coroutine.resume(co)
+assert(ok and state == "ready")
+assert(coroutine.close(co))
+assert(coroutine.status(co) == "dead")
+```
+
+Call `coroutine.close` when abandoning a suspended coroutine or after a
+failed resume. It runs pending close handlers and can return `false` and
+an error. A running coroutine cannot close itself. The host can use
+`LuaThread.BeginResume` and `EndResume` to start and await a resume.
+
+## Files and operating system
+
+`io.open` returns a file or `nil` and a message. Use `file:read`,
+`file:write`, `file:lines`, `file:seek`, `file:flush` and `file:close`.
+A [close local](03_language.md#resource-cleanup) closes a handle on scope
+exit. `io.lines(filename)` supplies cleanup for a generic loop, including
+an early exit. `file:setvbuf` has no effect.
+
+The file library uses text readers and writers. Its default encoding is
+ASCII. The host can change `LuaFilePackage.DefaultEncoding`. Use `io.input`
+and `io.output` to select default streams for `io.read` and `io.write`.
+`io.type` distinguishes open and closed files. `io.tmpfile` and
+`io.tmpfilenew` create temporary files that are deleted on close.
+
+The `os` library includes `clock`, `date`, `time`, `difftime`, `getenv`,
+`remove`, `rename` and `tmpname`. `os.setlocale` is unimplemented.
+Review access to `io.popen`, `os.execute` and `os.exit` when exposing
+the standard environment to scripts. They can start or terminate processes.
+
+## Debugging
+
+`debug.traceback` formats a stack trace. For captured variables the debug
+library provides `getupvalue`, `setupvalue`, `upvalueid` and `upvaluejoin`.
+Use upvalue IDs only for comparison. Support depends on the compiled
+closure. Lua VM hooks, local variable inspection and registry access are
+unavailable. See [host debugging](05_03_debug.md).
