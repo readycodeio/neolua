@@ -1,146 +1,125 @@
-# Language
+# Lua language and NeoLua extensions
 
-Because there exists a official [lua language reference](http://www.lua.org/manual/5.3/manual.html#3), I will only cover in this document the differences.
+NeoLua targets Lua 5.4. You can use ordinary Lua variables, functions and
+tables throughout a script. The extensions below let you specify .NET types,
+call methods and iterate collections. See the [library guide](06_std.md)
+for compatibility details.
 
-## Explicit types
+## Type annotations and inference
 
-```
-vardecl ::= name [ ´:´ type ]
-type ::= ‘byte’ | ‘sbyte’ | ‘short’ | ‘ushort’ | ‘int’ | ‘uint’ | ‘long’ | ‘ulong’ | ‘float’ | ‘double’ | ‘decimal’ | ‘datetime’ | ‘char’ | ‘string’ | ‘object’ | ‘type’ | ‘luatype’ | ‘thread’ | ‘table’ | name { ‘.’ name }
-```
+Put `: type` after a local, loop variable or parameter name. Put a function's
+return type after its parameter list. A declared type requests conversion to
+that type. An incompatible value can cause a compilation or runtime error.
 
-How [mention](02_basics.md#values-and-types), NeoLua uses the whole set of the .net type system. 
+```lua
+local function qualifies(score : int) : bool
+    return score >= 10
+end
 
-It is possible to assign local variables a type. This is very important if you want to enforce a type in your script.
-```Lua
-local a : byte = 23; -- declare an integer variable and assign the value 23
-local b : System.String = 42; -- declare a string variable and assign the 
-                              -- the value 42, that will be convert to a string
-```
-
-You can add the full type name (namespace + type ame) or you can use a alias.
-
-Define a type alias with `LuaType.RegisterTypeAlias` in C# or `local SB <const> = clr.System.Text.StringBuilder` in NeoLua.
-
-Another reason to use typed locals is to avoid unboxing and boxing operations (performance!).
-
-###### Example:
-```Lua
-local a : int, b : int = 23, 42;
-return a + b;
-```
-Because, both types are well known the NeoLua compiler can emit a integer add operation. If you write it in normal lua like
-```Lua
-local a, b = 23, 42;
-return a + b;
-```
-the compile emits a dynamic add operation, that will be resolve the integer add operation on the first hit during runtime.
-
-There are also some automatic type decissions, like
-```Lua
--- i is an integer (no declaration is necessary)
-for i = 0,9,1 do
-  print(i);
-end;
+local count : int = 0
+for score : int in clr.int[](12, 8, 15) do
+    if qualifies(score) then count = count + 1 end
+end
+assert(count == 2)
 ```
 
-Global values are always declared as objects, because they are members on the global table/environment. All calls will be late bound.
-If a class (e.g. LuaTable) implement's IDynamicMetaObjectProvider it will also generate code, that will be evaluated dynamic.
+You can annotate just the arguments you need. A function without a return
+annotation can return multiple values. Use `: void` for a callback that
+returns no values.
 
-## Dot vs. Colon
+NeoLua infers types for eligible locals by default. It can also infer callback
+parameters from a matching .NET delegate signature. An ordinary local can
+still change type. The host can set `LuaCompileOptions.EnableLocalInference`
+to `false`. Explicit annotations and the lifetime rules for stack-only values
+still apply.
 
-Use `clr.System.Math.Abs(x)` for a static .NET method. A colon passes the receiver, as in `sb:Append(text)`.
+## Read-only locals
 
-Use `.` to read a table field. Use `:` to call it with the table as the first argument, named `self` in a method declaration.
+The Lua 5.4 attribute `<const>` prevents reassignment, including from a
+nested function. The initializer runs each time execution reaches the
+declaration. You can still update fields on a mutable object.
 
-```Lua
-local t = { value = 42 }
-function t:read() return self.value end
-
-local read = t.read
-return t:read(), t.read(t), read(t)  -- 42, 42, 42
-```
-
-A colon call evaluates the receiver once and looks up the field before evaluating the arguments.
-Even a saved CLR method in a table receives the table as its first argument.
-Use `t.read` to retrieve the function and `t:read()` to call it. Bare `t:read` is a syntax error.
-Calling a non-callable field such as `t:value()` raises a runtime error.
-
-## Keyword `cast`
-
-```
-cast ::= ‘cast’ ‘(‘ type ‘,’ expr ‘)’
-```
-
-To enforce a type in a expression, you can use the keyword cast. The first argument is the type and the second is the expression, that will be converted.
-
-```Lua
-cast(int, variable);
-cast(byte, 34);
-cast(System.Text.StringBuilder, var);
-```
-
-The type must be known during the compile time, so it is not possible to use a variable that holds a type.
-
-###### Example (find correct overload):
-```Lua
-local sb = clr.System.Text.StringBuilder();
-
-function GetText()
-  return "Hallo";
-end;
-
-sb:Append(cast(string, GetText()));
-sb:Append(cast(string, string.upper(" Welt")));
-
-sb:Append( ( GetText() ) ) -- will convert the result to a single value
-
-print(sb:ToString());
-```
-The return type of an lua-function is always a multi set of values (`LuaResult`). There is no 
-overload for this type, there is only one, who is closed to it (Append(char[])). But a 
-string can not converted to an character value. Without the explicit cast you will result in an cast-exception.
-
-## Read-only locals `2026-12-23-const-locals`
-
-Use Lua 5.4's `<const>` attribute to prevent reassignment of a local variable. Its initializer runs each time
-execution reaches the declaration. You can still update fields and call methods on the object it holds.
-
-```Lua
+```lua
 local box <const> = { value = 2 }
 box.value = box.value + 3
--- box = {} would be a compile error, even inside a nested function
-return box.value  -- 5
+assert(box.value == 5)
 ```
 
-A declaration can contain several `<const>` locals, ordinary locals and one `<close>` local.
-Each attribute applies only to the name it follows.
+## Type aliases and conversions
 
-## CLR type aliases `2026-12-23-clr-aliases`
+A `<const>` local initialized directly from a public CLR type can name that
+type in annotations and `cast` expressions. The compiler must be able to
+resolve the type. A function returning a type at runtime cannot supply
+such an alias. Calls and property reads still run when the script executes.
 
-A `<const>` local initialized directly from a public .NET type can also serve as a type alias.
-NeoLua resolves the type at compile time so you can use the name in annotations and `cast` expressions.
-Constructors and static methods can bind directly when their argument types are known.
-
-Calls and property reads still run at execution time. A type obtained through a function call or
-a dynamic sandbox filter is a runtime value and cannot serve as a type annotation.
-
-```Lua
-local StringBuilder <const> = clr.System.Text.StringBuilder
-local sb : StringBuilder = StringBuilder()
-sb:Append('Hello')
+```lua
+local Builder <const> = clr.System.Text.StringBuilder
+local text : Builder = Builder()
+local n = cast(int, "42")
+text:Append(n)
+assert(text:ToString() == "42")
 ```
 
-```Lua
-local Env <const> = clr.System.Environment;
-return Env.MachineName, Env.GetEnvironmentVariable("PATH");
+`cast(type, expression)` converts an expression. To require a particular
+parameter type in a call, use an [argument annotation](05_01_clr.md#overload-selection)
+such as `text:Append(42 : clr.long)`. A host can also register names with
+`LuaType.RegisterTypeAlias`.
+
+## Fields and method calls
+
+Use `t.read` to get a field and `t:read()` to call it with `t` as the first
+argument. A method declaration gives that argument the name `self`.
+
+```lua
+local t = { value = 42 }
+function t:read() return self.value end
+local read = t.read
+assert(t:read() == 42 and t.read(t) == 42 and read(t) == 42)
 ```
+
+A colon call evaluates the receiver once and looks up the field before
+evaluating the arguments. Even a CLR callable stored in a Lua table
+receives the table as the first argument. Bare `t:read` is a syntax error.
+Calling a non-callable value such as `t:value()` raises a runtime error.
+
+NeoLua also accepts a colon on the left of a method assignment. In
+`t:add = function(self, x) return self.n + x end`, write the `self`
+parameter explicitly. The call `t:add(4)` supplies it automatically.
+
+For a .NET object use `text:Append("!")`. For a static method use a dot,
+as in `clr.System.Math.Abs(-7)`. A call to a CLR method can use named
+arguments such as `f(y=3, x=2)` if the .NET parameters have those names.
+Use positional arguments for Lua functions because their compiled delegate
+parameter names can differ from the Lua source.
+
+## Multiple results and assignment
+
+The final expression in an assignment can supply several values. Earlier
+expressions supply one each. Parentheses around a call keep just its first
+result. Missing values become `nil` and excess values are discarded.
+
+```lua
+local function pair() return 7, 9 end
+local a, b, c = pair(), pair()
+assert(a == 7 and b == 7 and c == 9)
+local x, y = (pair())
+assert(x == 7 and y == nil)
+```
+
+A CLR tuple is one value. In `local x, y = pairValue` the final expression
+can split a tuple or a CLR object with an accessible `Deconstruct` method.
+The number of components must match the remaining destinations. A mismatch
+or ambiguous method raises an error. A single destination keeps the entire
+value. Returning a tuple or passing it as an argument keeps it intact too.
+
+An `object[]` returned by C# stays one array. To supply several results
+from C#, return `new LuaResult(items)` where `items` is an `object[]`.
 
 ## Iteration with `for`
 
-Use a numeric loop for a range. The limit is inclusive and the step defaults to 1.
-For tables, `ipairs` visits consecutive integer keys starting at 1 and `pairs` visits
-all entries in an unspecified order.
+A numeric loop includes its limit when the step reaches it. The default
+step is 1. Use `ipairs` for consecutive indices starting at 1 and `pairs`
+for all entries in an ordinary table, in unspecified order.
 
 ```lua
 for i = 10, 2, -2 do print(i) end
@@ -148,148 +127,77 @@ for i, word in ipairs({"Hello", "World"}) do print(i, word) end
 for key, value in pairs({x = 1, y = 2}) do print(key, value) end
 ```
 
-NeoLua accepts an optional type annotation on each loop variable, for example
-`for i : int = 1, 3 do ... end` or `for i : int, v : string in ipairs(words) do ... end`.
+A generic Lua loop calls an iterator with its state and previous control
+value. Its first result becomes the next control value. A first result of
+`nil` ends the loop. An optional fourth value in the iterator setup is
+closed on exit.
 
-A generic Lua loop calls an iterator with its state and previous control value.
-The first result becomes the next control value. A first result of `nil` ends
-the loop. An optional fourth value in the iterator setup is closed on exit.
-
-NeoLua also accepts a non-callable CLR `System.Collections.IEnumerable` directly
-when a single expression produces just the collection. Strings and Lua tables
-keep their Lua behavior. A single loop variable receives the entire element,
-including a tuple or a null (`nil`). Disposable enumerators are disposed even
-after an early return, a break or an error.
-
-With 2 or more variables, each CLR element must be a tuple of matching length
-or have an accessible `Deconstruct` with that many outputs. For example,
-`for entry in scores do ... end` keeps each dictionary entry intact, while
-`for key, value in scores do ... end` splits it. A missing or ambiguous match
-raises an error. A null first component does not end CLR enumeration.
-
-A dynamic object that overrides `TryInvoke` is treated as an iterator.
-Custom dynamic providers with unknown invocation behavior also take the
-iterator path. Plain `ExpandoObject` collections can be enumerated.
+A single non-callable .NET collection implementing `IEnumerable` can
+supply elements directly. A single loop variable receives the entire
+element, including a tuple or a null (`nil`). With two or more variables,
+each element must be a tuple of matching length or support a matching
+`Deconstruct`. A null first component does not end enumeration.
 
 ```lua
-local words = clr.System.Collections.Generic.List[clr.string]()
-words:Add("Hello")
-words:Add("World")
-for word : string in words do print(word) end
-```
-
-`foreach` is now an ordinary identifier. When migrating old loops over Lua tables,
-use `pairs` or `ipairs`. For strings, choose byte or code point iteration explicitly.
-For multiple results or varargs, `table.pack` preserves the count, including nils.
-
-```lua
-for byte in string.gmatch("Hello", ".") do print(byte) end
-for offset, codepoint in utf8.codes("Hello") do print(offset, codepoint) end
-local function show(...)
-  local values = table.pack(...)
-  for i = 1, values.n do print(values[i]) end
+local Scores = clr.System.Collections.Generic.Dictionary[clr.string, clr.int]
+local scores = Scores()
+scores:Add("Ada", 12)
+for name, score in scores do
+    assert(name == "Ada" and score == 12)
 end
-show("Hello", nil, "World")
 ```
 
-## Blocks, cleanup and exception handlers
+NeoLua disposes a disposable enumerator on exit, including a break, return
+or error. Callable objects take the iterator path. Lua tables and strings
+keep Lua semantics. Use `string.gmatch(text, ".")` for bytes or
+`utf8.codes(text)` for code points. `foreach` is an ordinary identifier.
 
-Use a Lua 5.4 close local inside an ordinary block to release a resource early.
-Run this example from the repository root.
+## Resource cleanup
+
+Use `<close>` to release a resource when its local goes out of scope. The
+local cannot be reassigned. One declaration can mix ordinary and `<const>`
+locals with at most one `<close>` local.
 
 ```lua
 do
-  local reader <close> = clr.System.IO.StreamReader("README.md")
-  print(reader:ReadToEnd())
+    local reader <close> = clr.System.IO.StringReader("Hello")
+    assert(reader:ReadLine() == "Hello")
 end
 ```
 
-This replaces the old `do (reader = ...)` syntax. The local cannot be
-reassigned. Exiting its scope by fallthrough, jump, return or error closes
-it in reverse declaration order. Lua tables use the `__close` metamethod,
-Lua files close their handles and CLR userdata can implement `IDisposable`.
-A mutating `Dispose()` needs a writable receiver. Lua ignores nil and false.
+Resources close in reverse declaration order when control leaves the scope
+normally, by a jump, by return or during error handling. A Lua table uses
+`__close(value, error)`. The second argument is `nil` on normal exit.
+Lua files close their handles and .NET resources can implement `IDisposable`.
+A mutating `Dispose()` requires a writable receiver. Lua ignores `nil` and
+`false` in a close declaration. See [coroutine cleanup](06_std.md#coroutines)
+for suspended and failed coroutines.
 
-NeoLua also supports catch and finally handlers after a block. The close
-locals in the body have already run when these handlers start. Separate
-an unrelated parenthesized call after the block with a semicolon.
+## Exception handlers
 
-Example for a catch statement.
+Use [protected calls](02_basics.md#errors-and-protected-calls) for Lua error
+values. NeoLua also accepts typed exception handlers after a `do` block.
+The first matching handler receives the exception. A final `function`
+without a parameter list runs on exit.
+
 ```lua
-do 
-	error("test");
+local handled, finished = false, false
+do
+    clr.int.Parse("invalid")
 end(
-	function (e)
-		print(e.Message);
-		-- rethrow; -- to rethrow the exception, or error(e) to set a new stacktrace
-	end,
-	function
-		print("finally");
-	end
+    function(e : System.FormatException)
+        handled = true
+    end,
+    function(e)
+        rethrow
+    end,
+    function
+        finished = true
+    end
 )
+assert(handled and finished)
 ```
 
-## function signatures
-
-```
-lambda ::=  ‘(‘ vardecl { ‘,’ vardecl } ´)´ ´:´ type block ‘end’
-```
-
-It is possible to create a typed function signature.
-
-```Lua
-function add(a : int, b : int) : int -- produces Func<int, int, int>
-  return a + b;
-end;
-```
-
-It is also possible to enforce only some arguments.
-
-```Lua
-function add(a, b : int) -- Func<object, int, LuaResult>
-  return a + b;
-end;
-```
-
-## function call
-
-In NeoLua it is possible to use parameter names on function calls.
-
-```
-call ::= expr ‘(‘ [ [ identifier = expr { ‘,’ identifier = expr } ] ´)´
-```
-
-Important:
-```Lua
-local function add(a, b)
-  return a + b;
-end;
-
-return add(a=40, b=2);
-```
-This example will not return `42`, because the function signature is not `Func(object a, object b) : object` 
-it is `Func<object,object,object>(object arg1, object arg2) : object`. The reason is that lambda functions
-always use predefined signatures.
-
-```Lua
-return add(arg1=40, arg2=2); -- is 42
-```
-
-## `return`
-
-If you do not declare a return type, then NeoLua functions always return a `LuaResult`.
-
-```C#
-g.dochunk("function f() return 1,2,3; end;", "test.lua");
-LuaResult r = g.test(); -- returns a LuaResult
-Console.WriteLine("{0}", r[0] + r[1] + r[2]); -- prints "6"
-Console.WriteLine("{0}", r[4]); -- prints nothing
-```
-
-`LuaResult` implements the dynamic interface:
-
-```C#
-dynamic r2 = g.test();
-Console.WriteLine("{0}", r2); -- prints "1"
-```
-
+The body's close locals run before these handlers. Use `rethrow` in a
+catch handler to propagate the same exception. Separate any unrelated
+parenthesized call following a `do` block with a semicolon.

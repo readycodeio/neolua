@@ -1,67 +1,55 @@
-# Packages (!todo!)
+# Extend the Lua environment
 
-It is possible to add more packages to the environment. There are two ways to add packages. Static packages and dynamic packages.
+To expose one C# function, assign a delegate to a global. To group related functions,
+use a [LuaTable](04_04_table.md) or register a CLR type. The examples below use
+the [same console project setup](04_01_start.md).
 
-Static Packages are basically static classes. The static members will be available in Lua.
+## Register a type and a table
 
-Restrictions:
+`RegisterPackage` binds a CLR type to a global name. Lua can call its public static
+methods through that name. A table lets you choose individual members and provide
+different values for each environment.
 
-* No overload allowed.
-* No Instance members allowed. 
+```csharp
+using System;
+using Neo.IronLua;
 
+using var lua = new Lua();
+var env = lua.CreateEnvironment();
+env.RegisterPackage("numbers", typeof(Math));
+var tools = new LuaTable();
+tools["doubleIt"] = new Func<int, int>(x => x * 2);
+env["tools"] = tools;
 
-Example declaration:
+var result = env.DoChunk("return tools.doubleIt(numbers.Abs(-3))", "tools.lua");
+Console.WriteLine(result[0]); // 6
+```
 
-```C#
-public static class Test
-{ 
-  public static int add(int a, int b) 
-  { 
-    return a + b; 
-  } 
+Both names are available immediately. The script can use them without calling
+`require`. To replace a global temporarily, save its original value and assign it
+back when finished.
+
+## Define a reusable environment
+
+Derive from `LuaGlobal` to give each new environment the same host functions.
+Mark a method with `LuaMember` to choose its Lua name. The engine passes itself to
+the public constructor. To redirect the built-in `print` function, override `OnPrint`.
+
+```csharp
+using System;
+using Neo.IronLua;
+
+using var lua = new Lua();
+var env = lua.CreateEnvironment<HostEnvironment>();
+env.DoChunk("print(square(5))", "square.lua"); // [Lua] 25
+
+public sealed class HostEnvironment : LuaGlobal
+{
+    public HostEnvironment(Lua lua) : base(lua) { }
+
+    [LuaMember("square")]
+    private int Square(int x) => x * x;
+
+    protected override void OnPrint(string text) => Console.WriteLine($"[Lua] {text}");
 }
 ```
-
-Example register:
-
-```C#
-LuaGlobal g = ...
-g.RegisterPackage("test", typeof(Test));
-```
-
-Example usage:
-
-```Lua
-return test.add(1, 2);
-```
-
-For dynamic packages you have to implement IDynamicMetaObjectProvider. More information can
-be find under http://dlr.codeplex.com/documentation (library-authors-introduction.pdf)
-
-For registration of dynamic package, just create a global variable.
-
-# Extent the global namespace (LuaGlobal)
-
-The easiest way to add new functions or members to the Lua environment is to add a global 
-variable. It is also the only way to override the standard implementation of the function. If 
-you want the standard back, just set the global to nil/null.
-
-```Lua
--- change print
-print = function (...)
-  -- fancy new print
-end;
--- restore print
-print = nil;
-```
-
-It is also possible to create your own Lua environment. For this you have to subclass the standard environment LuaGlobal. To extent your environment add a private function to the class and mark it with LuaMemberAttribute.
-
-Example:
-
-```C#
-[LuaMember("rawset")] 
-private LuaTableLuaRawSet(LuaTablet, objectindex, objectvalue)
-```
-
-A third way is to override GetMemberAccess and return a expression and restriction for the member.

@@ -1,147 +1,143 @@
-NeoLua
-======
+# NeoLua for ReadyM
 
-A Lua implementation for the Dynamic Language Runtime (DLR).
+Run Lua scripts in a .NET 10 application. A script can call C# methods, pass a Lua function to C# as a callback and work with .NET objects directly.
 
-## Building this fork
+**Neolithos** created NeoLua. The original team wrote the Lua compiler in C#, integrated it with the .NET Dynamic Language Runtime (DLR) and built the Lua libraries and C# interface.
 
-Use the .NET 10 SDK. Run `git submodule update --init --recursive` before
-building to fetch the pinned [ReadyM.Emit](https://github.com/readycodeio/readym-emit)
-library. The relative submodule URL resolves against this repository's remote.
+**ReadyCode** maintains this fork for ReadyM. We extended Lua 5.4 compatibility, C# method selection and support for structs and references. The library keeps the `Neo.IronLua` namespace and the [Apache 2.0 license](LICENSE.md).
+
+## Build and test the library
+
+Install the .NET 10 SDK and Git. Clone the fork with its [ReadyM.Emit](readym-emit) submodule. The runtime needs a .NET environment that supports dynamic code generation.
 
 ```sh
+git clone --recurse-submodules https://github.com/readycodeio/neolua.git
+cd neolua
 dotnet test NeoLua.Test/NeoLua.Test.csproj -c Release
 ```
 
-## Introduction
+For an existing checkout, run `git submodule update --init --recursive` first. The core library references the ReadyM.Emit project directly. The optional Mono.Cecil adapter is separate.
 
-NeoLua is an implementation of the Lua language. Currently, the implementation is on 
-the level of [Lua_5.3](http://www.lua.org/) (http://www.lua.org/manual/5.3/manual.html). 
-The goal is to follow the reference of the C-Lua implementation and combine this with full 
-.NET Framework support. That means, it should be easy to call .NET functions from Lua and it should 
-be easy access variables and functions from a .net language (e.g. C#, VB.NET, ...).
+## Run Lua from C#
 
-NeoLua is implemented in C# and uses the [Dynamic Language Runtime](https://github.com/IronLanguages/dlr). It therefore 
-integrates very well with the .NET Framework.
+From the repository root, create a console application and reference this fork.
 
-### Quickstart
-
-You can play and test the language with the tool NeoCmd.
-
-![NeoCmd](doc/imgs/Image.png)
-
-Or there are two easy ways to use NeoLua in your project.
-
-* Download the Neo.Lua.dll and add the reference. For full desktop support also a reference to Neo.Lua.Desktop.dll is useful.
-* Install the [NuGet package](http://www.nuget.org/packages/NeoLua/) of NeoLua.
-
-
-Simple example:
-```C#
-using (Lua lua = new Lua()) // Create the Lua script engine
-{
-    dynamic env = lua.CreateEnvironment(); // Create a environment
-    env.dochunk("a = 'Hallo World!';", "test.lua"); // Create a variable in Lua
-    Console.WriteLine(env.a); // Access a variable in C#
-    env.dochunk("function add(b) return b + 3; end;", "test.lua"); // Create a function in Lua
-    Console.WriteLine("Add(3) = {0}", env.add(3)); // Call the function in C#
-}
+```sh
+dotnet new console -n LuaDemo -f net10.0
+dotnet add LuaDemo/LuaDemo.csproj reference NeoLua/NeoLua.csproj
 ```
 
-```VB
-Using lua As Lua = New Lua ' Create the Lua script engine
-    Dim env As Object = lua.CreateEnvironment(Of LuaGlobal)() ' Create a environment
-    env.dochunk("a = 'Hallo World!';", "test.lua") ' Create a variable in Lua
-    Console.WriteLine(env.a) ' Access a variable in VB
-    env.dochunk("function add(b) return b + 3; end;", "test.lua") ' Create a function in Lua
-    Console.WriteLine("Add(3) = {0}", (New LuaResult(env.add(3)))(0)) ' Call the function in VB
-End Using
+Replace `LuaDemo/Program.cs` with this code. The C# application supplies a score. Lua adds a bonus and returns 2 values.
+
+```csharp
+using Neo.IronLua;
+
+using var lua = new Lua();
+var env = lua.CreateEnvironment();
+env["score"] = 12;
+var result = env.DoChunk("return score + 3, score >= 10", "scores.lua");
+Console.WriteLine($"{result[0]} {result[1]}");  // 15 True
 ```
 
-A more "complex" script, that shows the interaction between lua and .net:
-```Lua
-local t = clr.System.Int32[](6, 8, 9, 19);",
-return t:Sum(), t:Where(function(c : int) : bool return c < 10 end):Sum()
+Run `dotnet run --project LuaDemo -c Release`. Use the same environment to share globals between scripts. To run a Lua example below, save it as `example.lua` in the current directory and replace the last 2 lines of the C# example with `env.DoChunk("example.lua");`.
+
+## What changed in this fork
+
+The original NeoLua targeted Lua 5.3 and supported several .NET platforms. This fork targets Lua 5.4 source behavior on .NET 10. Some Lua features have limits, and the C# extensions require this runtime.
+
+| Area | Original NeoLua | ReadyM fork |
+| --- | --- | --- |
+| Lua strings | String operations used .NET character positions. | Lua string operations use byte positions. Ordinary text passes to C# as the same .NET string. |
+| Constants and cleanup | Custom declarations for constants and resources | Lua 5.4 `<const>` and `<close>`, including cleanup of .NET `IDisposable` objects |
+| .NET collections | A separate `foreach` loop | Lua’s `for` loop, with optional unpacking of entries and tuples |
+| Method calls | A colon could also call static methods. | Use a dot for static calls and a colon for instance calls. You can specify generic types and overloads separately. |
+| C# output parameters | Updated arguments appeared as extra results. | Pass `ref variable` for `ref` and `out` and read the variable after the call. |
+| C# structs | Ordinary CLR value handling | A value gives you a read-only snapshot. A writable reference lets you edit the original. |
+| Function dumps | No binary round trip for compiled Lua functions | A host can enable authenticated dumps for a subset of Lua functions. The format is specific to this fork. |
+
+We also revised Lua patterns, formatting, numeric table keys, metamethods, protected calls and coroutine cleanup. The [standard library guide](doc/06_std.md) describes the supported behavior and limits.
+
+## Call C# from Lua
+
+### Use types and callbacks
+
+The global `clr` gives you access to .NET types. This example passes a Lua function to the LINQ method `Where`. The function receives an integer and returns a Boolean. `Sum` adds the scores that passed the test.
+
+```lua
+local scores = clr.int[](12, 8, 15)
+local winners = scores:Where(function(score : int) : bool
+    return score >= 10
+end)
+print(winners:Sum())  -- 27
+print(scores[0])      -- 12
 ```
 
-NeoLua is a .NET portable assembly (IL) for 
-* .NET Framework 4.5.1
-* Windows Phone 8.1
-* Windows Store Apps 8.1
-* Xamarin.Android
+A .NET array starts at index 0. A Lua list starts at 1. You can add type hints to locals, loop variables, parameters and function results. The compiler can often infer a type from its use or from a known C# callback signature.
 
-There will be no support for .NET Frameworks lower than 4.5. 
+### Choose a generic method or an overload
 
-It does not work with
-* Xamarin.iOS.
-or any .NET runtime that does not support code generation.
+```lua
+local values = clr.System.Linq.Enumerable.Repeat[clr.int](7, 3)
+local board = clr.System.Text.StringBuilder()
+board:Append(values:Sum() : clr.long)
+local appendText = board.Append : function(clr.string)
+appendText(" points")
+print(board:ToString())  -- 21 points
+```
 
+Brackets supply the generic type in `Repeat<int>`. The argument hint selects the `Append(long)` overload. The `: function(clr.string)` hint saves `Append(string)` as a function bound to `board`.
 
-### What NeoLua is useful for
+### Read a C# output parameter
 
-* Outsource the logic of your application into scripts
-* Structuring of logic
-* Build a dynamic configuration system, with functions and variables
-* As a formula parser
-* ...
+```lua
+local score
+local ok = clr.int.TryParse("42", ref score)
+print(ok, score)  -- true  42
+```
 
-So, this could be reliable partner for your compiled .NET application or engine (e.g. game engines).
+`TryParse` writes to `score` and returns a success flag. Pass ordinary arguments for read-only inputs such as C# `in`.
 
-### What I did not have in mind
+### Pass strings between Lua and C#
 
-* Compiling libraries
-* Standalone applications
+```lua
+local text = clr.System.String.Concat("A", "😀")
+print(#text)           -- 5 UTF-8 bytes
+print(text.Length)     -- 3 UTF-16 code units
+print(utf8.len(text))  -- 2 Unicode code points
+```
 
-### Advantages of NeoLua
+Lua and C# share a `System.String`. The runtime computes bytes on demand and caches them. Lua strings can also contain arbitrary binary data. If C# needs to pass such a string back to Lua, keep it unchanged. A text encoder can replace invalid sequences.
 
-* Dynamic access between Lua script and and the host application/.NET Framework and vice-versa.
-* NeoLua is based on the DLR. So you get compiled code that is collectable and well-optimized.
-* It is compatible with the .NET world (e.g. C#, VB.NET, IronPython, ...).
-* Full and easy access to the .NET Framework or your own libraries (with no stub code).
-* A rich implementation of the Lua table, for a got integration in the .NET world e.g. binding, enumeration, ...
-* A .NET Framework garbage collector that is well-tested and very fast.
-* Pure IL (x86, x64 support)
+### Edit structs and live references
 
-### Drawbacks of NeoLua
+Suppose a C# application exposes `player` and its position is a `Point` struct.
 
-* It is not [100% compatible](doc/06_std.md) to Lua. But I will try very hard.
-* No deployment of precompiled scripts.
+| C# property type | How to use it in Lua |
+| --- | --- |
+| `Point` | Use `local edit = clone(player.Position)`, change `edit.X` and assign `player.Position = edit` if the property has a setter. |
+| `ref Point` | With `local p = player.LivePosition`, writing `p.X = 7` updates the player immediately. A second local `local q = p` observes the same change. |
+| `ref readonly Point` | Read current values through the reference. Only another writable path can change them. |
 
-### Drawbacks of bridges to c-lua, that are solved with NeoLua
+A C# `ref struct` is a type with a limited lifetime. Use it within its allowed scope. The host can implement [IBoxable](NeoLua/IBoxable.cs) to supply an object that Lua can keep. See [C# interoperability](doc/05_01_clr.md) for the conversion rules.
 
-* You have two memory managers and so you have to marshal every data between these two worlds. That takes time and there are a lot pitfalls to get memory leaks.
-* C-Lua interprets its own bytecode. The code is not compiled to machine code.
+### Handle a C# exception
+
+```lua
+local ok, message = xpcall(function()
+    return clr.int.Parse("not a score")
+end, function(message)
+    print(clr.exception:GetType().Name)  -- FormatException
+    return message
+end)
+print(ok, type(message))  -- false  string
+```
+
+The handler receives a string for a C# exception. Use `clr.exception` inside the handler to inspect the exception or `clr.traceback()` to format its stack trace.
 
 ## Documentation
 
-*This documention has the same structure like the official reference ([Lua 5.3](http://www.lua.org/manual/5.3/manual.html)), so it should be easy to compare the two worlds.*
-
-1. Introduction
-2. [Basic concepts](doc/02_basics.md)
-3. [Language](doc/03_language.md)
-4. Application Program Interface
-    1. [Getting started](doc/04_01_start.md)
-    2. [Script engine](doc/04_02_engine.md)
-    3. [Chunks](doc/04_03_chunk.md)
-    4. [Table's](doc/04_04_table.md)
-5. The Auxiliary Library
-    1. [clr library](doc/05_01_clr.md)
-    2. [Extent lua table](doc/05_02_extent.md)
-    3. [Debugging](doc/05_03_debug.md)
-6. [Standard libraries](doc/06_std.md)
-7. [NeoCmd](doc/07_neocmd.md)
-
-If there is something unclear, wrong or misunderstanding please use the discussions.
-
-## Projects that use this library
-
-* Data Exchange Server: https://github.com/twdes/des
-
-## Links
-
-* Article on CodeProject: http://www.codeproject.com/Articles/674128/NeoLua-Lua-for-the-net-dynamic-lanuguage-runtime
-* NuGet package: https://www.nuget.org/packages/NeoLua/
-
-You want pay for your request, contact us under https://tecware-gmbh.de/kontakt.html (only for members of the european union).
-
-Or you want todo something good for other people. Donate to https://angelman.de/unser-verein/spenden/ (only in german)
+| Topic | Guides |
+| --- | --- |
+| Writing scripts | [Values, tables and errors](doc/02_basics.md) · [Language and type hints](doc/03_language.md) · [Standard libraries](doc/06_std.md) |
+| Hosting Lua in .NET | [Getting started](doc/04_01_start.md) · [Engine](doc/04_02_engine.md) · [Compiled chunks](doc/04_03_chunk.md) · [Tables and environments](doc/04_04_table.md) |
+| Extending and debugging | [C# interoperability](doc/05_01_clr.md) · [Extending tables](doc/05_02_extent.md) · [Debugging](doc/05_03_debug.md) · [NeoCmd](doc/07_neocmd.md) |

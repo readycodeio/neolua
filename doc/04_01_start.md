@@ -1,77 +1,35 @@
-# Getting started
+# Run Lua from a .NET 10 application
 
-In this section I will show a more complex example, how NeoLua is used.
+Create a .NET 10 console project and add a project reference to
+[NeoLua.csproj](../NeoLua/NeoLua.csproj). If you cloned this repository, initialize the
+compiler dependency from the repository root with `git submodule update --init --recursive`.
 
-This example only works with the desktop NeoLua.
+Replace the contents of `Program.cs` with this example. The host gives Lua a discount
+function and a unit price. Lua returns both the original price and the discounted total.
 
-###### Host program (C#):
-```C#
-public static class Program
-{
-	public const string ProgramSource = "local a, b = tonumber(read(\"a\")), tonumber(read(\"b\"));\n\n" +
-		"local PrintResult = function(o, op)\n" +
-		"		print(o.. ' = ' .. a..op..b);\n" +
-		"end;\n\n" +
-		"PrintResult(a + b, \" + \");\n" +
-		"PrintResult(a - b, \" - \");\n" +
-		"PrintResult(a * b, \" * \");\n" +
-		"PrintResult(a / b, \" / \");\n" +
-		"PrintResult(a // b, \" // \");\n";
+```csharp
+using System;
+using Neo.IronLua;
 
-	public static void Main1(string[] args)
-	{
-		// create lua script engine
-		using (var l = new Lua())
-		{
-			// create an environment, that is associated to the lua scripts
-			dynamic g = l.CreateEnvironment<LuaGlobal>();
+using var lua = new Lua();
+var env = lua.CreateEnvironment();
+env["unitPrice"] = 20;
+env["discount"] = new Func<int, int>(price => price - 5);
 
-			// register new functions
-			g.print = new Action<object[]>(Print);
-			g.read = new Func<string, string>(Read);
+LuaResult prices = env.DoChunk("""
+    local subtotal = unitPrice * 3
+    return subtotal, discount(subtotal)
+    """, "order.lua");
 
-
-			var chunk = l.CompileChunk(ProgramSource, "test.lua", new LuaCompileOptions() { DebugEngine = LuaStackTraceDebugger.Default }); // compile the script with debug informations, that is needed for a complete stack trace
-
-			try
-			{
-				g.dochunk(chunk); // execute the chunk
-			}
-			catch (Exception e)
-			{
-				Console.WriteLine("Expception: {0}", e.Message);
-				var d = LuaExceptionData.GetData(e); // get stack trace
-				Console.WriteLine("StackTrace: {0}", d.FormatStackTrace(0, false));
-			}
-		}
-	} // Main
-
-	private static void Print(object[] texts)
-	{
-		foreach (object o in texts)
-			Console.Write(o);
-		Console.WriteLine();
-	} // proc Print
-
-	private static string Read(string sLabel)
-	{
-		Console.Write(sLabel);
-		Console.Write(": ");
-		return Console.ReadLine();
-	} // func Read	
-} // class Program
+Console.WriteLine($"Subtotal {prices[0]}, total {prices[1]}");
 ```
 
-###### Lua-Script (without escapes)
-```Lua
-local a, b = tonumber(read("a")), tonumber(read("b"));
+Run `dotnet run` from the console project directory. The output is `Subtotal 60, total 55`.
 
-function PrintResult(o, op)
-	print(o .. ' = ' .. a .. op .. b);
-end;
+The [engine](04_02_engine.md) compiles Lua source. Its [environment](04_04_table.md)
+holds the globals shared by scripts that use it. Here `order.lua` is a source name for
+diagnostics. To read a file from disk instead, call `env.DoChunk("order.lua")`.
 
-PrintResult(a + b, " + ");
-PrintResult(a - b, " - ");
-PrintResult(a * b, " * ");
-PrintResult(a / b, " / ");
-```
+`DoChunk` compiles and runs the script in one call. To reuse compiled code, create a
+[chunk](04_03_chunk.md). To include source lines in runtime errors, enable
+[exception debugging](05_03_debug.md).

@@ -1,270 +1,114 @@
-# LuaTable
+# Share tables and functions between C# and Lua
 
-The `LuaTable`is the most important type of Lua. It is also implemented with an dynamic 
-interface for an easy use in the host application and the script, too.
+`LuaTable` stores values under Lua keys. `LuaGlobal` derives from it and provides the
+standard environment. The C# examples on this page run in order in a .NET 10 console
+project with a [NeoLua reference](04_01_start.md).
 
-The lua environment (`LuaGlobal`, `LuaGlobalPortable`) is a sub class of the lua table. It holds 
-the basic environment (global variables, basic functions, packages) of 
-the lua script. All chunks (except Lambda's) run on environment and manipulate them.
+## Read and write the same table
 
-## Create a environment
+Use an indexer for a computed key or a `dynamic` reference for named fields. Both
+access the same table. Numeric keys keep their values across the language boundary.
+Lua sequences conventionally start at 1.
 
-To create a environment you have to call the `CreateEnvironment` function of the script engine.
+```csharp
+using System;
+using System.Collections.Generic;
+using Neo.IronLua;
 
-```C#
-using (Lua l = new Lua())
-{
-  var g = l.CreateEnvironment();
-  dynamic dg = g;
-}
+using var lua = new Lua();
+var env = lua.CreateEnvironment();
+dynamic globals = env;
+var scores = new LuaTable();
+scores[1] = 2;
+scores[2] = 4;
+env["scores"] = scores;
+
+env.DoChunk("scores.total = scores[1] + scores[2]", "scores.lua");
+Console.WriteLine(globals.scores.total); // 6
+Console.WriteLine(scores["total"]);     // 6
 ```
 
-In all examples `l` is a script engine and `g` is a environment (`dg` is the dynamic environment).
+## Pass inputs for a single call
 
-## Execute script
+Pass named arguments to `DoChunk` to avoid adding globals. The dynamic `dochunk`
+function takes alternating names and values. For repeated calls, you can also
+[compile the script once](04_03_chunk.md).
 
-To execute a single script on an environment you have to call `DoChunk`. Every script returns a `LuaResult`. If there is no return-command in the script, the result is empty.
-
-```C#
-LuaResult r = g.DoChunk("return 2", "test.lua");
-Console.WriteLine(r[0]);
+```csharp
+var result = env.DoChunk("return scores.total + bonus", "bonus.lua",
+    new KeyValuePair<string, object>("bonus", 3));
+Console.WriteLine(result[0]); // 9
+Console.WriteLine(globals.dochunk("return bonus", "bonus.lua", "bonus", 3)[0]); // 3
 ```
 
-It is also possible to define parameters for a script.
+## Call functions in both directions
 
-```C#
-LuaResult r = g.DoChunk("return a + b", "test.lua",
-  new KeyValuePair<string, object>("a", 2),
-  new KeyValuePair<string, object>("b", 4));
-Console.WriteLine(r[0]);
+Assign a C# delegate to a global to make it callable from Lua. An untyped Lua function
+can return multiple values through `LuaResult`. A function with explicit argument and
+return types can expose a matching typed delegate.
+
+```csharp
+env["hostAdd"] = new Func<int, int, int>((a, b) => a + b);
+env.DoChunk("""
+    function pair(a, b)
+        return hostAdd(a, b), a - b
+    end
+    function add(a : int, b : int) : int
+        return hostAdd(a, b)
+    end
+    """, "functions.lua");
+
+LuaResult pair = globals.pair(4, 2);
+Console.WriteLine(pair[1]); // 2
+var add = (Func<int, int, int>)globals.add;
+Console.WriteLine(add(4, 2)); // 6
 ```
 
-Or run precompiled scripts more than one time.
+## Give a method its receiver
 
-```C#
-var c = l.CompileChunk("return b * 2", "test.lua", false, new KeyValuePair<string, Type>("b", typeof(int)));
-Console.WriteLine(g.DoChunk(c, 2)[0]);
-Console.WriteLine(g.DoChunk(c, 3)[0]);
-Console.WriteLine(g.DoChunk(c, 4)[0]);
+In Lua, `scores:sum()` passes the table as the first argument. In dynamic C#,
+`DefineMethod` marks a delegate so the call supplies that argument automatically.
+An ordinary function field needs an explicit receiver from C#.
+
+```csharp
+var sum = new Func<LuaTable, int>(self =>
+    Convert.ToInt32(self[1]) + Convert.ToInt32(self[2]));
+scores["sum"] = sum;
+scores.DefineMethod("sumMethod", sum);
+Console.WriteLine(env.DoChunk("return scores:sum()", "sum.lua")[0]); // 6
+Console.WriteLine(globals.scores.sum(scores)); // 6
+Console.WriteLine(globals.scores.sumMethod()); // 6
 ```
 
-## Dynamic environment
+Lua can also construct tables with their own state. The method declaration below
+introduces a `self` parameter for the table that receives the call.
 
-The environment exposes all functionality, that you have in a lua script as an dynamic interface. Use the functions, that you know from lua script.
+```lua
+local function newCounter()
+    local counter = { total = 0 }
+    function counter:add(value)
+        self.total = self.total + value
+    end
+    return counter
+end
 
-```C#
-LuaResult r = dg.dochunk("return 2", "test.lua");
-Console.WriteLine(r[0]);
+local counter = newCounter()
+counter:add(3)
+return counter.total
 ```
 
-The same with the dynamic interface.
+## Save table data as text
 
-```C#
-dynamic dr = dg.dochunk("return a + b", "test.lua", "a", 2, "b", 4);
-Console.WriteLine((int)dr);
+Lua Script Object Notation (LSON) represents data using Lua table syntax. Use
+`ToLson` and `FromLson` with data tables containing values such as strings, numbers,
+booleans and nested tables. Keep functions and cyclic references out of the data.
+
+```lua
+local text = table.ToLson({ name = "Ada", 23 }, false)
+local copy = table.FromLson(text)
+return copy.name, copy[1]
 ```
 
-And with an argument.
-
-```C#
-var c = l.CompileChunk("return b * 2", "test.lua", false, new KeyValuePair<string, Type>("b", typeof(int)));
-Console.WriteLine(dg.dochunk(c, 2)[0]);
-Console.WriteLine(dg.dochunk(c, 3)[0]);
-Console.WriteLine(dg.dochunk(c, 4)[0]);
-```
-
-## Member/Variables
-
-Define or access variables on the environment or tables.
-
-```C#
-dg.a = 2; // dynamic way to set a variable
-g["b"] = 4; // explicit way to access variable
-g.DoChunk("c = a + b", "test.lua");
-Console.WriteLine(dg.c);
-Console.WriteLine(g["c"]);
-```
-
-Define or access a lua table.
-
-```C#
-dynamic dg = l.CreateEnvironment();
-dg.t = new LuaTable(); -- create global variable t
-dg.t.a = 2; -- create a member a on table t
-dg.t.b = 4;
-dg.dochunk("t.c = t.a + t.b", "test.lua");
-Console.WriteLine(dg.t.c);
-```
-
-## Index access
-
-It is also easy to work with indices.
-
-```C#
-dynamic dg = l.CreateEnvironment();
-dg.t = new LuaTable();
-dg.t[0] = 2;
-dg.t[1] = 4;
-dg.dochunk("t[2] = t[0] + t[1]", "test.lua");
-Console.WriteLine(dg.t[2]);
-```
-
-## Define/call functions
-
-```C#
-dg.myadd = new Func<int, int, int>((a, b) => a + b); // define a new function in c#
-dg.dochunk("function Add(a, b) return myadd(a, b) end;", "test.lua"); // define a new function in lua that calls the c# function
-
-Console.WriteLine((int)dg.Add(2, 4)); //call the lua function
-
-var f = (Func<object, object, LuaResult>)dg.Add; // get the lua function
-Console.WriteLine(f(2, 4).ToInt32());
-```
-
-Is there no result defined. Lua always let return functions a LuaResult.
-
-But it also possible to give a explicit definition.
-
-```C#
-dg.myadd = new Func<int, int, int>((a, b) => a + b);
-dg.dochunk("function Add(a : int, b : int) : int return myadd(a, b) end;", "test.lua");
-
-Console.WriteLine((int)dg.Add(2, 4));
-
-var f = (Func<int, int, int>)dg.Add;
-Console.WriteLine(f(2, 4));
-```
-
-## Declaring Methods in the host application
-
-The next example define three members. a, b are members, they are holding 
-a ordinary integer. And add is holding a function, but this definition is not 
-a method. Because if you try to call the function like a method in e.g. c#, 
-it will throw a NullReferenceException. You must always pass the table as a 
-first parameter to it. To declare a real method, you have to call the explicit 
-method DefineMethod.
-
-Lua don't care about the difference, but c# or VB.NET knows it.
-
-```C#
-dg.t = new LuaTable();
-dg.t.a = 2;
-dg.t.b = 4;
-dg.t.add = new Func<dynamic, int>(self => 
-  {
-    return self.a + self.b;
-  });
-((LuaTable)dg.t).DefineMethod("add2", (Delegate)dg.t.add);
-
-Console.WriteLine(dg.dochunk("return t:add()", "test.lua")[0]);
-Console.WriteLine(dg.dochunk("return t:add2()", "test.lua")[0]);
-Console.WriteLine(dg.t.add(dg.t));
-Console.WriteLine(dg.t.add2());
-```
-
-# Declaring methods in Lua
-
-* `add` is a normal function, created from a delegate.
-* `add1` is declared as a function.
-* `add2` is a method, that is created from a lambda. Becareful a lambda definition doesn't know anything about the concept of methods, so you have to declare the self parameter.
-* `add3` shows a method declaration.
-
-```C#
-LuaResult r = dg.dochunk("t = { a = 2, b = 4 };" +
-  "t.add = function(self)" +
-  "  return self.a + self.b;" +
-  "end;" +
-  "function t.add1(self)" +
-  "  return self.a + self.b;" +
-  "end;" +
-  "t:add2 = function (self)" +
-  "  return self.a + self.b;" +
-  "end;" +
-  "function t:add3()" +
-  "  return self.a + self.b;" +
-  "end;" +
-  "return t:add(), t:add2(), t:add3(), t.add(t), t.add2(t), t.add3(t);", 
-  "test.lua");
-Console.WriteLine(r[0]);
-Console.WriteLine(r[1]);
-Console.WriteLine(r[2]);
-Console.WriteLine(r[3]);
-Console.WriteLine(r[4]);
-Console.WriteLine(r[5]);
-Console.WriteLine(dg.t.add(dg.t)[0]);
-Console.WriteLine(dg.t.add2()[0]);
-Console.WriteLine(dg.t.add3()[0]);
-```
-
-## Classes/Objects
-
-To create a class you have to write a function, that creates a new object. The function is by definition the class and the result of the function is the object.
-
-```C#
-dg.dochunk("function classA()" +
-  "  local c = { sum = 0 };" +
-  "  function c:add(a)" +
-  "    self.sum = self.sum + a;" +
-  "  end;" +
-  "  return c;" +
-  "end;", "classA.lua");
-
-dynamic o = dg.classA()[0];
-o.add(1);
-o.add(2);
-o.add(3);
-Console.WriteLine(o.sum);
-```
-
-## Serialize/Deserialize to a Lua Script Object Notation (Lson)
-
-To create a string representation of a `table` use the `ToLson` function. To reparse the string use `FromLson`.
-
-```Lua
-local str = table.ToLson{
-	a = 42,
-	23
-};
-
-local t = table.FromLson(str);
-```
-
-The content of the variable `str` should be look like:
-```
-{
-	a = 42,
-	23
-}
-```
-
-If you do not want the indentation set the secound parameter to `false`,
-
-```Lua
-local str = table.ToLson({
-	a = 42,
-	23
-}, false);
-```
-
-The result will be:
-```
-{a=42,23}
-```
-
- If you want to change the indentation set the thrid parameter to an pattern.
-```Lua
-local str = table.ToLson({
-	a = 42,
-	23
-}, true, "  ");
-```
-
-Result:
-```
-{
-  a = 42,
-  23
-}
-```
-
-Types supported are the primitive type (e.g. `int`, `long `,`string`, `bool`, `single`, `double`, ...) and `Guid`, `DateTime`, `char[]`.
+The second argument `false` selects compact output. For two-space indentation, use
+`table.ToLson(copy, true, "  ")`. From C#, use `tableValue.ToLson()` and
+`LuaTable.FromLson(text)`.
