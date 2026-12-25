@@ -714,8 +714,7 @@ namespace Neo.IronLua
 		{
 			None,
 			Object,
-			LuaResult,
-			Assignment
+			LuaResult
 		} // enum GenerateResult
 
 		#endregion
@@ -1239,7 +1238,7 @@ namespace Neo.IronLua
 				else if (exprs[0].Type == typeof(LuaVarArg))
 					exprReturnValue = Expression.New(Lua.ResultConstructorInfoArgN, Expression.Property(exprs[0], Lua.VarArgValuesPropertyInfo));
 				else
-					exprReturnValue = Expression.New(Lua.ResultConstructorInfoArg1, ConvertExpression(scope.Runtime, tStart, exprs[0], typeof(object)));
+					exprReturnValue = Expression.Call(Lua.ResultFromValueMethodInfo, ConvertExpression(scope.Runtime, tStart, exprs[0], typeof(object)));
 			}
 			else
 			{
@@ -1461,7 +1460,7 @@ namespace Neo.IronLua
 				code.Next();
 
 				// parse all expressions
-				using (var expr = ParseExpressionList(scope, code, InvokeResult.Assignment).GetEnumerator())
+				using (var expr = ParseExpressionList(scope, code).GetEnumerator())
 				{
 					expr.MoveNext();
 
@@ -1513,7 +1512,7 @@ namespace Neo.IronLua
 						var last = assignTempVars.Count - expressionVarOffset - 1;
 						var tail = assignTempVars[^1];
 						var remaining = prefixes.Count - last;
-						if (remaining > 1 && !tail.Type.IsByRefLike)
+						if (remaining > 1 && !tail.Type.IsByRefLike && LuaDeconstruction.CanDeconstruct(tail.Type))
 						{
 							tail = ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs,
 								Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.ExpandAssignment), null,
@@ -1927,8 +1926,7 @@ namespace Neo.IronLua
 			while (true)
 			{
 				yield return ParseExpression(scope, code, first, scope.EmitExpressionDebug);
-				if (first != InvokeResult.Assignment)
-					first = InvokeResult.LuaResult;
+				first = InvokeResult.LuaResult;
 
 				// A comma introduces the next expression.
 				if (code.Current.Typ == LuaToken.Comma)

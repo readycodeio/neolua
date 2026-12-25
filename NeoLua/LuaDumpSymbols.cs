@@ -63,6 +63,7 @@ namespace Neo.IronLua
 				[47] = typeof(ILuaValues),
 				[48] = Helper("GetArgument", typeof(ILuaValues), typeof(int)),
 				[49] = typeof(LuaDeconstruction).GetMethod(nameof(LuaDeconstruction.ExpandAssignment), BindingFlags.NonPublic | BindingFlags.Static),
+				[50] = Lua.ResultFromValueMethodInfo,
 			};
 			void AddSite<T>(byte id) where T : Delegate
 			{

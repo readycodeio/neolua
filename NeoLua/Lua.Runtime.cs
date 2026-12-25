@@ -44,7 +44,7 @@ namespace Neo.IronLua
 		private const string jsonNegativeInfinityValue = "\"-Infinity\"";
 
 		// LuaResult
-		internal readonly static ConstructorInfo ResultConstructorInfoArg1;
+		internal readonly static MethodInfo ResultFromValueMethodInfo;
 		internal readonly static ConstructorInfo ResultConstructorInfoArgN;
 		internal readonly static PropertyInfo ResultValuesPropertyInfo;
 		internal readonly static PropertyInfo ResultEmptyPropertyInfo;
@@ -164,7 +164,7 @@ namespace Neo.IronLua
 		{
 			// LuaResult
 			var tiLuaResult = typeof(LuaResult).GetTypeInfo();
-			ResultConstructorInfoArg1 = tiLuaResult.FindDeclaredConstructor(ReflectionFlag.None, typeof(object));
+			ResultFromValueMethodInfo = typeof(LuaResult).GetMethod(nameof(LuaResult.FromValue), BindingFlags.Static | BindingFlags.NonPublic);
 			ResultConstructorInfoArgN = tiLuaResult.FindDeclaredConstructor(ReflectionFlag.None, typeof(object[]));
 			ResultEmptyPropertyInfo = tiLuaResult.FindDeclaredProperty(nameof(LuaResult.Empty), ReflectionFlag.None);
 			ResultValuesPropertyInfo = tiLuaResult.FindDeclaredProperty(nameof(LuaResult.Values), ReflectionFlag.None);
@@ -1006,7 +1006,7 @@ namespace Neo.IronLua
 				else if (fromType == typeof(LuaResult))
 					return RtConvertValue(((LuaResult)value).Raw(0), toType, module);
 				else if (toType == typeof(LuaResult))
-					return new LuaResult(value);
+					return LuaResult.FromValue(value);
 				else if (toType == typeof(object))
 					return value;
 				else if (toType == typeof(string))
@@ -1347,7 +1347,7 @@ namespace Neo.IronLua
 			var o = args[0];
 			var fi = o.GetType().GetTypeInfo().FindDeclaredField("Target", ReflectionFlag.None);
 			var dlg = (Delegate)fi.GetValue(o);
-			return new LuaResult(dlg.DynamicInvoke(args));
+			return LuaResult.FromValue(dlg.DynamicInvoke(args));
 		} // func RtInvokeSite
 
 		/// <summary></summary>
@@ -1725,7 +1725,7 @@ namespace Neo.IronLua
 		{
 			var e = (System.Collections.IEnumerator)s;
 			return e.MoveNext()
-				? new LuaResult(e.Current)
+				? LuaResult.FromValue(e.Current)
 				: LuaResult.Empty;
 		} // func LuaEnumIteratorImpl
 

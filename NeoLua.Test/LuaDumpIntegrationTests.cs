@@ -24,6 +24,27 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void ReloadedFunctionDeconstructsTheSuppliedValue()
+		{
+			var bytes = Dump("function(pair) local a, b = pair return a, b end");
+			using var lua = Keyed();
+			var env = lua.CreateEnvironment();
+			env["bytes"] = bytes;
+			env["pair"] = (7, "seven");
+			TestResult(env.DoChunk("return assert(load(bytes))(pair)", "load.lua"), 7, "seven");
+		}
+
+		[TestMethod]
+		public void TypedAssignmentStillPadsWithNilAfterReload()
+		{
+			var bytes = Dump("function() local a : string, b = 'hello' return a, b end");
+			using var lua = Keyed();
+			var env = lua.CreateEnvironment();
+			env["bytes"] = bytes;
+			TestResult(env.DoChunk("return assert(load(bytes))()", "load.lua"), "hello", null);
+		}
+
+		[TestMethod]
 		public void DefaultsRejectBinaryButAllowText()
 		{
 			TestCode(@"

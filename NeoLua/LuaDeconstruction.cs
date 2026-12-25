@@ -27,19 +27,16 @@ namespace Neo.IronLua
 		// whole cache so a concurrent bind cannot put its old result back into it.
 		internal static void Invalidate() => cache = new();
 
-		// The public LuaResult(object) constructor expands CLR object arrays.
-		// Only actual Lua result lists can contribute multiple assignment values.
-		internal static LuaResult AssignmentResult(object value)
-			=> value as LuaResult ?? new LuaResult(LuaResult.CopyMode.None,
-				value is ILuaValues values ? LuaResult.RawValues(values) : new[] { value });
+		internal static bool CanDeconstruct(Type type)
+			=> type != typeof(string) && type != typeof(bool) && !LuaEmit.IsLuaNumber(type);
 
 		internal static LuaResult ExpandAssignment(object source, int count, Assembly module)
 		{
 			if (source is ILuaValues { Count: not 1 })
-				return AssignmentResult(source);
+				return LuaResult.FromValue(source);
 			var item = source is ILuaValues values ? LuaResult.RawValues(values)[0] : source;
-			if (item == null || FindReader(item.GetType(), count, module) is not Reader read)
-				return AssignmentResult(source);
+			if (item == null || !CanDeconstruct(item.GetType()) || FindReader(item.GetType(), count, module) is not Reader read)
+				return LuaResult.FromValue(source);
 
 			// A typed value was already boxed as a snapshot at the assignment site.
 			// Preserve existing mutable boxes and never overwrite a borrowed list.

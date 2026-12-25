@@ -80,6 +80,51 @@ namespace LuaDLR.Test
 			TestResult(code.Run(env, host), host.Values, null, "ok", host.Values, null);
 		}
 
+		[TestMethod]
+		[DataRow("host:AsObject()")]
+		[DataRow("host:AsArray()")]
+		[DataRow("host.Values")]
+		public void ArrayKeepsIdentityAcrossLuaForwarding(string expression)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["host"] = host;
+			var result = env.DoChunk($$"""
+				local function forward() return {{expression}} end
+				local a, b = forward()
+				local c = {{expression}}
+				return a, b, c, forward()
+				""", "forward.lua");
+			TestResult(result, host.Values, null, host.Values, host.Values);
+			Assert.AreSame(host.Values, env.DoChunk($"return {expression}", "single.lua")[0]);
+		}
+
+		[TestMethod]
+		[DataRow("pcall(get)")]
+		[DataRow("coroutine.resume(coroutine.create(get))")]
+		public void ClrDelegateSuppliesOneArrayAcrossProtectedCalls(string call)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			env["get"] = new Func<object[]>(host.AsArray);
+			var result = env.DoChunk($"local ok, a, b = {call} return ok, a, b", "delegate.lua");
+			TestResult(result, true, host.Values, null);
+		}
+
+		[TestMethod]
+		public void EnumeratorReturningAnArrayHasOneCurrentValue()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var host = new Host();
+			var iterator = Lua.GetEnumIteratorResult(new[] { host.Values }.GetEnumerator());
+			env["iter"] = iterator[0];
+			env["state"] = iterator[1];
+			TestResult(env.DoChunk("return iter(state, nil)", "iter.lua"), (object)host.Values);
+		}
+
 		public sealed class Entry
 		{
 			internal void Deconstruct(out int x, out int y) => (x, y) = (4, 5);
