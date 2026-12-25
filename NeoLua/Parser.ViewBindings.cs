@@ -12,15 +12,16 @@ namespace Neo.IronLua
 		private static Expression ExportValue(Expression value, bool writable)
 		{
 			var type = value.Type;
-			if (!type.GetInterfaces().Contains(typeof(IBoxable)))
+			var contracts = type.GetInterfaces();
+			if (!contracts.Contains(typeof(IBoxable)))
 				return Expression.Block(value, Lua.ThrowExpression(
 					$"Cannot convert ref struct '{type.Name}' to 'object'. Consider implementing 'IBoxable' on '{type.Name}'."));
 
 			// A ref struct cannot be cast to the interface. Use the actual
 			// implementation, including a private explicit implementation.
-			var name = writable ? nameof(IBoxable.BoxMutable) : nameof(IBoxable.Box);
-			var map = type.GetInterfaceMap(typeof(IBoxable));
-			var method = map.TargetMethods[Array.FindIndex(map.InterfaceMethods, m => m.Name == name)];
+			var mutable = writable && contracts.Contains(typeof(IBoxableMutable));
+			var map = type.GetInterfaceMap(mutable ? typeof(IBoxableMutable) : typeof(IBoxable));
+			var method = map.TargetMethods.Single();
 			Expression Invoke(Expression target)
 			{
 				var hook = Expression.Call(target, method);
@@ -37,7 +38,7 @@ namespace Neo.IronLua
 			}
 			else
 				call = Invoke(value);
-			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.RequireBox), null, call, Expression.Constant(writable));
+			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.RequireBox), null, call, Expression.Constant(mutable));
 		}
 
 		// Native views need no erased address. A Lua binding either holds a

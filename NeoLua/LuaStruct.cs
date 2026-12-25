@@ -76,7 +76,7 @@ namespace Neo.IronLua
 			=> MarkBox(RuntimeHelpers.GetObjectValue(current), type);
 
 		internal static object RequireBox(object result, bool writable)
-			=> result ?? throw new LuaRuntimeException($"IBoxable.{(writable ? nameof(IBoxable.BoxMutable) : nameof(IBoxable.Box))}() returned null.", null);
+			=> result ?? throw new LuaRuntimeException(writable ? "IBoxableMutable.BoxMutable() returned null." : "IBoxable.Box() returned null.", null);
 
 		// Explicit object conversion can see a snapshot already carried in an
 		// internal CLR box. Host objects and previously exported handles keep

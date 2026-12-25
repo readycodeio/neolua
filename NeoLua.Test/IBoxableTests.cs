@@ -11,15 +11,18 @@ namespace LuaDLR.Test
 	public class IBoxableTests
 	{
 		[TestMethod]
-		public void ContractRequiresTwoParameterlessBoxingMethods()
+		public void MutableContractExtendsTheSingleMethodBaseContract()
 		{
 			var contract = typeof(Lua).Assembly.GetType("Neo.IronLua.IBoxable");
 			Assert.IsNotNull(contract, "NeoLua must expose Neo.IronLua.IBoxable.");
 			Assert.IsTrue(contract.IsPublic && contract.IsInterface);
 
-			var methods = contract.GetMethods();
-			CollectionAssert.AreEquivalent(new[] { "Box", "BoxMutable" }, methods.Select(m => m.Name).ToArray());
-			foreach (var method in methods)
+			var mutable = typeof(Lua).Assembly.GetType("Neo.IronLua.IBoxableMutable");
+			Assert.IsNotNull(mutable);
+			Assert.IsTrue(mutable.IsPublic && mutable.IsInterface && contract.IsAssignableFrom(mutable));
+			Assert.AreEqual("Box", contract.GetMethods().Single().Name);
+			Assert.AreEqual("BoxMutable", mutable.GetMethods().Single().Name);
+			foreach (var method in contract.GetMethods().Concat(mutable.GetMethods()))
 			{
 				Assert.IsTrue(method.IsAbstract && !method.IsStatic && !method.IsGenericMethod);
 				Assert.AreEqual(0, method.GetParameters().Length);
@@ -27,7 +30,7 @@ namespace LuaDLR.Test
 			}
 		}
 
-		private struct Buffer(int[] data) : IBoxable
+		private struct Buffer(int[] data) : IBoxableMutable
 		{
 			public readonly object Box() => Array.AsReadOnly(data);
 			public readonly object BoxMutable() => data;
@@ -70,19 +73,19 @@ namespace LuaDLR.Test
 			Assert.ThrowsExactly<NotSupportedException>(() => boxMutable(new View(new object())));
 		}
 
-		private ref struct BufferView(ReadOnlyCollection<int> readOnly, int[] writable) : IBoxable
+		private ref struct BufferView(ReadOnlyCollection<int> readOnly, int[] writable) : IBoxableMutable
 		{
 			object IBoxable.Box() => readOnly;
-			object IBoxable.BoxMutable() => writable;
+			object IBoxableMutable.BoxMutable() => writable;
 		}
 
 		private delegate object BoxBuffer(BufferView view);
 
-		private ref struct MutableView : IBoxable
+		private ref struct MutableView : IBoxableMutable
 		{
 			public int Calls;
 			object IBoxable.Box() => ++Calls;
-			object IBoxable.BoxMutable() => ++Calls;
+			object IBoxableMutable.BoxMutable() => ++Calls;
 		}
 
 		private delegate LuaResult ExportViews(ref readonly MutableView read, ref MutableView write);
@@ -106,17 +109,16 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TypedCallsReachExplicitImplementationsWithoutBoxingTheView()
 		{
-			var map = typeof(BufferView).GetInterfaceMap(typeof(IBoxable));
 			var view = Expression.Parameter(typeof(BufferView));
-			BoxBuffer Compile(string name)
+			BoxBuffer Compile(Type contract)
 			{
-				int index = Array.FindIndex(map.InterfaceMethods, m => m.Name == name);
-				var call = Expression.Call(view, map.TargetMethods[index]);
+				var map = typeof(BufferView).GetInterfaceMap(contract);
+				var call = Expression.Call(view, map.TargetMethods.Single());
 				return Expression.Lambda<BoxBuffer>(call, view).Compile();
 			}
 
-			var box = Compile(nameof(IBoxable.Box));
-			var boxMutable = Compile(nameof(IBoxable.BoxMutable));
+			var box = Compile(typeof(IBoxable));
+			var boxMutable = Compile(typeof(IBoxableMutable));
 			var writable = new[] { 1 };
 			var readOnly = Array.AsReadOnly(writable);
 			var buffer = new BufferView(readOnly, writable);
