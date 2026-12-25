@@ -63,9 +63,22 @@ assert(require("prices") == prices)
 ```
 
 A loader can set `package.loaded[name]` itself and return `nil`. If no
-value is supplied, `require` caches `true`. The file search accepts
-semicolon-separated directories or templates such as `scripts/?.lua`.
-When several files match, NeoLua chooses the newest by modification time.
+value is supplied, `require` caches `true`.
+
+`require` tries the templates in `package.path` from left to right and
+uses the first readable file. With `package.path = "./?.lua"`,
+`require("util.tester")` loads `util/tester.lua`. The loader receives
+`"util.tester"` and the resolved filename. The keys in `package.preload`
+and `package.loaded` keep the dots. NeoLua also accepts an existing
+directory in `package.path` as shorthand for a `?.lua` template inside it.
+
+`package.searchpath(name, path [, sep [, rep]])` searches a
+semicolon-separated list of templates without loading a module. It
+replaces `sep` (default `"."`) in the name with `rep` (default platform
+directory separator), then inserts the result at each `?`. An empty
+`sep` leaves the name unchanged. It returns the first readable filename
+or `nil` and a message listing the paths it tried.
+
 The package library has no native C module loader or configurable
 `package.searchers` list.
 
