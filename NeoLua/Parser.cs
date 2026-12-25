@@ -195,10 +195,13 @@ namespace Neo.IronLua
 					Root.PossibleBorrows.Add(next);
 				if (Root.KnownBorrows.Contains(source))
 					Root.KnownBorrows.Add(next);
-				AddExpression(Expression.Assign(next, local));
 				// Move any live guard to the new slot. The prior binding is
 				// unreachable and must not inhibit a later ordinary yield.
-				AddExpression(Expression.Assign(local, Expression.Default(typeof(object))));
+				var move = Expression.Assign(next, local);
+				var clear = Expression.Assign(local, Expression.Default(typeof(object)));
+				AddExpression(move);
+				AddExpression(clear);
+				(Root.Rebindings ??= new()).Add((local, next, move, clear));
 			}
 
 			public void AddGoto(Token name)
@@ -657,6 +660,7 @@ namespace Neo.IronLua
 			internal LocalInference Inference { get; set; }
 			internal ParameterExpression Environment { get; set; }
 			internal HashSet<ParameterExpression> BorrowLocals { get; } = new();
+			internal List<(ParameterExpression Prior, ParameterExpression Next, Expression Move, Expression Clear)> Rebindings;
 			internal HashSet<ParameterExpression> Rebound { get; } = new();
 			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
@@ -1123,12 +1127,48 @@ namespace Neo.IronLua
 			var chunk = typeDelegate is null ?
 				Expression.Lambda(body, chunkName, parameters) :
 				Expression.Lambda(typeDelegate, body, chunkName, parameters);
+			if (globalScope.Rebindings != null)
+				chunk = (LambdaExpression)new MergeRebindings(globalScope).Visit(chunk);
 			// Infer proven value reads while the original member operations are
 			// visible. Address-taken locals always need their own storage.
 			chunk = globalScope.Inference?.Optimize(chunk, globalScope.References) ?? chunk;
 			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
 			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
 		} // func ParseChunk
+
+		// A later capture needs a separate binding, so the prior borrow
+		// cannot reach the closure. Once the whole function is available,
+		// coalesce unobserved splits before checking for typed local reads.
+		private sealed class MergeRebindings : DynamicExpressionVisitor
+		{
+			private readonly Dictionary<ParameterExpression, ParameterExpression> merged = new();
+			private readonly HashSet<Expression> transfers = new();
+
+			internal MergeRebindings(GlobalScope root)
+			{
+				foreach (var (prior, next, move, clear) in root.Rebindings)
+				{
+					if (root.Captures.Contains(next) || root.References?.Addressed.Contains(next) == true
+						|| root.References?.Addressed.Contains(prior) == true)
+						continue;
+					var local = merged.GetValueOrDefault(prior, prior);
+					merged.Add(next, local);
+					if (root.Rebound.Remove(next))
+						root.Rebound.Add(local);
+					transfers.Add(move);
+					transfers.Add(clear);
+				}
+			}
+
+			protected override Expression VisitBlock(BlockExpression node)
+				=> node.Update(node.Variables.Where(v => !merged.ContainsKey(v)), Visit(node.Expressions));
+
+			protected override Expression VisitParameter(ParameterExpression node)
+				=> merged.GetValueOrDefault(node, node);
+
+			protected override Expression VisitBinary(BinaryExpression node)
+				=> transfers.Contains(node) ? Expression.Default(node.Type) : base.VisitBinary(node);
+		}
 
 		private static string CreateNameFromFile(string fileName)
 		{
