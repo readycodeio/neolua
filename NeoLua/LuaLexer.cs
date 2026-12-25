@@ -737,6 +737,25 @@ namespace Neo.IronLua
 		private readonly IEnumerator<Token> tokenStream;
 
 		private readonly Token[] tokens = new Token[3];
+		private Queue<Token> pending;
+
+		// Look beyond the fixed lookahead without consuming tokens from the parser.
+		internal IEnumerable<Token> ReadAhead()
+		{
+			yield return LookAhead;
+			yield return LookAhead2;
+			pending ??= new Queue<Token>();
+			foreach (var token in pending)
+				yield return token;
+			while (true)
+			{
+				var token = NextTokenWithSkipRules();
+				pending.Enqueue(token);
+				if (token.Typ == LuaToken.Eof)
+					yield break;
+				yield return token;
+			}
+		}
 
 		#region -- Ctor/Dtor ----------------------------------------------------------
 
@@ -803,7 +822,7 @@ namespace Neo.IronLua
 
 				for (var i = 0; i < tokens.Length - 1; i++)
 					tokens[i] = tokens[i + 1];
-				tokens[tokens.Length - 1] = NextTokenWithSkipRules();
+				tokens[tokens.Length - 1] = pending != null && pending.TryDequeue(out var token) ? token : NextTokenWithSkipRules();
 			}
 		} // proc Next
 
