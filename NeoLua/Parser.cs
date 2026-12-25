@@ -1159,9 +1159,11 @@ namespace Neo.IronLua
 		{
 			private readonly Dictionary<ParameterExpression, ParameterExpression> merged = new();
 			private readonly HashSet<Expression> transfers = new();
+			private readonly GlobalScope root;
 
 			internal MergeRebindings(GlobalScope root)
 			{
+				this.root = root;
 				foreach (var (prior, next, move, clear) in root.Rebindings)
 				{
 					if (root.Captures.Contains(next) || root.References?.Addressed.Contains(next) == true
@@ -1183,7 +1185,14 @@ namespace Neo.IronLua
 				=> merged.GetValueOrDefault(node, node);
 
 			protected override Expression VisitBinary(BinaryExpression node)
-				=> transfers.Contains(node) ? Expression.Default(node.Type) : base.VisitBinary(node);
+			{
+				if (transfers.Contains(node))
+					return Expression.Default(node.Type);
+				var copy = (BinaryExpression)base.VisitBinary(node);
+				if (copy != node && root.ConversionInput(node) is Expression input)
+					root.RecordConversion(copy, Visit(input));
+				return copy;
+			}
 		}
 
 		private static string CreateNameFromFile(string fileName)
