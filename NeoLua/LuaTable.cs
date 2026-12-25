@@ -28,6 +28,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -1563,7 +1564,8 @@ namespace Neo.IronLua
 		private int freeTopIndex = -1;                            // Start of the free lists
 		private Stack<WeakReference<object>> spareCursors;
 
-		internal int ListSize;                                    // Positional constructor fields, including nils
+		internal int ListSize = -1;                               // Logical Lua array capacity for list constructors
+		private int spareHashSlots;
 		private int arrayLength = 0;                              // Current length of the array list
 		private int memberCount = 0;                              // Current length of the member list 
 
@@ -1586,7 +1588,7 @@ namespace Neo.IronLua
 			InitClass();
 
 			// Count all live entries, but only the contiguous prefix contributes to Length.
-			ListSize = values.Length;
+			ReserveList(values.Length, 1); // table.pack also reserves the "n" field.
 			arrayList = new object[NextArraySize(arrayList.Length, values.Length)];
 			for (var i = 0; i < values.Length; i++)
 			{
@@ -1733,6 +1735,8 @@ namespace Neo.IronLua
 
 			count++;
 			version++;
+			if (ListSize >= 0 && (key is not int index || index <= 0 || index > ListSize))
+				UseHashSlot();
 
 			return freeItemIndex;
 		} // func InsertValue
@@ -1874,7 +1878,8 @@ namespace Neo.IronLua
 		{
 			count = 0;
 			arrayLength = 0;
-			ListSize = 0;
+			ListSize = -1;
+			spareHashSlots = 0;
 			memberCount = 0;
 			freeTopIndex = -1;
 			spareCursors = null;
@@ -2181,6 +2186,10 @@ namespace Neo.IronLua
 							}
 						}
 					}
+
+					// CLR array storage may extend past the logical Lua array.
+					if (oldValue == null && ListSize >= 0 && index > ListSize)
+						UseHashSlot();
 				}
 			}
 			else if (arrayIndex == arrayLength && value != null) // enlarge array part
@@ -3692,7 +3701,6 @@ namespace Neo.IronLua
 				metaTable = metaTable,
 				arrayList = (object[])arrayList.Clone(),
 				arrayLength = arrayLength,
-				ListSize = ListSize,
 				memberCount = memberCount
 			};
 			foreach (var entry in entries)
@@ -3700,6 +3708,8 @@ namespace Neo.IronLua
 				if (entry.IsLive)
 					copy.InsertValue(entry.key, entry.hashCode, entry.value, entry.isMethod);
 			}
+			copy.ListSize = ListSize;
+			copy.spareHashSlots = spareHashSlots;
 			copy.count = count; // includes both array and hash entries
 			return copy;
 		}
@@ -3811,8 +3821,59 @@ namespace Neo.IronLua
 				: RawSequenceLength();
 		}
 
-		// Lua 5.4.9 starts its border search at the size reserved by a
-		// constructor. Explicit integer keys do not reserve list slots.
+		internal void ReserveList(int fields, int keyedFields)
+		{
+			ListSize = fields;
+			spareHashSlots = (int)BitOperations.RoundUpToPowerOf2((uint)keyedFields);
+		}
+
+		// Track logical capacity separately from CLR array storage. Only new
+		// keys exhausting the hash part can change the border search limit.
+		private void UseHashSlot()
+		{
+			if (spareHashSlots > 0)
+			{
+				spareHashSlots--;
+				return;
+			}
+
+			var used = count - classDefinition.Count;
+			if (used == arrayLength)
+			{
+				ListSize = (int)BitOperations.RoundUpToPowerOf2((uint)arrayLength);
+				return;
+			}
+
+			// Lua 5.4.9's rehash chooses the largest power of two for which
+			// more than half of the positive integer slots are occupied.
+			Span<int> bins = stackalloc int[31];
+			bins.Clear();
+			static int Bin(int index) => index == 1 ? 0 : BitOperations.Log2((uint)index - 1) + 1;
+			for (var i = 0; i < arrayList.Length; i++)
+				if (arrayList[i] != null && i < 1 << 30)
+					bins[Bin(i + 1)]++;
+			for (var i = classDefinition.Count; i < entries.Length; i++)
+				if (entries[i].key is int index && index > 0 && index <= 1 << 30)
+					bins[Bin(index)]++;
+
+			ListSize = 0;
+			var live = 0;
+			var hashKeys = used;
+			for (var i = 0; i < bins.Length; i++)
+			{
+				live += bins[i];
+				var capacity = 1 << i;
+				if (live > capacity / 2)
+				{
+					ListSize = capacity;
+					hashKeys = used - live;
+				}
+			}
+			spareHashSlots = (int)BitOperations.RoundUpToPowerOf2((uint)hashKeys) - hashKeys;
+		}
+
+		// Start at the current Lua array limit. Explicit integer keys do
+		// not reserve list slots when the table is constructed.
 		// Keep the contiguous prefix for CLR Length and dense fast paths.
 		internal int RawSequenceLength()
 		{

@@ -1306,21 +1306,18 @@ namespace Neo.IronLua
 		{
 			if (value is LuaResult r)
 			{
+				t.ListSize = startIndex - 1 + r.Count;
 				for (var i = 0; i < r.Count; i++)
 					t.SetArrayValue(startIndex++, r.Raw(i), true);
 			}
 			else if (value is LuaVarArg va)
 			{
+				t.ListSize = startIndex - 1 + va.Count;
 				for (var i = 1; i <= va.Count; i++)
 					t.SetArrayValue(startIndex++, va[i], true);
 			}
-			else
-			{
-				if (value != null)
-					t.SetArrayValue(startIndex, value, true);
-				startIndex++;
-			}
-			t.ListSize = startIndex - 1;
+			else if (value != null)
+				t.SetArrayValue(startIndex, value, true);
 			return t;
 		} // func RtTableSetObjects
 
