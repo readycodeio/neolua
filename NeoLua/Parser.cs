@@ -381,6 +381,8 @@ namespace Neo.IronLua
 			public virtual LuaDebugLevel EmitDebug => parent.EmitDebug;
 			/// <summary>Options</summary>
 			public virtual LuaCompileOptions Options => parent.Options;
+			/// <summary>Only a call argument can end with a type annotation.</summary>
+			public bool ParsingArgument { get; set; }
 			/// <summary>DebugInfo on expression level</summary>
 			public bool EmitExpressionDebug => (EmitDebug & LuaDebugLevel.Expression) != 0;
 			/// <summary>Return type of the current Lambda-Scope</summary>
@@ -730,15 +732,23 @@ namespace Neo.IronLua
 			public CallInfo CallInfo
 				=> callInfo.Value;
 
-			public bool HasReferences { get; private set; }
+			public bool RequiresDynamicBinding { get; private set; }
 			public int?[] Aliases { get; private set; }
+			public Type[] Annotations { get; private set; }
 
 			// Resolve local identity before debug information wraps the final argument.
-			public void ResolveReferences(Scope scope)
+			public void ResolveArguments(Scope scope, List<(int Index, Type Type)> annotations)
 			{
-				HasReferences = arguments.Exists(static arg => arg.Type == typeof(LuaReference));
-				if (HasReferences)
+				var hasReferences = arguments.Exists(static arg => arg.Type == typeof(LuaReference));
+				if (hasReferences)
 					Aliases = scope.FindAliases(arguments);
+				if (annotations != null)
+				{
+					Annotations = new Type[arguments.Count];
+					foreach (var (index, type) in annotations)
+						Annotations[index] = type;
+				}
+				RequiresDynamicBinding = hasReferences || annotations != null;
 			}
 
 			public void TrackViews(ref TemporaryViews views)
@@ -1660,7 +1670,7 @@ namespace Neo.IronLua
 		private static PrefixMemberInfo ParseSuffix(Scope scope, ILuaLexer code, PrefixMemberInfo info)
 		{
 			// suffix_opt ::= [ suffix ]
-			// suffix ::= { '[' exp ']'  | '.' Identifier | args | ':' Identifier args }
+			// suffix ::= { '[' exp ']' | '.' Identifier | args | ':' Identifier args | ':' signature }
 			// args ::= tablector | string | '(' explist ')'
 
 			while (true)
@@ -1695,7 +1705,20 @@ namespace Neo.IronLua
 						info.SetCall(scope, new ArgumentsList(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(object))));
 						break;
 
-					case LuaToken.Colon: // Method call
+					case LuaToken.Colon when code.LookAhead.Typ == LuaToken.KwFunction:
+						var target = info.GenerateGet(scope, InvokeResult.Object);
+						info.Position = code.Current;
+						code.Next(); // colon
+						var signature = ParseMethodSignature(scope, code);
+						var selected = LuaOverloadedMethod.SelectOverload(
+							ConvertExpression(scope.Runtime, info.Position, target, typeof(object)), signature, scope.Module);
+						info.Instance = MemberGetSandbox(scope, selected, target, null);
+						break;
+
+					case LuaToken.Colon: // Method call, or the end of an annotated argument.
+						if (scope.ParsingArgument && code.LookAhead.Typ == LuaToken.Identifier
+							&& code.LookAhead2.Typ is not (LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String))
+							return info;
 						code.Next();
 
 						// Read the method name after the colon.
@@ -1725,12 +1748,34 @@ namespace Neo.IronLua
 			}
 		} // func ParsePrefix
 
+		private static Type[] ParseMethodSignature(Scope scope, ILuaLexer code)
+		{
+			// signature ::= 'function' '(' [ ['ref'] type { ',' ['ref'] type } ] ')'
+			FetchToken(LuaToken.KwFunction, code);
+			FetchToken(LuaToken.BracketOpen, code);
+			if (FetchToken(LuaToken.BracketClose, code, true) != null)
+				return Type.EmptyTypes;
+
+			var types = new List<Type>();
+			do
+			{
+				var byRef = code.Current.Typ == LuaToken.Identifier && code.Current.Value == "ref" && code.LookAhead.Typ == LuaToken.Identifier;
+				if (byRef)
+					code.Next();
+				var type = ParseType(scope, code, true).Type;
+				types.Add(byRef ? type.MakeByRefType() : type);
+			} while (FetchToken(LuaToken.Comma, code, true) != null);
+			FetchToken(LuaToken.BracketClose, code);
+			return types.ToArray();
+		}
+
 		private static ArgumentsList ParseArgumentList(Scope scope, ILuaLexer code)
 		{
 			FetchToken(LuaToken.BracketOpen, code);
 
 			// exprArgumentList := '(' [ exprArg { , exprArg } ] ')'
 			var argumentsList = new ArgumentsList();
+			List<(int Index, Type Type)> annotations = null;
 			while (code.Current.Typ != LuaToken.BracketClose)
 			{
 				Token tName = null;
@@ -1744,7 +1789,17 @@ namespace Neo.IronLua
 				var tFirst = code.Current;
 				var expr = tFirst.Typ == LuaToken.Identifier && tFirst.Value == "ref" && code.LookAhead.Typ == LuaToken.Identifier
 					? ParseReferenceArgument(scope, code)
-					: ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug);
+					: ParseExpression(scope, code, InvokeResult.LuaResult, scope.EmitExpressionDebug, argument: true);
+
+				if (code.Current.Typ == LuaToken.Colon)
+				{
+					code.Next();
+					var position = code.Current;
+					var type = ParseType(scope, code, true).Type;
+					if (type.IsByRefLike)
+						throw ParseError(position, "Cannot use a scoped view as an argument annotation.");
+					(annotations ??= new List<(int, Type)>()).Add((argumentsList.Count, type));
+				}
 
 				if (tName is null)
 					argumentsList.AddPositionalArgument(tFirst, expr);
@@ -1755,7 +1810,7 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.Comma, code, true);
 			}
 			code.Next();
-			argumentsList.ResolveReferences(scope);
+			argumentsList.ResolveArguments(scope, annotations);
 			return argumentsList;
 		} // func ParseArgumentList
 
@@ -1796,11 +1851,14 @@ namespace Neo.IronLua
 			}
 		} // func ParseExpressionList
 
-		private static Expression ParseExpression(Scope scope, ILuaLexer code, InvokeResult result, bool isDebug)
+		private static Expression ParseExpression(Scope scope, ILuaLexer code, InvokeResult result, bool isDebug, bool argument = false)
 		{
 			var tStart = code.Current;
 			var doWrap = false;
+			var outerArgument = scope.ParsingArgument;
+			scope.ParsingArgument = argument;
 			var expr = ParseExpression(scope, code, result, ref doWrap);
+			scope.ParsingArgument = outerArgument;
 			if (doWrap && isDebug)
 				return WrapDebugInfo(true, false, tStart, code.Current, expr);
 			else

@@ -361,8 +361,8 @@ namespace LuaDLR.Test
 				g.dochunk("console.WriteLine('Hallo!');", "test");
 				dynamic wl = g.console.WriteLine;
 				Delegate dlg1 = wl[LuaType.GetType(typeof(string))];
-				Delegate dlg2 = g.dochunk("return console.WriteLine[clr.System.String]");
-				Delegate dlg3 = g.dochunk("return console.WriteLine[]");
+				Delegate dlg2 = g.dochunk("return console.WriteLine : function(clr.System.String)");
+				Delegate dlg3 = g.dochunk("return console.WriteLine : function()");
 				// C# dynamic indexing retains the original overload resolution.
 				Assert.AreEqual(((LuaOverloadedMethod)wl).GetMethod(false, typeof(string)).Method, dlg1.Method);
 				Assert.AreEqual(typeof(Console).GetMethod(nameof(Console.WriteLine), new[] { typeof(string) }), dlg2.Method);
@@ -379,8 +379,7 @@ namespace LuaDLR.Test
 				dynamic g = l.CreateEnvironment();
 				g.console = LuaType.GetType(typeof(Console));
 				g.dochunk("console.WriteLine('Hallo!');", "test");
-				g.dochunk("c = console.WriteLine[clr.System.String];");
-				//g.c = g.console.WriteLine[typeof(string)];
+				g.dochunk("c = console.WriteLine : function(clr.System.String);");
 				g.c("Hallo");
 				g.dochunk("c('Hallo!')");
 			}

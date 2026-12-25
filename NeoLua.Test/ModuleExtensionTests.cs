@@ -96,8 +96,8 @@ namespace LuaDLR.Test
 			var chunk = lua.CompileChunk($$"""
 				local x {{(typed ? ": LuaDLR.Test.ModuleExtensionTests.Receiver" : "")}} = receiver
 				local f = x.Choose
-				local ok = pcall(function() return f[clr.string]('a') end)
-				return x:Choose('a'), x.Choose('a'), f('a'), ok, f[clr.object]('b')
+				local ok = pcall(function() return f('a' : clr.string) end)
+				return x:Choose('a'), x.Choose('a'), f('a'), ok, f('b' : clr.object)
 				""", "choose.lua", null);
 			var own = Environment(lua, owner);
 			var other = Environment(lua, typeof(string).Assembly);
@@ -118,8 +118,8 @@ namespace LuaDLR.Test
 			var chunk = lua.CompileChunk($$"""
 				local x {{declaration}} = receiver
 				local direct, a = pcall(function() return x:FromInterface() end)
-				local exact, b = pcall(function() return x.FromInterface[]() end)
-				return direct, direct and a, exact, exact and b
+				local saved, b = pcall(function() local f = x.FromInterface; return f() end)
+				return direct, direct and a, saved, saved and b
 				""", "interface.lua", null);
 			TestResult(chunk.Run(Environment(lua, owner)), true, "interface", true, "interface");
 			TestResult(chunk.Run(Environment(lua, null)), false, false, false, false);
@@ -146,9 +146,9 @@ namespace LuaDLR.Test
 			using var lua = new Lua();
 			var chunk = lua.CompileChunk("""
 				local f = receiver.Hidden
-				local exact = pcall(function() return f[]() end)
+				local saved = pcall(function() return f() end)
 				local direct = pcall(function() return receiver:Hidden() end)
-				return exact, direct, receiver.Named ~= nil, receiver.Explicit ~= nil,
+				return saved, direct, receiver.Named ~= nil, receiver.Explicit ~= nil,
 					receiver.Protected, receiver.Private, receiver.Ordinary ~= nil
 				""", "hidden.lua", null);
 			TestResult(chunk.Run(Environment(lua, null)), false, false, false, false, null, null, false);

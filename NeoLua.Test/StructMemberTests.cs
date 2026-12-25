@@ -197,7 +197,7 @@ namespace LuaDLR.Test
 			env["c"] = LuaStruct.Box(new Counter { Value = 6 });
 			TestHelper.TestResult(env.DoChunk("""
 				local typed : LuaDLR.Test.StructMemberTests.ICounter = c
-				local read = typed.Read[]
+				local read = typed.Read
 				return c.Read, c.Reset, read()
 				""", "read.lua"), null, null, 6);
 		}

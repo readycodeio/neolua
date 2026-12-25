@@ -20,34 +20,40 @@ namespace Neo.IronLua
 		internal sealed class LocalInput : DynamicMetaObject
 		{
 			internal DynamicMetaObject Reference { get; }
+			internal System.Type Annotation { get; }
 
-			internal LocalInput(DynamicMetaObject input, DynamicMetaObject reference)
+			internal LocalInput(DynamicMetaObject input, DynamicMetaObject reference, System.Type annotation)
 				: base(input.Expression, input.Restrictions, input.Value)
-				=> Reference = reference;
+			{
+				Reference = reference;
+				Annotation = annotation;
+			}
 		}
 
 		private readonly int?[] aliases;
+		private readonly System.Type[] annotations;
 
-		internal LuaModuleBinder(CallSiteBinder binder, int?[] aliases = null)
+		internal LuaModuleBinder(CallSiteBinder binder, int?[] aliases = null, System.Type[] annotations = null)
 		{
 			Binder = binder;
 			this.aliases = aliases;
+			this.annotations = annotations;
 		}
 
-		internal static DynamicExpression Dynamic(Expression module, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null)
+		internal static DynamicExpression Dynamic(Expression module, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null, System.Type[] annotations = null)
 		{
 			if (module == null)
 			{
 				// Standalone lambdas need the same dispatch guard as module calls.
-				if (binder is not (InvokeBinder or InvokeMemberBinder) || !args.Any(a => a.Type == typeof(LuaReference)))
+				if (binder is not (InvokeBinder or InvokeMemberBinder) || annotations == null && !args.Any(a => a.Type == typeof(LuaReference)))
 					return Expression.Dynamic(binder, binder is ConvertBinder convert ? convert.Type : typeof(object), args);
 				module = Expression.Constant(null, typeof(Assembly));
 			}
-			// CallInfo equality ignores local identity. An aliasing site needs its
-			// own rules even if argument types, count and names all match.
-			var wrapped = aliases == null
+			// CallInfo equality ignores both local identity and explicit types.
+			// Keep these rules local to their call site.
+			var wrapped = aliases == null && annotations == null
 				? binders.GetValue(binder, b => new LuaModuleBinder(b))
-				: new LuaModuleBinder(binder, aliases);
+				: new LuaModuleBinder(binder, aliases, annotations);
 			return Expression.Dynamic(wrapped, wrapped.ReturnType, args.Append(module));
 		}
 
@@ -83,12 +89,24 @@ namespace Neo.IronLua
 				target = new DynamicMetaObject(target.Expression, target.Restrictions, target.Value);
 
 			var inputs = args[..^1];
-			if (aliases != null)
+			if (annotations != null || aliases != null)
 			{
-				var offset = inputs.Length - aliases.Length; // table calls prepend self
-				for (var i = 0; i < aliases.Length; i++)
-					if (aliases[i] is int index)
-						inputs[offset + i] = new LocalInput(inputs[offset + i], inputs[offset + index]);
+				var count = annotations?.Length ?? aliases.Length;
+				var offset = inputs.Length - count; // table calls prepend self
+				for (var i = 0; i < count; i++)
+				{
+					var annotation = annotations?[i];
+					if (annotation != null && !LuaMemberAccess.CanAccess(annotation, module))
+						return new DynamicMetaObject(Lua.ThrowExpression($"Argument type '{annotation}' is inaccessible."),
+							BindingRestrictions.GetInstanceRestriction(identity.Expression, module));
+					if (annotation != null && aliases?[i] == null)
+						inputs[offset + i] = new LocalInput(inputs[offset + i], null, annotation);
+				}
+				// Resolve aliases only after wrapping their source arguments.
+				if (aliases != null)
+					for (var i = 0; i < count; i++)
+						if (aliases[i] is int index)
+							inputs[offset + i] = new LocalInput(inputs[offset + i], inputs[offset + index], annotations?[i]);
 			}
 			var rule = binder.Bind(target, inputs);
 			var guard = BindingRestrictions.GetInstanceRestriction(identity.Expression, module);

@@ -51,13 +51,9 @@ namespace Neo.IronLua
 				var parameter = parameters[p];
 				var type = parameter.ParameterType;
 				// Marker matching happens before ranking. Compare the underlying
-				// element types, retaining the existing readonly-only fallback.
+				// element types for both writable and readonly parameters.
 				if (type.IsByRef)
-				{
-					if (references == null)
-						return null;
 					type = type.GetElementType();
-				}
 
 				var index = p;
 				if (p >= positional)
@@ -123,6 +119,11 @@ namespace Neo.IronLua
 			return new ClrOverload(declaration, member, targets, extension, expanded, defaults, parameters);
 		}
 
+		// Exact saved signatures have already matched every parameter. Reuse
+		// the ordinary tie breakers without conversions or params expansion.
+		internal static ClrOverload Exact(MethodInfo method, Type[] signature, bool extension)
+			=> new ClrOverload(method, method, signature, extension, false, false, method.GetParameters());
+
 		internal static MemberInfo Select(List<ClrOverload> applicable, Type[] arguments, Type receiver)
 		{
 			foreach (var candidate in applicable)
@@ -176,6 +177,22 @@ namespace Neo.IronLua
 				if (comparison != 0)
 					return comparison > 0;
 			}
+			// When the conversions tie, prefer passing by value over an
+			// implicit readonly borrow. Writable modifiers already match.
+			if (parameters.Length == other.parameters.Length)
+			{
+				var preferValue = false;
+				for (var i = 0; i < parameters.Length; i++)
+				{
+					if (parameters[i].ParameterType.IsByRef == other.parameters[i].ParameterType.IsByRef)
+						continue;
+					if (parameters[i].ParameterType.IsByRef)
+						return false;
+					preferValue = true;
+				}
+				if (preferValue)
+					return true;
+			}
 			if (defaults != other.defaults)
 				return !defaults;
 			return expanded && BetterTarget(parameters[^1].ParameterType, other.parameters[^1].ParameterType);
@@ -187,6 +204,10 @@ namespace Neo.IronLua
 			var original = type.IsConstructedGenericType
 				? type.GetGenericTypeDefinition().GetMemberWithSameMetadataDefinitionAs(declaration)
 				: declaration;
+			// Explicit type arguments may have substituted T before ranking.
+			// Compare the declarations so a concrete parameter still beats T.
+			if (original is MethodInfo { IsConstructedGenericMethod: true } closed)
+				original = closed.GetGenericMethodDefinition();
 			var declared = original is MethodBase method ? method.GetParameters() : ((PropertyInfo)original).GetIndexParameters();
 			return declared.Select(p => p.ParameterType).ToArray();
 		}
@@ -200,7 +221,7 @@ namespace Neo.IronLua
 			{
 				var a = left[i];
 				var b = right[i];
-				while (a.IsArray && b.IsArray && a.GetArrayRank() == b.GetArrayRank())
+				while (a.IsByRef && b.IsByRef || a.IsArray && b.IsArray && a.GetArrayRank() == b.GetArrayRank())
 				{
 					a = a.GetElementType();
 					b = b.GetElementType();

@@ -338,7 +338,8 @@ namespace Neo.IronLua
 							var typeParameters = mi.GetParameters();
 							// A cached delegate rule must use Invoke's names and passing
 							// modes even when the target method names its parameters differently.
-							if (typeParameters.Any(p => p.ParameterType.IsByRef))
+							if (typeParameters.Any(p => p.ParameterType.IsByRef) ||
+								args.Any(a => a is LuaModuleBinder.LocalInput { Annotation: not null }))
 								parameters = typeParameters;
 							else if (typeParameters.Length != methodParameters.Length)
 							{
