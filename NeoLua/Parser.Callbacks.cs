@@ -21,6 +21,7 @@ namespace Neo.IronLua
 					// Keep the delegate signature, but give Lua a writable dynamic
 					// binding. EnsureType also preserves the CLR snapshot boundary.
 					var local = scope.RegisterVariable(typeof(object), token.Value);
+					scope.RegisterCandidate(local);
 					scope.AddExpression(Expression.Assign(local, Lua.EnsureType(parameter, typeof(object))));
 				}
 				return parameter;
@@ -58,7 +59,7 @@ namespace Neo.IronLua
 				return null;
 			var expected = invoke.GetParameters();
 			if (expected.Any(p => !Supported(p.ParameterType)) ||
-				invoke.ReturnType.IsAssignableFrom(typeof(LuaResult)) && expected.All(p => !p.ParameterType.IsValueType))
+				invoke.ReturnType != typeof(object) && invoke.ReturnType.IsAssignableFrom(typeof(LuaResult)) && expected.All(p => !p.ParameterType.IsValueType))
 				return null;
 
 			// A dynamic argument could redirect a call to a derived overload.

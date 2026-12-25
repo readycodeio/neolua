@@ -392,6 +392,7 @@ namespace Neo.IronLua
 			/// <summary>Return type of the current Lambda-Scope</summary>
 			public virtual Type ReturnType => parent.ReturnType;
 			public virtual Type StructReturnType => parent.StructReturnType;
+			public virtual bool ReturnsCallbackObject => parent.ReturnsCallbackObject;
 			/// <summary></summary>
 			public ParameterExpression[] Variables => variables?.ToArray() ?? Array.Empty<ParameterExpression>();
 
@@ -534,6 +535,14 @@ namespace Neo.IronLua
 
 			public override Type ReturnType => returnLabel.Type;
 			public override Type StructReturnType => structReturnType;
+			public override bool ReturnsCallbackObject => objectCallback;
+			private bool objectCallback;
+
+			public void SetObjectCallback()
+			{
+				objectCallback = true;
+				ResetReturnLabel(typeof(object), Expression.Convert(Expression.Property(null, Lua.ResultEmptyPropertyInfo), typeof(object)));
+			}
 			private Type structReturnType;
 
 			public void SetLuaReturnType(Type type)
@@ -1130,7 +1139,16 @@ namespace Neo.IronLua
 
 			if (IsExpressionStart(code)) // there is a return value
 			{
-				if (scope.ReturnType == typeof(LuaResult))
+				if (scope.ReturnsCallbackObject)
+				{
+					var start = code.Current;
+					var values = ParseExpressionList(scope, code).ToArray();
+					// A CLR object[] is one value. Only a Lua result or varargs can expand.
+					var result = values.Length == 1 ? values[0] : GetLuaResultExpression(scope, start, values);
+					exprReturnValue = Expression.Call(typeof(LuaResult), nameof(LuaResult.ToCallbackObject), null,
+						Lua.EnsureType(result, typeof(object)));
+				}
+				else if (scope.ReturnType == typeof(LuaResult))
 				{
 					exprReturnValue = GetLuaResultExpression(scope, code.Current, ParseExpressionList(scope, code).ToArray());
 				}
@@ -1161,7 +1179,9 @@ namespace Neo.IronLua
 			}
 			else // use the default-value
 			{
-				if (scope.ReturnType == typeof(LuaResult))
+				if (scope.ReturnsCallbackObject)
+					exprReturnValue = Expression.Convert(Expression.Property(null, Lua.ResultEmptyPropertyInfo), typeof(object));
+				else if (scope.ReturnType == typeof(LuaResult))
 					exprReturnValue = Expression.Property(null, Lua.ResultEmptyPropertyInfo);
 				else if (scope.ReturnType.IsArray)
 					exprReturnValue = Expression.NewArrayInit(scope.ReturnType.GetElementType());
@@ -2863,7 +2883,6 @@ namespace Neo.IronLua
 			}
 			FetchToken(LuaToken.BracketClose, code);
 
-			var inferredValue = false;
 			if (callbackSignature != null)
 			{
 				var expected = callbackSignature.Parameters;
@@ -2877,16 +2896,14 @@ namespace Neo.IronLua
 					{
 						var type = expected[index].ParameterType;
 						if (type.IsValueType)
-						{
 							parameters[index] = callbackSignature.Register(scope, index, token);
-							inferredValue = true;
-						}
 					}
 				}
 			}
 
 			// An action discards the Lua result after evaluating every return expression.
 			var discardResult = false;
+			var objectCallback = callbackSignature?.ReturnType == typeof(object);
 			if (code.Current.Typ == LuaToken.Colon)
 			{
 				var t = code.Current;
@@ -2894,13 +2911,15 @@ namespace Neo.IronLua
 				var typeResult = ParseType(scope, code, true);
 				if (typeResult.Type.IsByRefLike)
 					throw ParseError(t, "Cannot return a scoped view from a Lua function.");
-				scope.SetLuaReturnType(typeResult);
+				if (objectCallback && typeResult == typeof(object))
+					scope.SetObjectCallback();
+				else
+					scope.SetLuaReturnType(typeResult);
 			}
-			// Preserve covariance for an already compatible LuaResult delegate.
-			// A newly inferred value parameter can use the normal CLR object return.
+			else if (objectCallback)
+				scope.SetObjectCallback();
 			else if (callbackSignature != null && callbackSignature.ReturnType != typeof(void) &&
-				(!callbackSignature.ReturnType.IsAssignableFrom(typeof(LuaResult)) ||
-					inferredValue && callbackSignature.ReturnType == typeof(object)))
+				!callbackSignature.ReturnType.IsAssignableFrom(typeof(LuaResult)))
 				scope.SetLuaReturnType(callbackSignature.ReturnType);
 			else
 			{

@@ -11,7 +11,12 @@ namespace LuaDLR.Test
 		public sealed class Host
 		{
 			public int Cell = 4;
-			public string Any(Func<int, object> map) => map(5)?.GetType().Name;
+			public string Any(Func<int, object> map) => map(5) switch
+			{
+				LuaResult values => $"{values.Count}:{string.Join(":", values.Values)}",
+				null => "nil",
+				var value => value.GetType().Name
+			};
 			public static int StaticMap(Func<int, int> map) => map(4);
 			public int Edit(int delta, Func<View, int, int> edit) => edit(new View(ref Cell), delta);
 			public int Map(Func<int, int> map) => map(7);
@@ -185,14 +190,30 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		[DataRow("function(n)", "Int32")]
-		[DataRow("function(n : int) : object", "Int32")]
-		[DataRow("function(n : int)", "LuaResult")]
-		public void ObjectReturnUsesTheClrValueOnlyWhenANewParameterBindingIsRequired(string signature, string expected)
+		[DataRow("function(n)")]
+		[DataRow("function(n : int) : object")]
+		[DataRow("function(n : int)")]
+		public void ObjectCallbackReturnsSingleValue(string signature)
 		{
 			using var lua = new Lua();
 			var run = lua.CreateLambda<Func<Host, string>>("object",
 				$"return host:Any({signature} return n end)", "host");
+			Assert.AreEqual("Int32", run(new Host()));
+		}
+
+		[TestMethod]
+		[DataRow("function(n) return n, nil, n end", "3:5::5")]
+		[DataRow("function(n : int) : object return n, nil, n end", "3:5::5")]
+		[DataRow("function(n) return nil end", "nil")]
+		[DataRow("function(n) return end", "0:")]
+		[DataRow("function(n) end", "0:")]
+		[DataRow("function(n) local function other() return n, n end return other() end", "2:5:5")]
+		[DataRow("function(n) local function other() return n end return other() end", "Int32")]
+		public void ObjectCallbackUsesActualResultCount(string function, string expected)
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, string>>("object",
+				$"return host:Any({function})", "host");
 			Assert.AreEqual(expected, run(new Host()));
 		}
 
