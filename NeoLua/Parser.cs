@@ -391,7 +391,13 @@ namespace Neo.IronLua
 				=> (Root.References ??= new ReferenceLocals(Root)).Address(local, GetStructType(local) ?? local.Type);
 
 			public void RegisterCandidate(ParameterExpression local)
-				=> (Root.Inference ??= new LocalInference()).Register(local);
+			{
+				// Only the optimization pass is optional. Binding a view, a delegate
+				// or an address-taken local still needs its normal storage rules.
+				var root = Root;
+				if (root.Options.EnableLocalInference)
+					(root.Inference ??= new LocalInference()).Register(local);
+			}
 
 			public Expression ConversionInput(BinaryExpression assignment)
 				=> Root.AssignmentInputs?.GetValueOrDefault(assignment);
