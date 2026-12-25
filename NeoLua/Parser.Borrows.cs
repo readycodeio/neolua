@@ -22,14 +22,10 @@ namespace Neo.IronLua
 			internal BorrowLowering(GlobalScope root, LambdaExpression chunk)
 			{
 				this.root = root;
-				// A backedge can read a location before its first assignment in
-				// tree order. Preallocate unless every origin is an ordinary value.
-				if (root.Rebound.Count == 0)
-					return;
-				var ordinary = new OrdinaryCopies(root).Analyze(chunk);
-				foreach (var local in root.Rebound)
-					if (!root.Captures.Contains(local) && !ordinary.Contains(local))
-						storage.Add(local, Expression.Variable(typeof(LuaBorrow), "#borrow"));
+				// A backedge can read a location before its first rebinding in
+				// tree order. Reserve storage at the declaration even for nil.
+				if (root.Rebound.Count != 0)
+					root.Rebound.ExceptWith(new OrdinaryCopies(root).Analyze(chunk));
 			}
 
 			// A cycle of local copies (including parallel assignment temporaries)
@@ -201,7 +197,8 @@ namespace Neo.IronLua
 				var input = root.ConversionInput(node);
 				var right = Visit(input ?? node.Right);
 				var value = Slot(right);
-				if (value == null && !storage.ContainsKey(local))
+				var hasSlot = storage.TryGetValue(local, out var slot);
+				if (value == null && !hasSlot && !root.Rebound.Contains(local))
 					return input == null ? node.Update(local, node.Conversion, right) : node.Update(local, node.Conversion, Visit(node.Right));
 
 				Expression Ordinary(Expression expression)
@@ -216,8 +213,14 @@ namespace Neo.IronLua
 				if (!root.BorrowLocals.Contains(local) && local.Name != null)
 					return Ordinary(right);
 
-				if (!storage.TryGetValue(local, out var slot))
+				// The first store in tree order is the declaration, even when
+				// that declaration runs repeatedly. Only subsequent user stores
+				// must match the current view. Transfers clear the old slot.
+				if (!hasSlot)
 					storage.Add(local, slot = Expression.Variable(typeof(LuaBorrow), "#borrow"));
+				var rebind = hasSlot && root.BorrowLocals.Contains(local) && node.Right != Scope.ClearBinding && !root.Declared.ContainsKey(local);
+				if (rebind && value == null)
+					value = Value(right);
 				var temp = Expression.Variable(typeof(LuaBorrow));
 				var clear = Assign(slot, Expression.Default(typeof(LuaBorrow)));
 				Expression OrdinaryStore(Expression expr)
@@ -228,16 +231,20 @@ namespace Neo.IronLua
 				if (value == null)
 					return OrdinaryStore(right);
 
-				Expression bind = Assign(slot, root.BorrowLocals.Contains(local) && scopeDepth > destination
-					? Call(nameof(LuaBorrow.Outer), temp, Expression.Constant(destination)) : temp);
+				Expression sourceSlot = temp;
+				if (root.BorrowLocals.Contains(local) && scopeDepth > destination)
+					sourceSlot = Call(nameof(LuaBorrow.Outer), temp, Expression.Constant(destination));
+				Expression bind = Assign(slot, rebind ? temp : sourceSlot);
 				if (root.Declared.TryGetValue(local, out var declared))
 					bind = Expression.IfThenElse(Expression.Equal(Expression.Field(Expression.Convert(Tag(temp), typeof(LuaBorrow.Shape)),
 						nameof(LuaBorrow.Shape.Type)), Expression.Constant(declared, typeof(Type))), bind,
 						Lua.ThrowExpression("Incompatible scoped borrow type.", typeof(void)));
-				return Expression.Block(new[] { temp }, Expression.Assign(temp, value),
-					Expression.Condition(Live(temp),
-						Expression.Block(bind, Expression.Default(local.Type)),
-						OrdinaryStore(Wrap(temp, right.Type))));
+				Expression store = Expression.Condition(Live(temp),
+					Expression.Block(bind, Expression.Default(local.Type)),
+					OrdinaryStore(Wrap(temp, right.Type)));
+				if (rebind)
+					store = Expression.Block(Call(nameof(LuaBorrow.CheckRebind), slot, sourceSlot), store);
+				return Expression.Block(new[] { temp }, Expression.Assign(temp, value), store);
 			}
 
 			protected override Expression VisitConditional(ConditionalExpression node)

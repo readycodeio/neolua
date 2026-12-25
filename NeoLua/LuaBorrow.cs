@@ -84,6 +84,16 @@ namespace Neo.IronLua
 			=> slot.Tag is Shape shape && shape.Type.IsByRefLike && shape.ScopeDepth > destination
 				? throw new LuaRuntimeException("Cannot store a scoped view in an outer local.", null) : slot;
 
+		// Only native tokens constrain subsequent writes. Ordinary managed
+		// locations can still replace ordinary Lua values and vice versa.
+		private Type ViewType => Tag is Shape shape && shape.Type.IsByRefLike ? shape.Type : null;
+
+		internal static void CheckRebind(LuaBorrow target, LuaBorrow source)
+		{
+			if (target.ViewType != source.ViewType)
+				throw new LuaRuntimeException("Cannot assign a scoped view unless both values are views of the same type.", null);
+		}
+
 		internal static object Capture(LuaBorrow slot)
 			=> slot.Live ? throw new LuaRuntimeException("Cannot capture a scoped borrow.", null) : slot.Tag;
 
