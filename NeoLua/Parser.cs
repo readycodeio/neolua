@@ -665,6 +665,7 @@ namespace Neo.IronLua
 			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
 			internal HashSet<ParameterExpression> Captures { get; } = new();
 			internal Dictionary<ParameterExpression, Type> Declared { get; } = new();
+			internal bool HasViewAccess { get; set; }
 			internal bool HasViewReceivers { get; set; }
 			internal HashSet<Expression> Iterators { get; } = new();
 			internal HashSet<Expression> KnownBorrows { get; } = new();
@@ -1148,7 +1149,8 @@ namespace Neo.IronLua
 			if (globalScope.HasViewReceivers)
 				chunk = (LambdaExpression)new ViewBindings(globalScope.Iterators).Visit(chunk);
 			chunk = (LambdaExpression)new BorrowLowering(globalScope).Visit(chunk);
-			return (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
+			chunk = (LambdaExpression)(globalScope.References?.Visit(chunk) ?? chunk);
+			return globalScope.HasViewAccess ? (LambdaExpression)new ViewCompiler().Visit(chunk) : chunk;
 		} // func ParseChunk
 
 		// A later capture needs a separate binding, so the prior borrow
@@ -1477,7 +1479,7 @@ namespace Neo.IronLua
 
 			// A callback may be parsed before the first ref use. Remember the
 			// original input when a typed assignment could coerce it.
-			if (declared != null || (local.Type != typeof(object) && !local.Type.IsByRefLike && local.Type != input.Type))
+			if (declared != null || (local.Type != typeof(object) && local.Type != input.Type))
 				scope.RecordConversion(assignment, input);
 			return assignment;
 		}
