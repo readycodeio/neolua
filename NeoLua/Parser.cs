@@ -660,6 +660,7 @@ namespace Neo.IronLua
 			internal LocalInference Inference { get; set; }
 			internal ParameterExpression Environment { get; set; }
 			internal HashSet<ParameterExpression> BorrowLocals { get; } = new();
+			internal HashSet<ParameterExpression> ObjectLocals { get; } = new();
 			internal List<(ParameterExpression Prior, ParameterExpression Next, Expression Move, Expression Clear)> Rebindings;
 			internal HashSet<ParameterExpression> Rebound { get; } = new();
 			internal HashSet<ParameterExpression> PossibleBorrows { get; } = new();
@@ -1468,6 +1469,21 @@ namespace Neo.IronLua
 				Expression.Condition(Expression.TypeIs(value, declared), value, converted));
 		}
 
+		// Only a requested object conversion may export a view or borrow.
+		// Ordinary Lua transport, CLR argument checks and captures stay separate.
+		private static Expression ExplicitObject(Scope scope, Token token, Expression input)
+		{
+			if (input.Type.IsByRefLike)
+			{
+				scope.Root.HasViewReceivers = true;
+				return new ViewRegion(input, requested: typeof(object));
+			}
+			if (input.Type.IsValueType && typeof(IBoxable).IsAssignableFrom(input.Type))
+				return ExportValue(input, false);
+			var value = ConvertExpression(scope, token, input, typeof(object));
+			return Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Export), null, value);
+		}
+
 		private static Expression AssignLocal(Scope scope, Token token, ParameterExpression local, Expression input)
 		{
 			if (scope.IsConstLocal(local))
@@ -1485,6 +1501,7 @@ namespace Neo.IronLua
 			}
 			var assignment = Expression.Assign(local, declared != null
 				? CheckStructType(scope, token, input, declared)
+				: scope.Root.ObjectLocals.Contains(local) ? ExplicitObject(scope, token, input)
 				: ConvertExpression(scope, token, input, local.Type));
 
 			// A callback may be parsed before the first ref use. Remember the
@@ -1509,6 +1526,8 @@ namespace Neo.IronLua
 					ParseIdentifierAndType(scope, code, out var tVar, out var typeVar);
 
 					var exprVar = scope.CreateLocal(typeVar, tVar.Value);
+					if (!infer && typeVar == typeof(object))
+						scope.Root.ObjectLocals.Add(exprVar);
 					var isConst = false;
 					if (code.Current.Typ == LuaToken.Lower)
 					{
@@ -1655,9 +1674,13 @@ namespace Neo.IronLua
 						}
 
 						// Lua 5.4.9 stores right to left. Declarations still initialize in order.
+						var hasObjectStore = false;
 						for (var n = 0; n < prefixes.Count; n++)
 						{
 							var i = isLocal ? n : prefixes.Count - 1 - n;
+							if (prefixes[i] is { Instance: ParameterExpression local, Member: null, Indices: null }
+								&& scope.Root.ObjectLocals.Contains(local))
+								hasObjectStore = true;
 							Expression value;
 							if (i >= last && (tail.Type == typeof(LuaResult) || tail.Type == typeof(LuaVarArg)))
 								value = GetResultExpression(scope.Runtime, code.Current, tail, i - last);
@@ -1675,7 +1698,16 @@ namespace Neo.IronLua
 							GuardViewSuffix(assignExprs, firstView + 1);
 						if (prefixes.Any(p => p.Instance is ParameterExpression && p.Member == null && p.Indices == null))
 							(scope.Root.AssignmentTemps ??= new()).UnionWith(assignTempVars);
-						scope.AddExpression(Expression.Block(assignTempVars, assignExprs));
+						Expression assignment = Expression.Block(assignTempVars, assignExprs);
+						// A temporary may be the only storage for a dynamic view.
+						// Keep it typed through the stores, even when no destination
+						// local itself needs a borrow slot.
+						if (hasObjectStore)
+						{
+							scope.Root.HasViewAccess = true;
+							assignment = new ViewRegion(assignment, operation: true);
+						}
+						scope.AddExpression(assignment);
 
 						#endregion
 					}
@@ -2435,7 +2467,7 @@ namespace Neo.IronLua
 
 			FetchToken(LuaToken.BracketClose, code);
 
-			return ConvertExpression(scope, t, expr, luaType);
+			return luaType.Type == typeof(object) ? ExplicitObject(scope, t, expr) : ConvertExpression(scope, t, expr, luaType);
 		} // func ParsePrefixCast
 
 		private static void ParseIdentifierAndType(Scope scope, ILuaLexer code, out Token tokenName, out Type type)
@@ -2783,12 +2815,16 @@ namespace Neo.IronLua
 					loopStep = Expression.Constant(Lua.RtConvertValue(1, loopStart.Type));
 
 				var loopScope = new LoopScope(scope);
-				var loopVarParameter = loopScope.RegisterVariable(typeLoopVar == typeof(object) ? LuaEmit.LiftType(LuaEmit.LiftType(loopStart.Type, loopEnd.Type), loopStep.Type) : typeLoopVar, tLoopVar.Value);
+				var counterType = typeLoopVar == typeof(object)
+					? LuaEmit.LiftType(LuaEmit.LiftType(loopStart.Type, loopEnd.Type), loopStep.Type) : typeLoopVar;
+				var loopVarParameter = loopScope.RegisterVariable(inferLoopVar ? counterType : typeLoopVar, tLoopVar.Value);
+				if (!inferLoopVar && typeLoopVar == typeof(object))
+					scope.Root.ObjectLocals.Add(loopVarParameter);
 
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
-				scope.AddExpression(GenerateForLoop(loopScope, tLoopVar, loopVarParameter, loopStart, loopEnd, loopStep));
+				scope.AddExpression(GenerateForLoop(loopScope, tLoopVar, loopVarParameter, counterType, loopStart, loopEnd, loopStep));
 			}
 			else
 			{
@@ -2797,12 +2833,13 @@ namespace Neo.IronLua
 				// The iterator state outlives each individual loop body.
 				var iteratorScope = new Scope(scope);
 				var loopScope = new LoopScope(iteratorScope);
-				var names = new List<(Token Name, Type Type)> { (tLoopVar, typeLoopVar) };
+				var names = new List<(Token Name, Type Type, bool Infer)> { (tLoopVar, typeLoopVar, inferLoopVar) };
 				while (code.Current.Typ == LuaToken.Comma)
 				{
 					code.Next();
+					var infer = code.LookAhead.Typ != LuaToken.Colon;
 					ParseIdentifierAndType(scope, code, out tLoopVar, out typeLoopVar);
-					names.Add((tLoopVar, typeLoopVar));
+					names.Add((tLoopVar, typeLoopVar, infer));
 				}
 
 				// Keep CLR arrays intact. StartForLoop expands actual Lua result lists.
@@ -2813,8 +2850,15 @@ namespace Neo.IronLua
 				var iteration = names.Count == 1 && explist.Length == 1
 					? TypedIteration.TryCreate(scope, explist[0]) : null;
 				if (inferLoopVar && iteration?.Current.Type.IsByRefLike == true)
-					names[0] = (tLoopVar, iteration.Current.Type);
-				var loopVars = names.Select(v => loopScope.RegisterVariable(loopScope.CreateLocal(v.Type, v.Name.Value))).ToList();
+					names[0] = (tLoopVar, iteration.Current.Type, true);
+				var loopVars = new List<ParameterExpression>(names.Count);
+				foreach (var (name, type, infer) in names)
+				{
+					var local = loopScope.RegisterVariable(loopScope.CreateLocal(type, name.Value));
+					if (!infer && type == typeof(object))
+						scope.Root.ObjectLocals.Add(local);
+					loopVars.Add(local);
+				}
 
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);
@@ -2825,18 +2869,21 @@ namespace Neo.IronLua
 			}
 		} // func ParseForLoop
 
-		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, ParameterExpression loopVar, Expression loopStart, Expression loopEnd, Expression loopStep)
+		private static Expression GenerateForLoop(LoopScope loopScope, Token tStart, ParameterExpression loopVar, Type counterType, Expression loopStart, Expression loopEnd, Expression loopStep)
 		{
 			const string csVar = "#var";
 			const string csEnd = "#end";
 			const string csStep = "#step";
-			var internLoopVar = Expression.Variable(loopVar.Type, csVar);
+			var internLoopVar = Expression.Variable(counterType, csVar);
 			var endVar = Expression.Variable(loopEnd.Type, csEnd);
 			var stepVar = Expression.Variable(loopStep.Type, csStep);
 			var labelLoop = Expression.Label("#loop");
 
-			// Initialize the visible loop variable on each iteration.
-			loopScope.InsertExpression(0, Expression.Assign(loopVar, internLoopVar));
+			// Replacing an explicitly object-typed local never changes the
+			// numeric type or the current value of the private counter.
+			loopScope.InsertExpression(0, loopScope.Root.ObjectLocals.Contains(loopVar)
+				? AssignLocal(loopScope, tStart, loopVar, internLoopVar)
+				: Expression.Assign(loopVar, internLoopVar));
 
 			// Build the loop block.
 			return Expression.Block(new ParameterExpression[] { internLoopVar, endVar, stepVar },

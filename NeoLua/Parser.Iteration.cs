@@ -92,6 +92,8 @@ namespace Neo.IronLua
 			{
 				// Keep object aliases intact. Only a fresh value from a typed element
 				// read can become an immutable snapshot. Preserve annotation conversions.
+				if (scope.Root.ObjectLocals.Contains(local))
+					return AssignLocal(scope, token, local, Current);
 				if (local.Type == typeof(object) && scope.GetStructType(local) == null)
 					return Expression.Assign(local, Lua.EnsureType(Current, typeof(object)));
 				return AssignLocal(scope, token, local, local.Type == Current.Type || Current.Type.IsByRefLike
@@ -162,6 +164,8 @@ namespace Neo.IronLua
 					this.scope = scope;
 					this.original = original;
 					Local = Expression.Variable(original.Type, original.Name);
+					if (scope.Root.ObjectLocals.Contains(original))
+						scope.Root.ObjectLocals.Add(Local);
 				}
 
 				protected override Expression VisitBinary(BinaryExpression node)

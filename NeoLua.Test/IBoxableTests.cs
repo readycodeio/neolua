@@ -78,6 +78,31 @@ namespace LuaDLR.Test
 
 		private delegate object BoxBuffer(BufferView view);
 
+		private ref struct MutableView : IBoxable
+		{
+			public int Calls;
+			object IBoxable.Box() => ++Calls;
+			object IBoxable.BoxMutable() => ++Calls;
+		}
+
+		private delegate LuaResult ExportViews(ref readonly MutableView read, ref MutableView write);
+
+		[TestMethod]
+		public void ExplicitObjectConversionProtectsReadonlyStorageButUsesTheWritableAddress()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<ExportViews>("views", """
+				local first : object = read
+				local second : object = write
+				return first, second
+				""");
+			var read = new MutableView { Calls = 2 };
+			var write = new MutableView { Calls = 5 };
+			CollectionAssert.AreEqual(new object[] { 3, 6 }, run(in read, ref write).Values);
+			Assert.AreEqual(2, read.Calls);
+			Assert.AreEqual(6, write.Calls);
+		}
+
 		[TestMethod]
 		public void TypedCallsReachExplicitImplementationsWithoutBoxingTheView()
 		{

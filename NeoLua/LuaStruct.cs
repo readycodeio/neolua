@@ -75,6 +75,16 @@ namespace Neo.IronLua
 		internal static object Element(object current, Type type)
 			=> MarkBox(RuntimeHelpers.GetObjectValue(current), type);
 
+		internal static object RequireBox(object result, bool writable)
+			=> result ?? throw new LuaRuntimeException($"IBoxable.{(writable ? nameof(IBoxable.BoxMutable) : nameof(IBoxable.Box))}() returned null.", null);
+
+		// Explicit object conversion can see a snapshot already carried in an
+		// internal CLR box. Host objects and previously exported handles keep
+		// their identity. A non-readonly hook must not mutate the snapshot.
+		internal static object Export(object value)
+			=> value is IBoxable && IsSnapshot(value)
+				? RequireBox(((IBoxable)RuntimeHelpers.GetObjectValue(value)).Box(), false) : value;
+
 		internal static object Box<T>(T value)
 			=> MarkBox(value, typeof(T));
 

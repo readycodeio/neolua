@@ -9,19 +9,25 @@ namespace Neo.IronLua
 	// The DLR sees only Tag. Only the typed plan receives the slot itself.
 	internal readonly ref struct LuaBorrow
 	{
+		internal delegate object BoxLocation(LuaBorrow slot);
+
 		internal sealed class Shape
 		{
 			internal readonly Type Type;
 			internal readonly bool Writable;
 			internal readonly int ScopeDepth;
-			internal Shape(Type type, bool writable, int scopeDepth = 0)
-				=> (Type, Writable, ScopeDepth) = (type, writable, scopeDepth);
+			internal readonly BoxLocation Export;
+			internal Shape(Type type, bool writable, int scopeDepth = 0, BoxLocation export = null)
+				=> (Type, Writable, ScopeDepth, Export) = (type, writable, scopeDepth, export);
 		}
 
 		private static class Shapes<T>
 		{
-			internal static readonly Shape Mutable = new(typeof(T), true);
-			internal static readonly Shape Readonly = new(typeof(T), false);
+			private static readonly BoxLocation export = typeof(IBoxable).IsAssignableFrom(typeof(T))
+				? typeof(LuaBorrow).GetMethod(nameof(ExportLocation), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+					.MakeGenericMethod(typeof(T)).CreateDelegate<BoxLocation>() : null;
+			internal static readonly Shape Mutable = new(typeof(T), true, export: export);
+			internal static readonly Shape Readonly = new(typeof(T), false, export: export);
 		}
 
 		// Exactly one GC-tracked interior reference. The byte is an erased
@@ -71,6 +77,26 @@ namespace Neo.IronLua
 		internal static bool Same(LuaBorrow a, LuaBorrow b)
 			=> a.Tag is Shape left && b.Tag is Shape right && left.Type == right.Type
 				&& Unsafe.AreSame(ref MemoryMarshal.GetReference(a.address), ref MemoryMarshal.GetReference(b.address));
+
+		// Only the writable hook receives the actual writable address.
+		private static object ExportLocation<T>(LuaBorrow slot) where T : struct, IBoxable
+		{
+			var writable = ((Shape)slot.Tag).Writable;
+			// A direct conversion can consume the location without ever
+			// assigning it to a local that would guard its lifetime.
+			LuaThread.EnterViewScope();
+			try
+			{
+				return LuaStruct.RequireBox(writable ? Address<T>(slot, true).BoxMutable() : Read<T>(slot).Box(), writable);
+			}
+			finally
+			{
+				LuaThread.LeaveViewScope();
+			}
+		}
+
+		internal static object Export(LuaBorrow slot)
+			=> slot.Tag is Shape { Export: BoxLocation box } ? box(slot) : LuaStruct.Export(Object(slot));
 
 		internal static object Object(LuaBorrow slot)
 			=> slot.Live ? throw new LuaRuntimeException(slot.Tag is Shape shape && shape.Type.IsByRefLike

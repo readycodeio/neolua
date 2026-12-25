@@ -130,11 +130,13 @@ namespace Neo.IronLua
 					if (region.Requested != null)
 					{
 						var slot = Expression.Variable(typeof(LuaBorrow));
-						Expression result = Lua.ThrowExpression("A scoped view requires a matching typed value.", region.Type);
+						var export = region.Requested == typeof(object);
+						Expression result = export ? Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Export), null, slot)
+							: Lua.ThrowExpression("A scoped view requires a matching typed value.", region.Type);
 						for (int i = 0; i < views.Length; i++)
-							if (views[i].Type == region.Type)
+							if (export || views[i].Type == region.Type)
 								result = Expression.Condition(Expression.ReferenceEqual(Expression.Field(slot, nameof(LuaBorrow.Tag)),
-									Expression.Constant(tokens[i])), views[i], result);
+									Expression.Constant(tokens[i])), export ? ExportValue(views[i], false) : views[i], result);
 						body = Expression.Block(new[] { slot }, Expression.Assign(slot, body), result);
 					}
 					if (!used.Contains(exit))
