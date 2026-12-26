@@ -41,6 +41,7 @@ namespace Neo.IronLua
 	{
 		Callable,    // name() or name : function(...)
 		Value,       // name
+		SingleValue, // name used in a single-value context
 		Indexed,     // name[...]
 		IndexedCall  // name[...]() or name[...] : function(...)
 	}
@@ -2039,6 +2040,13 @@ namespace Neo.IronLua
 
 		private static readonly CallInfo noArguments = new(0);
 
+		// Select at the call boundary only. An ordinary field, property or table
+		// entry holding a LuaResult remains an indexable result list.
+		internal static Expression SinglePropertyResult(Expression value, Type returnType)
+			=> returnType == typeof(object) || typeof(ILuaValues).IsAssignableFrom(returnType)
+				? Expression.Call(typeof(LuaResult), nameof(LuaResult.GetObject), null, Lua.EnsureType(value, typeof(object)))
+				: value;
+
 		private static bool IsPropertyMethod(MethodInfo method)
 			=> method.ReturnType != typeof(void) && method.GetParameters().Length == 0
 				&& method.IsDefined(typeof(LuaPropertyAttribute), inherit: true);
@@ -2083,7 +2091,7 @@ namespace Neo.IronLua
 					if (readMode != LuaMemberRead.Callable)
 					{
 						var methods = overloads ?? new[] { methodInfo };
-						if (readMode != LuaMemberRead.Value && methods.Any(m => m.IsGenericMethodDefinition))
+						if (readMode is LuaMemberRead.Indexed or LuaMemberRead.IndexedCall && methods.Any(m => m.IsGenericMethodDefinition))
 						{
 							if (readMode == LuaMemberRead.Indexed && methods.Any(m => m.IsGenericMethodDefinition && IsPropertyMethod(m)))
 							{
@@ -2096,6 +2104,8 @@ namespace Neo.IronLua
 						{
 							result = InvokeMethod(null, property, target, noArguments, Array.Empty<Expression>(),
 								e => e, _ => targetType, false, module);
+							if (readMode != LuaMemberRead.Value)
+								result = SinglePropertyResult(result, property.ReturnType);
 							return LuaTryGetMemberReturn.ValidExpression;
 						}
 					}

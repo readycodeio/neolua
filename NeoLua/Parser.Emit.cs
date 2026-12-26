@@ -330,7 +330,7 @@ namespace Neo.IronLua
 				return MemberSetExpressionCore(scope, tokenStart, instance, memberName, set);
 		} // func MemberSetExpression
 
-		private static Expression IndexGetExpression(Scope scope, Token tStart, Expression instance, Expression[] indexes)
+		private static Expression IndexGetExpression(Scope scope, Token tStart, Expression instance, Expression[] indexes, bool singleResult)
 		{
 			if (instance.Type == typeof(LuaTable))
 			{
@@ -399,7 +399,7 @@ namespace Neo.IronLua
 			}
 			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
 				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.PropertyType.IsByRef && p.GetIndexParameters().Length != 0))
-				return MemberGetSandbox(scope, DynamicCall(scope, tStart, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length)),
+				return MemberGetSandbox(scope, DynamicCall(scope, tStart, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length), singleResult),
 					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, getExpressionFunction, getExpressionTypeFunction)), instance, null);
 			else
 				return MemberGetSandbox(scope, SafeExpression(() => scope.BindMember(module =>

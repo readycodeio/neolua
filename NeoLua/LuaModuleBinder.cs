@@ -101,7 +101,7 @@ namespace Neo.IronLua
 				Lua.LuaGetMemberBinder b => new Lua.LuaGetMemberBinder(b.Lua, b.Name, module, b.ReadMode),
 				Lua.LuaSetMemberBinder b => new Lua.LuaSetMemberBinder(b.Lua, b.Name, module),
 				Lua.LuaInvokeMemberBinder b => new Lua.LuaInvokeMemberBinder(b.Lua, b.Name, b.CallInfo, module),
-				Lua.LuaGetIndexBinder b => new Lua.LuaGetIndexBinder(b.Lua, b.CallInfo, module),
+				Lua.LuaGetIndexBinder b => new Lua.LuaGetIndexBinder(b.Lua, b.CallInfo, module, b.SingleResult),
 				Lua.LuaSetIndexBinder b => new Lua.LuaSetIndexBinder(b.Lua, b.CallInfo, module),
 				Lua.LuaInvokeBinder b => new Lua.LuaInvokeBinder(b.Lua, b.CallInfo, module),
 				Lua.LuaConvertBinder b => new Lua.LuaConvertBinder(b.Lua, b.Type, module),

@@ -2121,9 +2121,15 @@ namespace Neo.IronLua
 				if (indexes.Any(c => !c.HasValue))
 					return binder.Defer(indexes);
 
-				// Access the normal index
-				if (indexes.Length == 1 && (indexes[0].LimitType == typeof(int) || indexes[0].LimitType == typeof(LuaInteger)))
-					return binder.FallbackGetIndex(this, indexes);
+				// A transient singleton has the same indexing rules as LuaMethod.
+				if ((!val.propertySelection || val.Count > 1) && indexes.Length == 1
+					&& (indexes[0].LimitType == typeof(int) || indexes[0].LimitType == typeof(LuaInteger)))
+				{
+					// Keep a cached integer rule from accepting a transient singleton.
+					var index = binder.FallbackGetIndex(this, indexes);
+					return new DynamicMetaObject(index.Expression,
+						index.Restrictions.Merge(LuaMethod.BindInvokeRestrictions(Expression, val)));
+				}
 
 				if (binder is Lua.LuaGetIndexBinder)
 					return BindGenericArguments(this, binder, indexes);
@@ -2289,7 +2295,9 @@ namespace Neo.IronLua
 					{
 						var call = LuaMethod.BindInvoke(Lua.GetRuntime(binder), target.Expression, method, property,
 							new CallInfo(0), Array.Empty<DynamicMetaObject>(), binder.ReturnType, (binder as ILuaBinder)?.Module);
-						return new DynamicMetaObject(call.Expression, restrictions);
+						var value = binder is Lua.LuaGetIndexBinder { SingleResult: true }
+							? LuaEmit.SinglePropertyResult(call.Expression, property.ReturnType) : call.Expression;
+						return new DynamicMetaObject(value, restrictions);
 					}
 				}
 				var member = Expression.Constant(selected.IsMemberCall);

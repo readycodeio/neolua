@@ -177,9 +177,12 @@ namespace Neo.IronLua
 
 			public Assembly Module { get; }
 
-			public LuaGetIndexBinder(Lua lua, CallInfo callInfo, Assembly module = null)
+			internal bool SingleResult { get; }
+
+			public LuaGetIndexBinder(Lua lua, CallInfo callInfo, Assembly module = null, bool singleResult = false)
 			  : base(callInfo)
 			{
+				SingleResult = singleResult;
 				this.lua = lua;
 				Module = module;
 			} // ctor
@@ -659,7 +662,7 @@ namespace Neo.IronLua
 		private readonly Dictionary<ExpressionType, CallSiteBinder> operationBinder = new Dictionary<ExpressionType, CallSiteBinder>();
 		private readonly Dictionary<(string, LuaMemberRead), CallSiteBinder> getMemberBinder = new();
 		private readonly Dictionary<string, CallSiteBinder> setMemberBinder = new Dictionary<string, CallSiteBinder>();
-		private readonly Dictionary<CallInfo, CallSiteBinder> getIndexBinder = new Dictionary<CallInfo, CallSiteBinder>();
+		private readonly Dictionary<(CallInfo, bool), CallSiteBinder> getIndexBinder = new();
 		private readonly Dictionary<CallInfo, CallSiteBinder> setIndexBinder = new Dictionary<CallInfo, CallSiteBinder>();
 		private readonly Dictionary<CallInfo, CallSiteBinder> invokeBinder = new Dictionary<CallInfo, CallSiteBinder>();
 		private readonly Dictionary<MemberCallInfo, CallSiteBinder> invokeMemberBinder = new Dictionary<MemberCallInfo, CallSiteBinder>();
@@ -784,12 +787,12 @@ namespace Neo.IronLua
 			}
 		} // func GetGetMemberBinder
 
-		internal CallSiteBinder GetGetIndexMember(CallInfo callInfo)
+		internal CallSiteBinder GetGetIndexMember(CallInfo callInfo, bool singleResult = false)
 		{
 			lock (getIndexBinder)
 			{
-				if (!getIndexBinder.TryGetValue(callInfo, out var b))
-					b = getIndexBinder[callInfo] = new LuaGetIndexBinder(this, callInfo);
+				if (!getIndexBinder.TryGetValue((callInfo, singleResult), out var b))
+					b = getIndexBinder[(callInfo, singleResult)] = new LuaGetIndexBinder(this, callInfo, singleResult: singleResult);
 				return b;
 			}
 		} // func GetGetIndexMember

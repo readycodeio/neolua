@@ -45,6 +45,8 @@ namespace LuaDLR.Test
 			[LuaProperty] public Counter Snapshot() => new Counter { Value = 7 };
 			[LuaProperty] public string StructOnly<T>() where T : struct => Label<T>();
 			[LuaProperty] public LuaResult Pair() => new LuaResult(Value(), "second");
+			[LuaProperty] public LuaResult GenericPair<T>() => new LuaResult(Value(), typeof(T).Name);
+			public LuaResult Results => new LuaResult("first", "raw");
 			public TypedIterationTests.Rows Views { get; } = new();
 			[LuaProperty] public TypedIterationTests.Rows ReadViews() => Views;
 		}
@@ -175,6 +177,50 @@ namespace LuaDLR.Test
 				local c, d = h.Pair()
 				return a, b, c, d, h.Pair
 				""", typed), "A1", "second", "A2", "second", "A3", "second");
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void OnlyOverloadedGroupsSupportIntegerSelection(bool typed)
+			=> TestResult(Run("""
+				local overloaded = h.Query[0]
+				local ok, message = pcall(function() local bad = h.Label[0] return bad end)
+				return ok, string.find(tostring(message), "Expected CLR type") ~= nil, overloaded ~= nil
+				""", typed), false, true, true);
+
+		[TestMethod]
+		[DataRow(false, "h.Pair")]
+		[DataRow(true, "h.Pair")]
+		[DataRow(false, "h.GenericPair[clr.int]")]
+		[DataRow(true, "h.GenericPair[clr.int]")]
+		public void IndexingUsesTheFirstReturnValue(bool typed, string read)
+			=> TestResult(Run($$"""
+				return {{read}}[1], {{read}}()[1], ({{read}})[1], h.Results[1], h.Calls
+				""", typed), '1', '2', '3', "raw", 3);
+
+		[TestMethod]
+		[DataRow(false, "h.Pair")]
+		[DataRow(true, "h.Pair")]
+		[DataRow(false, "h.GenericPair[clr.int]")]
+		[DataRow(true, "h.GenericPair[clr.int]")]
+		public void SingleAssignmentsKeepOnlyTheFirstReturnValue(bool typed, string read)
+			=> TestResult(Run($$"""
+				local v = {{read}}
+				local w = {{read}}()
+				local x
+				x = {{read}}
+				local left, right = {{read}}, {{read}}
+				return v[0], w[0], x[0], left[0], right[0], h.Calls
+				""", typed), 'A', 'A', 'A', 'A', 'A', 5);
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void GenericResultListsStillExpandInTailPosition(bool typed)
+			=> TestResult(Run("""
+				local a, b = h.GenericPair[clr.int]
+				return a, b, h.GenericPair[clr.string]
+				""", typed), "A1", "Int32", "A2", "String");
 
 		[TestMethod]
 		public void BracketsSelectTheGenericOverload()
