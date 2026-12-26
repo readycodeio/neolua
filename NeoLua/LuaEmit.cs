@@ -1636,9 +1636,18 @@ namespace Neo.IronLua
 					}
 					method ??= small;
 				}
+				var rightTable = op == ExpressionType.Multiply && typeof(LuaTable).IsAssignableFrom(type2)
+					&& !typeof(LuaTable).IsAssignableFrom(type1);
 				if (method != null && !(op is ExpressionType.Equal or ExpressionType.NotEqual && !type1.IsClass && type2.IsClass)
+					&& !(rightTable && method.DeclaringType == typeof(LuaTable))
 					&& Call(method, expr1, expr2) is Expression call)
 					return call;
+
+				// LuaTable's CLR operator requires a table on the left. Try the
+				// right metatable before attempting to coerce either operand.
+				if (rightTable)
+					return Expression.Call(typeof(LuaTable), nameof(LuaTable.Multiply), null,
+						Lua.EnsureType(expr1, typeof(object)), Lua.EnsureType(expr2, typeof(object)));
 			}
 
 			if (op is not (ExpressionType.Equal or ExpressionType.NotEqual))
@@ -1910,9 +1919,8 @@ namespace Neo.IronLua
 
 		private static IEnumerable<MemberInfo> GetMemberCandidates(LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase, LuaMemberAccess module)
 		{
-			// os and debug are Lua libraries backed by internal implementation classes.
-			// Only their explicitly public static functions are part of the Lua API.
-			if (search == LuaMethodEnumerate.Static && (type.Type == typeof(LuaLibraryOS) || type.Type == typeof(LuaLibraryDebug)))
+			// Only the explicitly public static functions of os are part of the Lua API.
+			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryOS))
 				return type.Type.GetMember(name, MemberTypes.Method, BindingFlags.DeclaredOnly | BindingFlags.Static |
 					BindingFlags.Public | (ignoreCase ? BindingFlags.IgnoreCase : 0));
 

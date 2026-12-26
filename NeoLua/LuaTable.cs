@@ -3010,7 +3010,21 @@ namespace Neo.IronLua
 		/// <param name="arg"></param>
 		/// <returns></returns>
 		protected virtual object OnMul(object arg)
-			=> BinaryOperation("__mul", arg);
+			=> Multiply(this, arg);
+
+		internal static object Multiply(object left, object right)
+		{
+			// A missing left event permits the right one. Neither __index nor
+			// the choice of handler changes the original operand order.
+			var a = left as LuaTable;
+			var b = right as LuaTable;
+			var handler = a?.metaTable?.GetMemberValue("__mul", rawGet: true)
+				?? b?.metaTable?.GetMemberValue("__mul", rawGet: true);
+			if (handler is null)
+				throw new LuaRuntimeException(String.Format(Properties.Resources.rsTableOperatorNotFound, "__mul"), 0, true);
+
+			return (a ?? b).InvokeDirect(handler, new[] { left, right }).Raw(0);
+		}
 
 		/// <summary></summary>
 		/// <param name="arg"></param>
