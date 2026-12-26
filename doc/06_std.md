@@ -19,10 +19,10 @@ moving scripts between runtimes.
   `select(i, ...)` returns the arguments starting at position `i`.
 - `collectgarbage("count")` reports managed memory in KiB and a byte
   remainder. `collectgarbage()` and `collectgarbage("collect")` request a
-  blocking, compacting collection of all .NET generations, run pending
-  table finalizers and return 0. This affects the whole process. The
-  aggressive mode asks .NET to release as much memory as possible to the
-  operating system. Avoid it in frame loops. `"step"` and
+  blocking collection of all .NET generations, run pending table finalizers
+  and return 0. This can pause the entire process. Avoid it in frame loops.
+  The request leaves compaction to .NET and does not ask it to release
+  extra memory to the operating system. `"step"` and
   `"isrunning"` return true and `"setpause"` returns false. These options
   do not provide Lua's collector tuning controls.
 

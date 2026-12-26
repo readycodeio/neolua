@@ -211,7 +211,7 @@ namespace Neo.IronLua
 				case null:
 				case "collect":
 					// Only an explicit Lua request triggers a process-wide collection.
-					GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+					GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
 					engine?.AfterCollection();
 					return new LuaResult(0);
 				case "count":
