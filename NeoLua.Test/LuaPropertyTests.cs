@@ -51,6 +51,9 @@ namespace LuaDLR.Test
 			[LuaProperty] public TypedIterationTests.Rows ReadViews() => Views;
 		}
 
+		[LuaProperty] public static ReadOnlySpan<char> Text() => "abc";
+		[LuaProperty] internal static ReadOnlySpan<char> InternalText() => "abc";
+		public static ReadOnlySpan<char> PlainText() => "abc";
 		[LuaProperty] public static string StaticValue() => "static";
 		[LuaProperty] public static string StaticName<T>() => typeof(T).Name;
 
@@ -97,6 +100,39 @@ namespace LuaDLR.Test
 				""", "h");
 			Assert.AreEqual(2, run(new Host("A")));
 		}
+
+		[TestMethod]
+		[DataRow("return clr.LuaDLR.Test.LuaPropertyTests.Text.Length")]
+		[DataRow("return clr.LuaDLR.Test.LuaPropertyTests.Text().Length")]
+		[DataRow("local T <const> = clr.LuaDLR.Test.LuaPropertyTests; local text = T.Text; return text.Length")]
+		public void StaticPropertyViewsStayTyped(string code)
+			=> TestCode(code, 3);
+
+		[TestMethod]
+		public void StaticViewReadsRespectModuleVisibility()
+		{
+			using var lua = new Lua();
+			var chunk = lua.CompileChunk("return clr.LuaDLR.Test.LuaPropertyTests.InternalText.Length", "view.lua", null);
+			TestResult(chunk.Run(lua.CreateEnvironment(typeof(Host).Assembly)), 3);
+			Assert.ThrowsExactly<LuaRuntimeException>(() => chunk.Run(lua.CreateEnvironment()));
+		}
+
+		[TestMethod]
+		public void StaticViewReadsRespectSandboxReplacements()
+		{
+			using var lua = new Lua();
+			var replacement = new LuaTable { ["Text"] = "filtered" };
+			var options = new LuaCompileOptions
+			{
+				DynamicSandbox = value => value is LuaType t && t.Type == typeof(LuaPropertyTests) ? replacement : value
+			};
+			var chunk = lua.CompileChunk("return clr.LuaDLR.Test.LuaPropertyTests.Text.Length", "view.lua", options);
+			TestResult(chunk.Run(lua.CreateEnvironment()), 8);
+		}
+
+		[TestMethod]
+		public void UnmarkedStaticViewRemainsAFunction()
+			=> TestCode("return type(clr.LuaDLR.Test.LuaPropertyTests.PlainText)", "function");
 
 		[TestMethod]
 		public void StaticReadsAndExplicitCalls()

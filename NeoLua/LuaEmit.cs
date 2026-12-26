@@ -2047,7 +2047,7 @@ namespace Neo.IronLua
 				? Expression.Call(typeof(LuaResult), nameof(LuaResult.GetObject), null, Lua.EnsureType(value, typeof(object)))
 				: value;
 
-		private static bool IsPropertyMethod(MethodInfo method)
+		internal static bool IsPropertyMethod(MethodInfo method)
 			=> method.ReturnType != typeof(void) && method.GetParameters().Length == 0
 				&& method.IsDefined(typeof(LuaPropertyAttribute), inherit: true);
 

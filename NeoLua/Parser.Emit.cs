@@ -203,20 +203,34 @@ namespace Neo.IronLua
 		private static Expression MemberGetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName, LuaMemberRead readMode)
 		{
 			var lua = scope.Runtime;
-			// if this is a dynamic type, let the type deside what is to do
-			if (LuaEmit.IsDynamicType(instance.Type))
-				return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName, readMode), ConvertObjectExpression(lua, tokenStart, instance, true));
+			var targetType = instance.Type;
+			if (LuaEmit.IsDynamicType(targetType))
+			{
+				// Like SetCall, bind a static view producer before the DLR would
+				// box it. Probe metadata only, then bind with the caller's grants.
+				if (readMode == LuaMemberRead.Callable || scope.Options.GetType() != typeof(LuaCompileOptions)
+					|| scope.Options.DynamicSandbox != null || ResolveTypeReference(instance) is not LuaType owner
+					|| !LuaMemberAccess.CanAccess(owner.Type, LuaMemberAccess.All)
+					|| !owner.EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, memberName, false, LuaMemberAccess.All)
+						.Any(m => m.ReturnType.IsByRefLike && !m.ContainsGenericParameters && LuaEmit.IsPropertyMethod(m)))
+					return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName, readMode), ConvertObjectExpression(lua, tokenStart, instance, true));
+
+				targetType = owner.Type;
+				instance = null;
+			}
 
 			return SafeExpression(() => scope.BindMember(module =>
 			{
 				Expression result;
-				switch (LuaEmit.TryGetMember(instance, instance.Type, memberName, false, out result, module, readMode))
+				switch (LuaEmit.TryGetMember(instance, targetType, memberName, false, out result, module, readMode))
 				{
 					case LuaTryGetMemberReturn.None:
-						throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type.Name, memberName);
+						throw new LuaEmitException(LuaEmitException.MemberNotFound, targetType.Name, memberName);
 					case LuaTryGetMemberReturn.NotReadable:
-						throw new LuaEmitException(LuaEmitException.CanNotReadMember, instance.Type.Name, memberName);
+						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.Name, memberName);
 					case LuaTryGetMemberReturn.ValidExpression:
+						if (instance == null)
+							return result;
 						if (result.Type.IsByRef && instance.Type.IsValueType)
 							throw ParseError(tokenStart, LuaEmitException.GetMessageText(LuaEmitException.ManagedReference, memberName));
 						if (result.Type.IsByRef || !instance.Type.IsValueType && result is MemberExpression { Member: FieldInfo { IsInitOnly: false } }
