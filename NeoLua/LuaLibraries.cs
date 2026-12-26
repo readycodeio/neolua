@@ -1372,7 +1372,7 @@ namespace Neo.IronLua
 
 		internal LuaChunk FindModuleChunk(LuaGlobal global, string moduleName, out string fileName, out string missingFiles)
 		{
-			fileName = FindFile(RequireCandidates(moduleName), out var misses);
+			fileName = FindFile(Candidates(paths, ModulePath(moduleName, ".", DirectorySeparator)), out var misses);
 			missingFiles = misses == null ? null : "\n\t" + misses;
 			if (fileName == null)
 				return null;
@@ -1414,14 +1414,13 @@ namespace Neo.IronLua
 			var name = Argument(1);
 			var templates = Argument(2);
 			var modulePath = ModulePath(name, Argument(3, "."), Argument(4, DirectorySeparator));
-			var file = FindFile(templates.Replace("?", modulePath).Split(';'), out var missingFiles);
+			var file = FindFile(Candidates(templates.Split(';'), modulePath), out var missingFiles);
 			return file == null ? new LuaResult(null, missingFiles) : new LuaResult(file);
 		}
 
-		private IEnumerable<string> RequireCandidates(string name)
+		private static IEnumerable<string> Candidates(string[] templates, string modulePath)
 		{
-			var modulePath = ModulePath(name, ".", DirectorySeparator);
-			foreach (var entry in paths)
+			foreach (var entry in templates)
 			{
 				if (String.IsNullOrEmpty(entry))
 					continue;

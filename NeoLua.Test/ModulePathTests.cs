@@ -36,6 +36,21 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void SearchPathAndRequireShareTheDirectoryShorthand()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var file = Path.Combine(Root, "sample.lua");
+			File.WriteAllText(file, "return true");
+			env.LuaPackage.path = Root;
+			TestResult(env.DoChunk("""
+				local path = package.searchpath("sample", package.path)
+				local _, resolved = require("sample")
+				return path, resolved
+				""", "search.lua"), file, file);
+		}
+
+		[TestMethod]
 		public void RequireUsesTheFirstMatchingTemplateEvenIfALaterFileIsNewer()
 		{
 			using var lua = new Lua();
