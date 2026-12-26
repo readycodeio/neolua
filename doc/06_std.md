@@ -231,6 +231,31 @@ log("ready")
 argument, `f` returns the supplied function. Omitting the options requests
 all of these fields.
 
+### Configure source tracking from C#
+
+`LuaCompileOptions.TrackSourceLocations` defaults to `true`. Leave it enabled
+for scripts that inspect their callers, such as `lume.trace`. To omit active
+frame and line updates in newly compiled code, set the option before loading
+the scripts.
+
+```csharp
+using var lua = new Lua();
+var env = lua.CreateEnvironment();
+env.DefaultCompileOptions = new LuaCompileOptions { TrackSourceLocations = false };
+env.DoChunk("return 42", "example.lua");
+```
+
+The environment default applies to `DoChunk`, `dofile`, `load` and `loadfile`.
+`require` inherits this setting unless `env.LuaPackage.CompileOptions` supplies
+its own. A module already in `package.loaded` stays loaded. When calling
+`lua.CompileChunk` directly, pass the options to that call. Changing the
+setting leaves existing compiled code unchanged.
+
+Stack levels in `debug.getinfo` count tracked Lua frames. If no such frame
+exists at the requested level, the result is `nil`. Looking up a function
+directly still provides its definition and signature. The host's
+[exception debugger](05_03_debug.md) is configured separately.
+
 The compiler tracks Lua calls and dynamic member and index access on the
 current thread. CLR dispatch frames, suspended threads and implicit operator
 calls do not have a complete Lua stack representation. Active closures,

@@ -1381,12 +1381,18 @@ namespace Neo.IronLua
 
 			lock (packageLock)
 			{
-				var cacheId = fileName + ";" + stamp.ToString("o");
+				// Only inherit the tracking preference. Package-specific binder and
+				// debugger options retain their existing defaults.
+				var track = compileOptions?.TrackSourceLocations ?? global.DefaultCompileOptions?.TrackSourceLocations ?? true;
+				var cacheId = fileName + ";" + stamp.ToString("o") + (track ? ";tracked" : ";plain");
 				compiledModules ??= new();
 				if (compiledModules.TryGetValue(cacheId, out var reference) && reference.TryGetTarget(out var cached))
 					return cached;
 
-				var chunk = global.Lua.CompileChunk(fileName, compileOptions, new KeyValuePair<string, Type>("...", typeof(object[])));
+				var options = compileOptions;
+				if (options == null && !track)
+					options = new LuaCompileOptions { TrackSourceLocations = false };
+				var chunk = global.Lua.CompileChunk(fileName, options, new KeyValuePair<string, Type>("...", typeof(object[])));
 				compiledModules[cacheId] = new WeakReference<LuaChunk>(chunk);
 				return chunk;
 			}

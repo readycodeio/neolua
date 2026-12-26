@@ -478,6 +478,8 @@ namespace Neo.IronLua
 		// the receiver and arguments, which can themselves make calls on other lines.
 		private static DynamicExpression DynamicCall(Scope scope, Token token, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null, Type[] annotations = null)
 		{
+			if (!scope.Options.TrackSourceLocations)
+				return LuaModuleBinder.Dynamic(scope.Module, binder, args, aliases, annotations);
 			var module = scope.Module ?? Expression.Constant(null, typeof(Assembly));
 			return LuaModuleBinder.Dynamic(Expression.Block(scope.RecordCall(token), module), binder, args, aliases, annotations);
 		}
@@ -536,6 +538,8 @@ namespace Neo.IronLua
 				var target = Expression.Variable(instance.Type, "#delegate");
 				Expression Invoke(Expression callable, MethodInfo signature, Expression[] args)
 				{
+					if (!scope.Options.TrackSourceLocations)
+						return Expression.Invoke(callable, args);
 					var location = scope.RecordCall(tStart);
 					if (args.Length == 0 || args[^1].Type.IsByRefLike || signature.GetParameters()[^1].ParameterType.IsByRef)
 						return Expression.Block(location, Expression.Invoke(callable, args));
