@@ -149,6 +149,14 @@ namespace Neo.IronLua
 				if (type == typeof(LuaLibraryString) && binder.Name == "dump" && Lua.GetRuntime(binder) is Lua engine)
 					return new DynamicMetaObject(Expression.Constant(engine.DumpMember), restrictions);
 
+				if (type == typeof(LuaLibraryMath) && Lua.GetRuntime(binder) is Lua mathEngine)
+				{
+					if (binder.Name == nameof(LuaLibraryMath.random))
+						return new DynamicMetaObject(Expression.Constant(mathEngine.RandomState.Draw), restrictions);
+					if (binder.Name == nameof(LuaLibraryMath.randomseed))
+						return new DynamicMetaObject(Expression.Constant(mathEngine.RandomState.Reseed), restrictions);
+				}
+
 				if (ReferenceEquals(luaType, Clr) && binder.Name == "traceback")
 					return new DynamicMetaObject(Expression.Constant((Func<string>)LuaTraceback.Clr), restrictions);
 
@@ -293,7 +301,7 @@ namespace Neo.IronLua
 					if (indexes.Any(c => !c.HasValue))
 						return binder.Defer(indexes);
 
-					if (luaType.Type == typeof(LuaLibraryString) && indexes.Length == 1
+					if ((luaType.Type == typeof(LuaLibraryString) || luaType.Type == typeof(LuaLibraryMath)) && indexes.Length == 1
 						&& indexes[0].Value is string name && Lua.GetRuntime(binder) is Lua engine)
 					{
 						var member = BindGetMember(new Lua.LuaGetMemberBinder(engine, name, (binder as ILuaBinder)?.Module));
@@ -386,6 +394,15 @@ namespace Neo.IronLua
 					 );
 
 					return new DynamicMetaObject(expr, restrictions);
+				}
+				else if (type == typeof(LuaLibraryMath) && binder is Lua.LuaInvokeMemberBinder { Lua: not null } mathCall
+					&& binder.Name is nameof(LuaLibraryMath.random) or nameof(LuaLibraryMath.randomseed))
+				{
+					// Keep Lua colon calls off the legacy static CLR random generator.
+					Func<string, object[], object> reject = mathCall.Lua.RandomState.RejectMethodCall;
+					var call = new CallInfo(args.Length + 1, binder.CallInfo.ArgumentNames);
+					var values = args.Select(a => a.Expression).Prepend(Expression.Constant(binder.Name)).Prepend(Expression.Constant(reject));
+					return new DynamicMetaObject(Expression.Dynamic(mathCall.Lua.GetInvokeBinder(call), binder.ReturnType, values), restrictions);
 				}
 				else if (binder is Lua.LuaInvokeMemberBinder && !LuaGlobal.IsStaticLibrary(type) && binder.Name != "ctor")
 				{

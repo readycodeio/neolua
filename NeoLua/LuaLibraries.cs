@@ -775,7 +775,7 @@ namespace Neo.IronLua
 		} // func frexp
 
 		/// <summary>The value HUGE_VAL, a value larger than or equal to any other numerical value (http://www.lua.org/manual/5.3/manual.html#pdf-math.huge).</summary>
-		public static double huge => Double.MaxValue;
+		public static double huge => Double.PositiveInfinity;
 
 		/// <summary>Implementation of http://www.lua.org/manual/5.2/manual.html#pdf-math.ldexp </summary>
 		/// <param name="m"></param>
@@ -1131,6 +1131,9 @@ namespace Neo.IronLua
 
 	internal static class LuaLibraryDebug
 	{
+		public static LuaTable getinfo(object target, object options = null)
+			=> LuaCallFrame.GetInfo(target, options);
+
 		public static object traceback(object message = null, object level = null)
 			=> LuaTraceback.Debug(message, level);
 
@@ -1369,84 +1372,104 @@ namespace Neo.IronLua
 
 		internal LuaChunk FindModuleChunk(LuaGlobal global, string moduleName, out string fileName, out string missingFiles)
 		{
-			if (!LuaRequireFindFile(moduleName, out fileName, out var stamp, out missingFiles))
+			fileName = FindFile(Candidates(paths, ModulePath(moduleName, ".", DirectorySeparator)), out var misses);
+			missingFiles = misses == null ? null : "\n\t" + misses;
+			if (fileName == null)
 				return null;
+
+			var stamp = File.GetLastWriteTime(fileName);
 
 			lock (packageLock)
 			{
-				var cacheId = fileName + ";" + stamp.ToString("o");
+				// Only inherit the tracking preference. Package-specific binder and
+				// debugger options retain their existing defaults.
+				var track = compileOptions?.TrackSourceLocations ?? global.DefaultCompileOptions?.TrackSourceLocations ?? true;
+				var cacheId = fileName + ";" + stamp.ToString("o") + (track ? ";tracked" : ";plain");
 				compiledModules ??= new();
 				if (compiledModules.TryGetValue(cacheId, out var reference) && reference.TryGetTarget(out var cached))
 					return cached;
 
-				var chunk = global.Lua.CompileChunk(fileName, compileOptions, new KeyValuePair<string, Type>("...", typeof(object[])));
+				var options = compileOptions;
+				if (options == null && !track)
+					options = new LuaCompileOptions { TrackSourceLocations = false };
+				var chunk = global.Lua.CompileChunk(fileName, options, new KeyValuePair<string, Type>("...", typeof(object[])));
 				compiledModules[cacheId] = new WeakReference<LuaChunk>(chunk);
 				return chunk;
 			}
 		} // func FindModuleChunk
 
-		private DateTime? LuaRequireCheckFile(ref string fileName)
+		private static readonly string DirectorySeparator = System.IO.Path.DirectorySeparatorChar.ToString();
+
+		private static string ModulePath(string name, string separator, string replacement)
+			=> separator.Length == 0 ? name : name.Replace(separator, replacement);
+
+		/// <summary>Find the first readable file without loading the module.</summary>
+		public LuaResult searchpath([LuaArgumentList] params object[] args)
 		{
-			try
+			string Argument(int index, string fallback = null)
 			{
-				// replace variables
-				if (fileName.Contains(CurrentDirectoryPathVariable))
-					fileName = fileName.Replace(CurrentDirectoryPathVariable, Environment.CurrentDirectory);
-				if (fileName.Contains(ExecutingDirectoryPathVariable))
-					fileName = fileName.Replace(ExecutingDirectoryPathVariable, System.IO.Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
-
-				// check if the file exists
-				if (!File.Exists(fileName))
-					return null;
-
-				// get the time stamp
-				return File.GetLastWriteTime(fileName);
+				if (index > args.Length)
+					return fallback ?? throw LuaLibraryArguments.Error("package", nameof(searchpath), index, "string expected, got no value");
+				var value = args[index - 1];
+				if (value == null && fallback != null)
+					return fallback;
+				return LuaTable.ConcatString(value)
+					?? throw LuaLibraryArguments.Error("package", nameof(searchpath), index, $"string expected, got {LuaLibraryArguments.ArgumentType(value)}");
 			}
-			catch (IOException)
-			{
-				return null;
-			}
-		} // func LuaRequireCheckFile
 
-		private bool LuaRequireFindFile(string moduleName, out string fileName, out DateTime stamp, out string missingFiles)
+			var name = Argument(1);
+			var templates = Argument(2);
+			var modulePath = ModulePath(name, Argument(3, "."), Argument(4, DirectorySeparator));
+			var file = FindFile(Candidates(templates.Split(';'), modulePath), out var missingFiles);
+			return file == null ? new LuaResult(null, missingFiles) : new LuaResult(file);
+		}
+
+		private static IEnumerable<string> Candidates(string[] templates, string modulePath)
 		{
-			missingFiles = null;
-			stamp = DateTime.MinValue;
-			fileName = null;
-
-			if (String.IsNullOrEmpty(moduleName))
-				return false;
-
-			StringBuilder misses = null;
-			if (moduleName.IndexOf(System.IO.Path.DirectorySeparatorChar) >= 0)
-				moduleName = moduleName.Replace('.', System.IO.Path.DirectorySeparatorChar);
-			
-			foreach (var c in paths)
+			foreach (var entry in templates)
 			{
-				if (String.IsNullOrEmpty(c))
+				if (String.IsNullOrEmpty(entry))
 					continue;
 
-				string testFileName = c.Contains("?") ? c.Replace("?", moduleName) : System.IO.Path.Combine(c, moduleName);
+				// NeoLua also accepts bare directories and host variables in package.path.
+				var template = entry;
+				if (template.Contains(CurrentDirectoryPathVariable))
+					template = template.Replace(CurrentDirectoryPathVariable, Environment.CurrentDirectory);
+				if (template.Contains(ExecutingDirectoryPathVariable))
+					template = template.Replace(ExecutingDirectoryPathVariable, System.IO.Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location));
+				if (!template.Contains('?') && Directory.Exists(template))
+					template = System.IO.Path.Combine(template, "?.lua");
 
-				// add .lua
-				if (!testFileName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
-					testFileName += ".lua";
-
-
-				var testStamp = LuaRequireCheckFile(ref testFileName);
-				if (!testStamp.HasValue)
-					(misses ??= new StringBuilder()).Append("\n\tno file '").Append(testFileName).Append("'");
-				else if (fileName == null || stamp < testStamp.Value)
-				{
-					fileName = testFileName;
-					stamp = testStamp.Value;
-				}
+				yield return template.Replace("?", modulePath);
 			}
+		}
 
-			if (fileName == null)
-				missingFiles = misses?.ToString();
-			return fileName != null;
-		} // func LuaRequireFindFile
+		private static string FindFile(IEnumerable<string> candidates, out string missingFiles)
+		{
+			StringBuilder misses = null;
+			foreach (var file in candidates)
+			{
+				if (File.Exists(file))
+				{
+					try
+					{
+						using var stream = File.OpenRead(file);
+						missingFiles = null;
+						return file;
+					}
+					catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+					{
+						// Lua skips unreadable files and continues to the next template.
+					}
+				}
+
+				if (misses != null)
+					misses.Append("\n\t");
+				(misses ??= new StringBuilder()).Append("no file '").Append(file).Append("'");
+			}
+			missingFiles = misses?.ToString();
+			return null;
+		}
 
 		/// <summary></summary>
 		public LuaTable loaded { get; private set; }

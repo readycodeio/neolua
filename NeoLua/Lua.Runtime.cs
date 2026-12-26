@@ -1253,11 +1253,11 @@ namespace Neo.IronLua
 
 		#region -- RtLength -----------------------------------------------------------
 
-		/// <summary>Get's the length of an value.</summary>
+		/// <summary>Gets the length of a value.</summary>
 		/// <param name="v">Value</param>
-		/// <returns>Length of the value or 0.</returns>
+		/// <returns>Length of the value, or 0 for null.</returns>
 		public static int RtLength(object v)
-			=> RtLengthCore(v, null);
+			=> v is null ? 0 : RtLengthCore(v, null);
 
 		internal static object LuaLength(object value, Assembly module, bool wide)
 			=> value is LuaTable table ? table.LuaLength(wide)
@@ -1268,7 +1268,7 @@ namespace Neo.IronLua
 			switch (v)
 			{
 				case null:
-					return 0;
+					throw new LuaRuntimeException("attempt to get length of a nil value", 1, true);
 				case LuaTable ta:
 					return ta.InternLen();
 				case string s:

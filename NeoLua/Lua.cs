@@ -128,6 +128,8 @@ namespace Neo.IronLua
 		public bool ClrEnabled { get; set; } = true;
 		/// <summary>Specialize eligible Lua locals at compile time. Explicit types and scoped views are always preserved.</summary>
 		public bool EnableLocalInference { get; set; } = true;
+		/// <summary>Track active Lua call locations for debug.getinfo. Disable to omit frame and line updates.</summary>
+		public bool TrackSourceLocations { get; set; } = true;
 	} // class LuaCompileOptions
 
 	#endregion
@@ -236,7 +238,7 @@ namespace Neo.IronLua
 		public LuaChunk CompileChunk(string fileName, LuaCompileOptions options, params KeyValuePair<string, Type>[] args)
 		{
 			using (var sr = new StreamReader(fileName))
-			using (var lex = LuaLexer.Create(Path.GetFileName(fileName), sr, true))
+			using (var lex = LuaLexer.Create(fileName, sr, true))
 				return CompileChunkCore(lex, options, args);
 		} // func CompileChunk
 

@@ -59,7 +59,7 @@ namespace LuaDLR.Test
 				var g = l.CreateEnvironment<LuaGlobal>();
 				dynamic dg = g;
 
-				dg.math.randomseed(0);
+				g.DoChunk("math.randomseed(0)", "seed.lua");
 				dg.assert = new Func<object, string, object>(TestAssert);
 
 				DoScript(l, g, "calls.lua");
