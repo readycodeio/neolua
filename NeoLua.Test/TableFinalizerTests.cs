@@ -8,6 +8,20 @@ namespace LuaDLR.Test
 	public class TableFinalizerTests : TestHelper
 	{
 		[TestMethod]
+		public void BothExplicitSpellingsCollectThroughTheOldestGeneration()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			foreach (var code in new[] { "return collectgarbage()", "return collectgarbage('collect')" })
+			{
+				var chunk = lua.CompileChunk(code, "collect.lua", null);
+				var before = GC.CollectionCount(GC.MaxGeneration);
+				TestResult(env.DoChunk(chunk), 0);
+				Assert.IsTrue(GC.CollectionCount(GC.MaxGeneration) > before);
+			}
+		}
+
+		[TestMethod]
 		public void DefaultCollectionRunsOnce()
 			=> TestCode("""
 				local n=0

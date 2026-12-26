@@ -210,10 +210,9 @@ namespace Neo.IronLua
 			{
 				case null:
 				case "collect":
-					if (engine == null)
-						GC.Collect();
-					else
-						engine.CollectTables();
+					// Only an explicit Lua request triggers a process-wide collection.
+					GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+					engine?.AfterCollection();
 					return new LuaResult(0);
 				case "count":
 					var mem = GC.GetTotalMemory(false);

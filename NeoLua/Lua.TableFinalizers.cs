@@ -20,9 +20,8 @@ namespace Neo.IronLua
 
 		internal void RunPendingFinalizers() => tableFinalizers?.Drain();
 
-		internal void CollectTables()
+		internal void AfterCollection()
 		{
-			GC.Collect();
 			// A dead value can strand its strong key in a table that is never
 			// read again. Release it before the next explicit collection.
 			if (weakValues != null)
