@@ -411,8 +411,20 @@ namespace Neo.IronLua
 					foreach (var guard in guarded)
 						enabled = Expression.OrElse(Live(guard), enabled);
 				}
+				var write = binder is SetIndexBinder or SetMemberBinder;
+				var ordinary = node.Update(fallback);
+				// Lua assignments have no result. Avoid carrying an otherwise dead
+				// value in a byref-like return slot across the next collection.
+				Expression result = write ? Expression.Block(ordinary, Expression.Default(typeof(LuaBorrow))) : Value(ordinary);
 				statements.Add(new ViewAccess(root.Runtime, binder, wrapper, types, descriptors.Append(module).ToArray(),
-					operands, Value(node.Update(fallback)), enabled));
+					operands, result, enabled));
+				if (write)
+				{
+					foreach (var variable in variables)
+						if (!variable.Type.IsValueType)
+							statements.Add(Expression.Assign(variable, Expression.Default(variable.Type)));
+					statements.Add(Expression.Default(typeof(LuaBorrow)));
+				}
 				Expression body = Expression.Block(variables, statements);
 				if (guarded.Count != 0)
 					body = WithStorage(guarded, body);

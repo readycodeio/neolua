@@ -195,14 +195,25 @@ namespace Neo.IronLua
 		/// <param name="opt"></param>
 		/// <param name="arg"></param>
 		/// <returns></returns>
+		public static LuaResult LuaCollectgarbage(string opt = null, object arg = null)
+			=> CollectGarbage(Lua.DumpScope.Current?.Lua, opt);
+
 		[LuaMember("collectgarbage")]
-		public static LuaResult LuaCollectgarbage(string opt, object arg = null)
+		private LuaResult CollectGarbage(string opt = null, object arg = null)
+			=> CollectGarbage(lua, opt);
+
+		private static LuaResult CollectGarbage(Lua engine, string opt)
 		{
+			if (engine?.RunningFinalizers == true)
+				return new LuaResult((object)null);
 			switch (opt)
 			{
+				case null:
 				case "collect":
-					GC.Collect();
-					return LuaCollectgarbage("count");
+					// Only an explicit Lua request triggers a process-wide collection.
+					GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+					engine?.AfterCollection();
+					return new LuaResult(0);
 				case "count":
 					var mem = GC.GetTotalMemory(false);
 					return new LuaResult(mem / 1024.0, mem % 1024);
@@ -455,7 +466,7 @@ namespace Neo.IronLua
 			["string"] = (object)LuaLibraryString,
 			["utf8"] = LuaUtf8Module,
 			["math"] = (object)LuaLibraryMath,
-			["debug"] = (object)LuaLibraryDebug,
+			["debug"] = DebugLibrary,
 			["bit32"] = LuaBit32Library
 		};
 
@@ -534,10 +545,24 @@ namespace Neo.IronLua
 		public static LuaTable LuaGetMetaTable(object obj)
 			=> obj is LuaTable t ? t.MetaTable : null;
 
+		private LuaTable stringMetaTable;
+
 		[LuaMember("getmetatable")]
-		private static LuaResult LuaGetMetaTableResult(object obj)
+		private LuaResult LuaGetMetaTableResult([LuaArgumentList] params object[] args)
+			=> GetMetaTable(args, false);
+
+		private LuaResult DebugGetMetaTable([LuaArgumentList] params object[] args)
+			=> GetMetaTable(args, true);
+
+		private LuaResult GetMetaTable(object[] args, bool debug)
 		{
-			var value = obj is LuaTable t ? t.MetaTableProtection ?? t.MetaTable : null;
+			if (args.Length == 0)
+				throw new LuaRuntimeException("bad argument #1 to 'getmetatable' (value expected)", 1, true);
+
+			var meta = args[0] is string
+				? stringMetaTable ??= new LuaTable { ["__index"] = (object)LuaLibraryString }
+				: LuaGetMetaTable(args[0]);
+			var value = debug ? meta : meta?.GetMemberValueCore("__metatable", rawGet: true) ?? meta;
 			return new LuaResult(LuaResult.CopyMode.None, new[] { value });
 		}
 
@@ -852,12 +877,18 @@ namespace Neo.IronLua
 		/// <param name="t"></param>
 		/// <param name="metaTable"></param>
 		/// <returns></returns>
-		[LuaMember("setmetatable")]
 		public static LuaTable LuaSetMetaTable(LuaTable t, LuaTable metaTable)
+			=> SetMetaTable(t, metaTable, Lua.DumpScope.Current?.Lua);
+
+		[LuaMember("setmetatable")]
+		private LuaTable SetMetaTable(LuaTable t, LuaTable metaTable)
+			=> SetMetaTable(t, metaTable, lua);
+
+		private static LuaTable SetMetaTable(LuaTable t, LuaTable metaTable, Lua engine)
 		{
 			if (t.MetaTableProtection != null)
 				throw new LuaRuntimeException("cannot change a protected metatable", 1, true);
-			t.MetaTable = metaTable;
+			t.SetMetaTable(metaTable, engine);
 			return t;
 		} // proc LuaSetMetaTable
 
@@ -948,7 +979,7 @@ namespace Neo.IronLua
 
 		internal static bool IsStaticLibrary(Type type)
 			=> type == typeof(LuaLibraryString) || type == typeof(LuaLibraryMath) || type == typeof(LuaTable)
-				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryDebug) || type == typeof(LuaLibraryBit32);
+				|| type == typeof(LuaLibraryOS) || type == typeof(LuaLibraryBit32);
 
 		// Opaque identities survive moving GC without retaining the objects or exposing addresses.
 		private static readonly ConditionalWeakTable<object, string> objectIds = new();
@@ -1090,8 +1121,19 @@ namespace Neo.IronLua
 		[LuaMember("bit32")]
 		private LuaTable LuaBit32Library => bit32 ??= LuaBit32Module.CreateLibrary();
 
+		private LuaTable debugLibrary;
+		private LuaTable DebugLibrary => debugLibrary ??= LuaLibraryDebug.CreateLibrary(DebugGetMetaTable);
+
+		// Defer creating the library until first use. Replacing the global
+		// (including setting it to nil) leaves package.loaded.debug intact.
+		private bool debugReplaced;
+		private object debugValue;
 		[LuaMember("debug")]
-		private static dynamic LuaLibraryDebug => LuaType.GetType(typeof(LuaLibraryDebug));
+		internal object LuaDebug
+		{
+			get => debugReplaced ? debugValue : DebugLibrary;
+			set { debugValue = value; debugReplaced = true; }
+		}
 
 		[LuaMember("math")]
 		private static dynamic LuaLibraryMath => LuaType.GetType(typeof(LuaLibraryMath));

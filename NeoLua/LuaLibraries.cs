@@ -1131,6 +1131,18 @@ namespace Neo.IronLua
 
 	internal static class LuaLibraryDebug
 	{
+		internal static LuaTable CreateLibrary(Func<object[], LuaResult> getmetatable)
+			=> new LuaTable
+			{
+				[nameof(getmetatable)] = getmetatable,
+				[nameof(getinfo)] = (Func<object, object, LuaTable>)getinfo,
+				[nameof(traceback)] = (Func<object, object, object>)traceback,
+				[nameof(getupvalue)] = (Func<object, int, LuaResult>)getupvalue,
+				[nameof(upvalueid)] = (Func<object, int, LuaResult>)upvalueid,
+				[nameof(setupvalue)] = (Func<object, int, object, LuaResult>)setupvalue,
+				[nameof(upvaluejoin)] = (Action<object, int, object, int>)upvaluejoin
+			};
+
 		public static LuaTable getinfo(object target, object options = null)
 			=> LuaCallFrame.GetInfo(target, options);
 

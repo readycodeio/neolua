@@ -111,13 +111,30 @@ assert(a + b == 42)
 | Bit operations | `__band`, `__bor`, `__bxor`, `__bnot`, `__shl`, `__shr` |
 | Comparisons | `__eq`, `__lt`, `__le` |
 | Iteration and scope exit | `__pairs`, `__close` |
+| Weak entries and finalization | `__mode`, `__gc` |
 | NeoLua property change notification | `__changed(table, propertyName)` |
 
 A non-nil `__metatable` field **in the metatable** protects it. Lua's
 `getmetatable` returns that field, even when it is `false`. Both
-`setmetatable` and `clone` reject a protected table. The C# property still
-exposes the actual metatable. A field named `__metatable` on the original
-table is an ordinary entry.
+`setmetatable` and `clone` reject a protected table. `debug.getmetatable(t)`
+and the C# property still expose the actual metatable. A field named
+`__metatable` on the original table is an ordinary entry.
+
+For `a * b`, Lua checks the left metatable for `__mul` first. If it has
+no handler, Lua checks the right one. Either handler receives `a, b` in
+that order, so `4 * vector` passes the number first.
+
+Use `__mode = "k"` for weak keys, `"v"` for weak values or `"kv"` for
+both. For example, `setmetatable({}, { __mode = "k" })` can hold data
+about an object without keeping that object alive, even when the data
+refers back to its key. Numbers, booleans and strings stay in the table.
+Dead entries are swept on access. Explicit collection also sweeps tables
+with weak values to release their strong keys.
+
+Install `__gc` **before** calling `setmetatable`. Adding the field later
+requires attaching the metatable again to register the table. The runtime
+looks up the current handler when it runs. Removing the field prevents
+that call. See [collection timing](06_std.md#basic-functions).
 
 `clone(t)` makes a shallow copy of an ordinary table without calling its
 metamethods. The copy shares nested values and the metatable. It returns
