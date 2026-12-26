@@ -8,7 +8,7 @@ Run Lua scripts in a .NET 10 application. A script can call C# methods, pass a L
 
 ## Build and test the library
 
-Install the .NET 10 SDK and Git. Clone the fork with its [ReadyM.Emit](readym-emit) submodule. The runtime needs a .NET environment that supports dynamic code generation.
+Install the .NET 10 SDK and Git. Clone the fork with its [ReadyM.Emit](https://github.com/readycodeio/readym-emit) submodule. The runtime needs a .NET environment that supports dynamic code generation.
 
 ```sh
 git clone --recurse-submodules https://github.com/readycodeio/neolua.git
