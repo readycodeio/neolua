@@ -303,6 +303,7 @@ namespace Neo.IronLua
 					writing ? new[] { ConvertArgument(slots.Length - 1, field.FieldType, field) } : Array.Empty<Expression>(), location);
 			}
 
+			var singleResult = false;
 			MethodInfo accessor;
 			if (member is PropertyInfo property)
 			{
@@ -311,6 +312,16 @@ namespace Neo.IronLua
 				accessor = writing && !property.PropertyType.IsByRef ? property.SetMethod : property.GetMethod;
 				if (!LuaMemberAccess.CanAccess(accessor, module) || LuaEmit.IsInitOnlySetter(accessor))
 					return writing ? Immutable(property) : null;
+			}
+			else if (receiver != null && member is MethodInfo
+				&& operation is Lua.LuaGetMemberBinder { ReadMode: LuaMemberRead.Value or LuaMemberRead.SingleValue } read)
+			{
+				// Invoke against the live address. A method group would capture the borrow.
+				var candidates = owner.EnumerateMembers<MethodInfo>(mode, read.Name, read.IgnoreCase, module).ToArray();
+				accessor = LuaEmit.PropertyMethod(candidates, type);
+				if (accessor == null)
+					return null;
+				singleResult = read.ReadMode == LuaMemberRead.SingleValue;
 			}
 			else if (member is MethodInfo method && operation is InvokeMemberBinder or InvokeBinder)
 			{
@@ -387,7 +398,7 @@ namespace Neo.IronLua
 				if (member is PropertyInfo && !writing && !byRef && receiver?.Writable == false
 					&& !LuaEmit.IsReadOnly(type, accessor))
 					return Value(Expression.Call(Read(slots[0], type), accessor, arguments));
-				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly);
+				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly, singleResult);
 			}
 
 			var info = operation switch
@@ -413,7 +424,7 @@ namespace Neo.IronLua
 		// use it as an addressable receiver. Keep this bridge small: operands
 		// have already been evaluated and converted, in source order.
 		internal static Expression Access(Type type, MemberInfo member, LuaBorrow.Shape receiver, Expression target,
-			bool replace, Expression[] arguments, bool writable)
+			bool replace, Expression[] arguments, bool writable, bool singleResult = false)
 		{
 			var method = member as MethodInfo;
 			var field = member as FieldInfo;
@@ -485,6 +496,8 @@ namespace Neo.IronLua
 				il.Emit(OpCodes.Ldobj, element);
 			il.Emit(OpCodes.Ret);
 			var call = Expression.Call(bridge, operands);
+			if (singleResult && !address && !output.IsByRefLike)
+				return Value(LuaEmit.SinglePropertyResult(call, output));
 			return output.IsByRefLike ? call : Value(call);
 		}
 	}
