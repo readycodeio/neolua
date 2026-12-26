@@ -18,9 +18,18 @@ moving scripts between runtimes.
 - Use `select("#", ...)` to count arguments, including trailing nils.
   `select(i, ...)` returns the arguments starting at position `i`.
 - `collectgarbage("count")` reports managed memory in KiB and a byte
-  remainder. `"collect"` requests a .NET collection. `"step"` and
+  remainder. `collectgarbage()` and `collectgarbage("collect")` request a
+  full .NET collection, run pending table finalizers and return 0. `"step"` and
   `"isrunning"` return true and `"setpause"` returns false. These options
   do not provide Lua's collector tuning controls.
+
+The CLR queues unreachable tables registered for `__gc`. The Lua engine
+runs the callbacks on the calling thread during explicit collection or
+at the next chunk entry. Disposing the engine runs outstanding callbacks
+even for live tables. Each batch runs in reverse registration order.
+Callbacks cannot yield or start another collection. An error in one
+callback does not stop the rest. Collection timing depends
+on .NET reachability. Use `<close>` for deterministic cleanup.
 
 ## Loading code
 
@@ -212,6 +221,11 @@ Review access to `io.popen`, `os.execute` and `os.exit` when exposing
 the standard environment to scripts. They can start or terminate processes.
 
 ## Debugging
+
+Use `debug.getmetatable(value)` to inspect the actual metatable even when
+`getmetatable` returns a protection token. Strings share a metatable within
+an environment. Its `__index` points to the string library. Editing the
+metatable does not redefine the runtime's built-in string operations.
 
 Use `debug.getinfo(1, "Sl")` for the current Lua call and level 2 for
 its caller. A level beyond the Lua call stack returns `nil`. Pass a

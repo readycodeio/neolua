@@ -197,6 +197,8 @@ namespace Neo.IronLua
 		/// <param name="disposing"></param>
 		protected virtual void Dispose(bool disposing)
 		{
+			if (disposing)
+				tableFinalizers?.Drain(close: true);
 			DisposeDumpKey();
 			Clear();
 		}

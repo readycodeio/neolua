@@ -11,6 +11,29 @@ namespace LuaDLR.Test
 	public class WeakTableTests : TestHelper
 	{
 		[TestMethod]
+		public void TemporaryKeyIsReleasedBeforeIteratingACapturedTable()
+			=> TestCode("""
+				local t=setmetatable({}, {__mode="k"})
+				local function check()
+				    t[{}]=true
+				    collectgarbage()
+				    for k in pairs(t) do return false end
+				    return true
+				end
+				return check()
+				""", true);
+
+		[TestMethod]
+		public void TemporaryValuesAreReleasedBeforeTheNextStatement()
+			=> TestCode("""
+				local t=setmetatable({}, {__mode="v"})
+				t.v={}
+				t[1]={}
+				collectgarbage()
+				return t.v==nil,t[1]==nil
+				""", true, true);
+
+		[TestMethod]
 		public void ValuesDisappearFromArrayMembersAndSparseHash()
 			=> TestCode("""
 				local t = setmetatable({}, {__mode='v'})

@@ -2902,6 +2902,11 @@ namespace Neo.IronLua
 		// Compile the same DLR invocation as a Lua call, once per argument count.
 		private Dictionary<int, Func<object, object[], object>> directSites;
 
+		// Share the compiled call site between instances of a Lua class.
+		// Host subclasses can override GetInvokeBinder and need their own site.
+		private LuaTable MetaCallSite(LuaTable source)
+			=> GetType() == typeof(LuaTable) && source.GetType() == typeof(LuaTable) ? source : this;
+
 		internal LuaResult InvokeDirect(object target, object[] args)
 		{
 			if (!Lua.RtInvokeable(target))
@@ -3050,12 +3055,17 @@ namespace Neo.IronLua
 			// the choice of handler changes the original operand order.
 			var a = left as LuaTable;
 			var b = right as LuaTable;
-			var handler = a?.metaTable?.GetMemberValue("__mul", rawGet: true)
-				?? b?.metaTable?.GetMemberValue("__mul", rawGet: true);
+			var source = a?.metaTable;
+			var handler = source?.GetMemberValueCore("__mul", rawGet: true);
+			if (handler == null)
+			{
+				source = b?.metaTable;
+				handler = source?.GetMemberValueCore("__mul", rawGet: true);
+			}
 			if (handler is null)
 				throw new LuaRuntimeException(String.Format(Properties.Resources.rsTableOperatorNotFound, "__mul"), 0, true);
 
-			return (a ?? b).InvokeDirect(handler, new[] { left, right }).Raw(0);
+			return (a ?? b).MetaCallSite(source).InvokeDirect(handler, new[] { left, right }).Raw(0);
 		}
 
 		/// <summary></summary>
@@ -3750,7 +3760,27 @@ namespace Neo.IronLua
 		/// <summary>Length if it is an array.</summary>
 		public int Length { get { SweepWeak(); return arrayLength; } }
 		/// <summary>The actual metatable. The Lua key __metatable is ordinary table data.</summary>
-		public LuaTable MetaTable { get => metaTable; set => SetMetaTable(value); }
+		public LuaTable MetaTable { get => metaTable; set => SetMetaTable(value, null); }
+
+		internal void SetMetaTable(LuaTable value, Lua engine)
+		{
+			SetWeakMetatable(value, engine);
+			// A second attachment can mark a previously unmarked table. Merely
+			// adding __gc to an attached metatable does not mark its users.
+			if (value?.GetMemberValueCore("__gc", rawGet: true) != null
+				&& (engine ?? Lua.DumpScope.Current?.Lua) is Lua owner)
+				References.Finalizer ??= owner.RegisterFinalizer(this);
+		}
+
+		internal void RunFinalizer()
+		{
+			references.Finalizer = null;
+			if (metaTable?.GetMemberValueCore("__gc", rawGet: true) is object handler)
+			{
+				using var scope = new LuaErrorScope(null, allowYield: false);
+				MetaCallSite(metaTable).InvokeDirect(handler, new object[] { this });
+			}
+		}
 
 		internal object MetaTableProtection => metaTable?.GetMemberValueCore(csMetaTable, rawGet: true);
 

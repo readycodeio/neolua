@@ -195,14 +195,26 @@ namespace Neo.IronLua
 		/// <param name="opt"></param>
 		/// <param name="arg"></param>
 		/// <returns></returns>
+		public static LuaResult LuaCollectgarbage(string opt = null, object arg = null)
+			=> CollectGarbage(Lua.DumpScope.Current?.Lua, opt);
+
 		[LuaMember("collectgarbage")]
-		public static LuaResult LuaCollectgarbage(string opt, object arg = null)
+		private LuaResult CollectGarbage(string opt = null, object arg = null)
+			=> CollectGarbage(lua, opt);
+
+		private static LuaResult CollectGarbage(Lua engine, string opt)
 		{
+			if (engine?.RunningFinalizers == true)
+				return new LuaResult((object)null);
 			switch (opt)
 			{
+				case null:
 				case "collect":
-					GC.Collect();
-					return LuaCollectgarbage("count");
+					if (engine == null)
+						GC.Collect();
+					else
+						engine.CollectTables();
+					return new LuaResult(0);
 				case "count":
 					var mem = GC.GetTotalMemory(false);
 					return new LuaResult(mem / 1024.0, mem % 1024);
@@ -866,12 +878,18 @@ namespace Neo.IronLua
 		/// <param name="t"></param>
 		/// <param name="metaTable"></param>
 		/// <returns></returns>
-		[LuaMember("setmetatable")]
 		public static LuaTable LuaSetMetaTable(LuaTable t, LuaTable metaTable)
+			=> SetMetaTable(t, metaTable, Lua.DumpScope.Current?.Lua);
+
+		[LuaMember("setmetatable")]
+		private LuaTable SetMetaTable(LuaTable t, LuaTable metaTable)
+			=> SetMetaTable(t, metaTable, lua);
+
+		private static LuaTable SetMetaTable(LuaTable t, LuaTable metaTable, Lua engine)
 		{
 			if (t.MetaTableProtection != null)
 				throw new LuaRuntimeException("cannot change a protected metatable", 1, true);
-			t.MetaTable = metaTable;
+			t.SetMetaTable(metaTable, engine);
 			return t;
 		} // proc LuaSetMetaTable
 

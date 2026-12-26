@@ -12,49 +12,49 @@ namespace Neo.IronLua
 		{
 			internal Stack<WeakReference<object>> SpareCursors;
 			internal WeakStorage Weak;
-			private WeakReference<LuaTable> singleUser;
-			private ConditionalWeakTable<LuaTable, object> sharedUsers;
+			internal Lua.TableFinalizer Finalizer;
+			private List<WeakReference<LuaTable>> users;
+			private int cursor;
 
-			// A one-off metatable only needs one weak handle. Upgrade to an
-			// identity map when a second table uses the same metatable.
+			// A shared class metatable can see many short-lived instances. Reuse
+			// dead handles without scanning the whole class on every allocation.
+			// Long handles keep resurrected instances subscribed to mode changes.
 			internal void Attach(LuaTable user)
 			{
-				if (sharedUsers == null)
+				users ??= new List<WeakReference<LuaTable>>(1);
+				for (var attempt = 0; attempt < 2 && attempt < users.Count; attempt++)
 				{
-					if (singleUser == null)
+					var slot = users[cursor];
+					cursor = cursor + 1 == users.Count ? 0 : cursor + 1;
+					if (!slot.TryGetTarget(out _))
 					{
-						singleUser = new(user);
+						slot.SetTarget(user);
 						return;
 					}
-					if (!singleUser.TryGetTarget(out var first))
-					{
-						singleUser.SetTarget(user);
-						return;
-					}
-					sharedUsers = new();
-					sharedUsers.Add(first, null);
-					singleUser = null;
 				}
-				sharedUsers.Add(user, null);
+				users.Add(new WeakReference<LuaTable>(user, trackResurrection: true));
 			}
 
 			internal void Detach(LuaTable user)
 			{
-				if (sharedUsers != null)
-					sharedUsers.Remove(user);
-				else
-					singleUser?.SetTarget(null);
+				for (int i = 0; i < users.Count; i++)
+				{
+					if (users[i].TryGetTarget(out var target) && ReferenceEquals(target, user))
+					{
+						users[i].SetTarget(null);
+						cursor = i;
+						break;
+					}
+				}
 			}
 
 			internal void RefreshUsers()
 			{
-				if (sharedUsers != null)
-				{
-					foreach (var pair in sharedUsers)
-						pair.Key.UpdateWeakMode();
-				}
-				else if (singleUser != null && singleUser.TryGetTarget(out var user))
-					user.UpdateWeakMode();
+				if (users == null)
+					return;
+				foreach (var weak in users)
+					if (weak.TryGetTarget(out var user))
+						user.UpdateWeakMode();
 			}
 		}
 
@@ -122,21 +122,21 @@ namespace Neo.IronLua
 
 		// A metatable may acquire or lose __mode after attachment. Keep its
 		// users weak, including when many instances share one class metatable.
-		private void SetMetaTable(LuaTable value)
+		private void SetWeakMetatable(LuaTable value, Lua engine)
 		{
 			if (!ReferenceEquals(metaTable, value))
 			{
 				metaTable?.references?.Detach(this);
 				metaTable = value;
 				value?.References.Attach(this);
-				UpdateWeakMode();
+				UpdateWeakMode(engine);
 			}
 		}
 
 		private void RefreshUsers()
 			=> references?.RefreshUsers();
 
-		private void UpdateWeakMode()
+		private void UpdateWeakMode(Lua engine = null)
 		{
 			// Lua 5.4's traversetable only scans short strings and stops at NUL.
 			var mode = metaTable?.GetMemberValueCore("__mode", rawGet: true) as string;
@@ -175,9 +175,11 @@ namespace Neo.IronLua
 					storage.Store(ref entry, key, value);
 			}
 			References.Weak = storage;
+			if (values && !keys)
+				(engine ?? Lua.DumpScope.Current?.Lua)?.TrackWeakValues(this);
 		}
 
-		private void SweepWeak()
+		internal void SweepWeak()
 		{
 			if (Weak is WeakStorage storage && storage.Collection != GC.CollectionCount(0))
 				SweepWeak(storage);
