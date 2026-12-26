@@ -275,6 +275,9 @@ namespace Neo.IronLua
 
 		#region -- class LuaLoadReturnClosure -----------------------------------------
 
+		internal static LuaSource LoadedSource(Delegate function)
+			=> (function.Target as LuaLoadReturnClosure)?.Source;
+
 		private sealed class LuaLoadReturnClosure : ILuaChunkEnvironment
 		{
 			// Only the environment is a Lua upvalue, even when replaced by debug.setupvalue.
@@ -282,9 +285,12 @@ namespace Neo.IronLua
 			private readonly LuaChunk chunk;
 			private readonly LuaGlobal loader;
 
-			public LuaLoadReturnClosure(LuaGlobal loader, LuaChunk chunk, LuaTable env)
+			internal LuaSource Source { get; }
+
+			public LuaLoadReturnClosure(LuaGlobal loader, LuaChunk chunk, LuaTable env, string source)
 			{
 				this.loader = loader;
+				Source = new LuaSource(source);
 				this.chunk = chunk;
 				this.env = env;
 			}
@@ -298,9 +304,9 @@ namespace Neo.IronLua
 
 		#endregion
 
-		private object LuaLoadReturn(LuaChunk c, LuaTable defaultEnv)
+		private object LuaLoadReturn(LuaChunk c, LuaTable defaultEnv, string source)
 		{
-			var run = new LuaLoadReturnClosure(this, c, defaultEnv);
+			var run = new LuaLoadReturnClosure(this, c, defaultEnv, source);
 			return new Func<object[], LuaResult>(run.Run);
 		} // func LuaLoadReturn
 
@@ -371,7 +377,7 @@ namespace Neo.IronLua
 
 				if (binary)
 					return Lua.LoadDump(code, ModuleAssembly);
-				return LuaLoadReturn(Lua.CompileChunk(code, source, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
+				return LuaLoadReturn(Lua.CompileChunk(code, source, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env, source);
 			}
 			catch (Exception e)
 			{
@@ -423,8 +429,8 @@ namespace Neo.IronLua
 					return Lua.LoadDump(buffer.ToString(), ModuleAssembly);
 				}
 
-				using var lexer = LuaLexer.Create(Path.GetFileName(filename), reader, true, currentLine: header ? 2 : 1);
-				return LuaLoadReturn(Lua.CompileChunk(lexer, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env);
+				using var lexer = LuaLexer.Create(filename, reader, true, currentLine: header ? 2 : 1);
+				return LuaLoadReturn(Lua.CompileChunk(lexer, DefaultCompileOptions, new KeyValuePair<string, Type>("...", typeof(object[]))), env, filename);
 			}
 			catch (Exception e) when (e is IOException or UnauthorizedAccessException or LuaParseException)
 			{

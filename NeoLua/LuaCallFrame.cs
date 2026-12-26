@@ -69,7 +69,7 @@ namespace Neo.IronLua
 			var line = -1;
 			LuaSource info;
 			if (target is Delegate function)
-				info = LuaEmit.FunctionSource(function) ?? LuaSource.Native;
+				info = LuaGlobal.LoadedSource(function) ?? LuaEmit.FunctionSource(function) ?? LuaSource.Native;
 			else if (target is ILuaMethod)
 				info = LuaSource.Native;
 			else

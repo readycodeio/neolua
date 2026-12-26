@@ -71,6 +71,8 @@ uses the first readable file. With `package.path = "./?.lua"`,
 `"util.tester"` and the resolved filename. The keys in `package.preload`
 and `package.loaded` keep the dots. NeoLua also accepts an existing
 directory in `package.path` as shorthand for a `?.lua` template inside it.
+Both lookup functions expand this shorthand and the host variables
+`%currentdirectory%` and `%executingdirectory%`.
 
 `package.searchpath(name, path [, sep [, rep]])` searches a
 semicolon-separated list of templates without loading a module. It
@@ -142,10 +144,26 @@ returns `nil` when exact conversion fails. `math.mininteger` and
 integers as unsigned values.
 
 The math library includes rounding, powers, logarithms, trigonometry and
-extrema. `math.huge` is `Double.MaxValue`. `math.random` uses `System.Random`
-with 32-bit integer bounds and an exclusive upper bound for distinct limits.
-`math.randomseed` takes a single seed. Scripts that depend on Lua's random
-sequence or inclusive upper bound need adjustment.
+extrema. `math.huge` is positive infinity. Lua scripts use the Lua 5.4
+random generator with 64-bit integers. Given the same pair of seeds,
+the same sequence of calls produces the same results as stock Lua 5.4.
+
+```lua
+local a, b = math.randomseed(42, 17)
+local roll = math.random(1, 6)    -- Both 1 and 6 are possible.
+math.randomseed(a, b)
+assert(math.random(6) == roll)
+```
+
+`math.random()` returns a float in [0, 1). `math.random(0)` returns a
+signed 64-bit integer using all 64 random bits. `math.randomseed()`
+chooses and returns 2 seeds that you can save and replay. A single
+explicit seed sets the second seed to 0.
+
+Each `Lua` engine owns its generator. Its environments share that state.
+Seed scripts from C# with `env.DoChunk("math.randomseed(42)", "seed.lua")`.
+Direct CLR calls to the static `LuaLibraryMath` helpers, including through
+a C# dynamic receiver, use a separate legacy generator.
 
 Use Lua's integer bit operators for full-width operations. The optional
 compatibility library `bit32` uses the low 32 bits of operands. It provides
@@ -194,6 +212,30 @@ Review access to `io.popen`, `os.execute` and `os.exit` when exposing
 the standard environment to scripts. They can start or terminate processes.
 
 ## Debugging
+
+Use `debug.getinfo(1, "Sl")` for the current Lua call and level 2 for
+its caller. A level beyond the Lua call stack returns `nil`. Pass a
+function instead of a level to inspect its definition without running it.
+
+```lua
+local function log(message)
+    local caller = debug.getinfo(2, "Sl")
+    print(caller.short_src, caller.currentline, message)
+end
+log("ready")
+```
+
+`S` selects the source name, short name, kind and definition lines.
+`l` selects the current line, or -1 for a function inspected directly.
+`u` includes the parameter count and vararg flag. With a function
+argument, `f` returns the supplied function. Omitting the options requests
+all of these fields.
+
+The compiler tracks Lua calls and dynamic member and index access on the
+current thread. CLR dispatch frames, suspended threads and implicit operator
+calls do not have a complete Lua stack representation. Active closures,
+upvalue counts, inferred call names, transfer details, tail-call history and
+tables of executable lines are outside this source-location support.
 
 `debug.traceback` formats a stack trace. For captured variables the debug
 library provides `getupvalue`, `setupvalue`, `upvalueid` and `upvaluejoin`.

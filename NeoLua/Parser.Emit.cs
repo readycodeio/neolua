@@ -196,18 +196,16 @@ namespace Neo.IronLua
 			return scope.Options.SandboxCore(getMember, instance, sMember);
 		} // func MemberGetSandbox
 
-		private static DynamicExpression ModuleDynamic(Scope scope, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null, Type[] annotations = null)
-			=> LuaModuleBinder.Dynamic(scope.Module, binder, args, aliases, annotations);
-
-		private static DynamicExpression ModuleDynamic(Scope scope, CallSiteBinder binder, params Expression[] args)
-			=> LuaModuleBinder.Dynamic(scope.Module, binder, args);
+		// Reads and writes may themselves call __index or __newindex.
+		private static DynamicExpression ModuleDynamic(Scope scope, Token token, CallSiteBinder binder, params Expression[] args)
+			=> DynamicCall(scope, token, binder, args);
 
 		private static Expression MemberGetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName)
 		{
 			var lua = scope.Runtime;
 			// if this is a dynamic type, let the type deside what is to do
 			if (LuaEmit.IsDynamicType(instance.Type))
-				return ModuleDynamic(scope, lua.GetGetMemberBinder(memberName), ConvertObjectExpression(lua, tokenStart, instance, true));
+				return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName), ConvertObjectExpression(lua, tokenStart, instance, true));
 
 			return SafeExpression(() => scope.BindMember(module =>
 			{
@@ -224,7 +222,7 @@ namespace Neo.IronLua
 						if (result.Type.IsByRef || !instance.Type.IsValueType && result is MemberExpression { Member: FieldInfo { IsInitOnly: false } }
 							&& LuaStruct.IsStruct(result.Type))
 						{
-							var read = ModuleDynamic(scope, lua.GetGetMemberBinder(memberName), instance);
+							var read = ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName), instance);
 							if (LuaStruct.IsStruct(result.Type.GetElementType() ?? result.Type))
 								scope.Root.KnownBorrows.Add(read);
 							return read;
@@ -262,19 +260,19 @@ namespace Neo.IronLua
 			// A single site may alternate between CLR receivers and Lua tables.
 			// Capture the receiver once, before the key and the right-hand side.
 			if (operands[0] == scope.Root.Environment || !MayExport(value))
-				return ModuleDynamic(scope, binder, operands);
+				return ModuleDynamic(scope, token, binder, operands);
 			// A member store on a local has no intervening key evaluation.
 			// Test the local directly without introducing another live borrow.
 			if (operands.Length == 2 && operands[0] is ParameterExpression)
 			{
 				operands[^1] = TableOperand(scope, token, Expression.TypeIs(operands[0], typeof(LuaTable)), value, operands[^1]);
-				return ModuleDynamic(scope, binder, operands);
+				return ModuleDynamic(scope, token, binder, operands);
 			}
 			var receiver = Expression.Variable(operands[0].Type);
 			var read = Expression.Assign(receiver, operands[0]);
 			operands[0] = receiver;
 			operands[^1] = TableOperand(scope, token, Expression.TypeIs(receiver, typeof(LuaTable)), value, operands[^1]);
-			return Expression.Block(new[] { receiver }, read, ModuleDynamic(scope, binder, operands));
+			return Expression.Block(new[] { receiver }, read, ModuleDynamic(scope, token, binder, operands));
 		}
 
 		private static Expression MemberSetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName, Expression set)
@@ -401,7 +399,7 @@ namespace Neo.IronLua
 			}
 			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
 				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.PropertyType.IsByRef && p.GetIndexParameters().Length != 0))
-				return MemberGetSandbox(scope, ModuleDynamic(scope, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length)),
+				return MemberGetSandbox(scope, DynamicCall(scope, tStart, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length)),
 					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, getExpressionFunction, getExpressionTypeFunction)), instance, null);
 			else
 				return MemberGetSandbox(scope, SafeExpression(() => scope.BindMember(module =>
@@ -476,6 +474,14 @@ namespace Neo.IronLua
 			return ConvertObjectExpression(scope.Runtime, start, argument, forceObject);
 		}
 
+		// The module is the final DLR operand. Record the caller after evaluating
+		// the receiver and arguments, which can themselves make calls on other lines.
+		private static DynamicExpression DynamicCall(Scope scope, Token token, CallSiteBinder binder, IEnumerable<Expression> args, int?[] aliases = null, Type[] annotations = null)
+		{
+			var module = scope.Module ?? Expression.Constant(null, typeof(Assembly));
+			return LuaModuleBinder.Dynamic(Expression.Block(scope.RecordCall(token), module), binder, args, aliases, annotations);
+		}
+
 		private static Expression InvokeExpression(Scope scope, Token tStart, Expression instance, InvokeResult result, ArgumentsList arguments, bool lParse)
 		{
 			var invoke = typeof(Delegate).IsAssignableFrom(instance.Type) ? instance.Type.GetMethod("Invoke") : null;
@@ -517,10 +523,10 @@ namespace Neo.IronLua
 					operands[1] = table;
 					operands[3] = TableOperand(scope, tStart, raw, args[2], operands[3]);
 					return Expression.Block(new[] { callable, table, raw }, read, target, check, EnsureInvokeResult(scope, tStart,
-						ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands), result, instance, null));
+						DynamicCall(scope, tStart, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands), result, instance, null));
 				}
 				return EnsureInvokeResult(scope, tStart,
-					ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands, arguments.Aliases, arguments.Annotations),
+					DynamicCall(scope, tStart, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands, arguments.Aliases, arguments.Annotations),
 					result, instance, null);
 			}
 			else if (invoke != null)
@@ -528,10 +534,23 @@ namespace Neo.IronLua
 				// The guard and the call must see the same delegate, even for
 				// expressions such as a property with a side-effecting getter.
 				var target = Expression.Variable(instance.Type, "#delegate");
+				Expression Invoke(Expression callable, MethodInfo signature, Expression[] args)
+				{
+					var location = scope.RecordCall(tStart);
+					if (args.Length == 0 || args[^1].Type.IsByRefLike || signature.GetParameters()[^1].ParameterType.IsByRef)
+						return Expression.Block(location, Expression.Invoke(callable, args));
+
+					// Keep by-reference operands addressable. An ordinary final
+					// argument can be evaluated once before updating the caller.
+					var last = Expression.Variable(args[^1].Type);
+					args[^1] = Expression.Block(new[] { last }, Expression.Assign(last, args[^1]), location, last);
+					return Expression.Invoke(callable, args);
+				}
+
 				Expression Bind(Expression callable, MethodInfo invoke)
 					=> SafeExpression(() => scope.BindMember(module => LuaEmit.BindParameter<Expression>(
 						scope.Runtime,
-						args => Expression.Invoke(callable, args),
+						args => Invoke(callable, invoke, args),
 						invoke.GetParameters(),
 						arguments.CallInfo,
 						arguments.Expressions,
@@ -617,7 +636,7 @@ namespace Neo.IronLua
 			var memberBinder = scope.Runtime.GetInvokeMemberBinder(name, callInfo);
 			var type = args[0].Type;
 			if (type != typeof(object) && !type.IsInterface && !typeof(LuaTable).IsAssignableFrom(type))
-				return Finish(ModuleDynamic(scope, memberBinder, args, arguments.Aliases, arguments.Annotations));
+				return Finish(DynamicCall(scope, token, memberBinder, args, arguments.Aliases, arguments.Annotations));
 
 			// A table call t:f(x) reads t.f before evaluating x and calls it with t as self.
 			// Store each expression once so nested calls do not duplicate their argument trees.
@@ -634,8 +653,8 @@ namespace Neo.IronLua
 
 			var tableCall = new CallInfo(callInfo.ArgumentCount + 1, callInfo.ArgumentNames);
 			body[^1] = Expression.Condition(isTable,
-				Finish(ModuleDynamic(scope, scope.Runtime.GetInvokeBinder(tableCall), values.Prepend(method), arguments.Aliases, arguments.Annotations)),
-				Finish(ModuleDynamic(scope, memberBinder, values, arguments.Aliases, arguments.Annotations)));
+				Finish(DynamicCall(scope, token, scope.Runtime.GetInvokeBinder(tableCall), values.Prepend(method), arguments.Aliases, arguments.Annotations)),
+				Finish(DynamicCall(scope, token, memberBinder, values, arguments.Aliases, arguments.Annotations)));
 			return Expression.Block(values.Append(method), body);
 		}
 

@@ -236,7 +236,7 @@ namespace Neo.IronLua
 		public LuaChunk CompileChunk(string fileName, LuaCompileOptions options, params KeyValuePair<string, Type>[] args)
 		{
 			using (var sr = new StreamReader(fileName))
-			using (var lex = LuaLexer.Create(Path.GetFileName(fileName), sr, true))
+			using (var lex = LuaLexer.Create(fileName, sr, true))
 				return CompileChunkCore(lex, options, args);
 		} // func CompileChunk
 

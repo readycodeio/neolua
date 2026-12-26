@@ -440,13 +440,13 @@ namespace Neo.IronLua
 
 			public Expression Module => Root.ModuleValue;
 
-			public void RecordCall(Token position)
+			public Expression RecordCall(Token position)
 			{
 				var scope = this;
 				while (scope is not LambdaScope)
 					scope = scope.parent;
 				var frame = ((LambdaScope)scope).CallFrame ??= Expression.Variable(typeof(LuaCallFrame), "#frame");
-				AddExpression(Expression.Assign(Expression.Field(frame, nameof(LuaCallFrame.Line)), Expression.Constant(position.Start.Line)));
+				return Expression.Assign(Expression.Field(frame, nameof(LuaCallFrame.Line)), Expression.Constant(position.Start.Line));
 			}
 
 			public Expression BindMember(Func<LuaMemberAccess, Expression> bind)
@@ -1038,7 +1038,6 @@ namespace Neo.IronLua
 				{
 					if (Arguments is null)
 						throw ParseError(Position, "function arguments expected");
-					scope.RecordCall(Position);
 					if (Arguments.Count > 0)
 					{
 						// First the arguments are pushed on the stack, and later comes the call, so we wrap the last parameter
