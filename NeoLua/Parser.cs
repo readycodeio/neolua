@@ -983,11 +983,11 @@ namespace Neo.IronLua
 					&& ResolveTypeReference(Instance) is LuaType type && LuaMemberAccess.CanAccess(type.Type, LuaMemberAccess.All) && BindStaticMethod(type))
 					Instance = Expression.Constant(type);
 				else
-					GenerateGet(scope, InvokeResult.Object);
+					GenerateGet(scope, InvokeResult.Object, LuaMemberRead.Callable);
 				Arguments = arguments;
 			}
 
-			public Expression GenerateGet(Scope scope, InvokeResult result)
+			public Expression GenerateGet(Scope scope, InvokeResult result, LuaMemberRead read = LuaMemberRead.Value)
 			{
 				if (Instance?.Type.IsByRefLike == true)
 					scope.Root.HasViewReceivers = true;
@@ -1024,7 +1024,7 @@ namespace Neo.IronLua
 				{
 					// Convert the member to an instance
 					MarkReceiver();
-					Instance = MemberGetExpression(scope, Position, Instance, Member);
+					Instance = MemberGetExpression(scope, Position, Instance, Member, read);
 					Member = null;
 					MethodMember = false;
 				}
@@ -2007,12 +2007,15 @@ namespace Neo.IronLua
 				{
 					case LuaToken.BracketSquareOpen: // Index
 						code.Next();
-						info.GenerateGet(scope, InvokeResult.Object);
-						if (code.Current.Typ == LuaToken.BracketSquareClose)
-							info.Indices = new Expression[0];
-						else
-							info.Indices = ParseExpressionList(scope, code).ToArray();
+						var indices = code.Current.Typ == LuaToken.BracketSquareClose
+							? Array.Empty<Expression>() : ParseExpressionList(scope, code).ToArray();
 						FetchToken(LuaToken.BracketSquareClose, code);
+						// Only a directly indexed CLR name may implicitly call a closed
+						// method. Explicit calls and signature selectors need the group.
+						var callable = code.Current.Typ is LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String
+							|| code.Current.Typ == LuaToken.Colon && code.LookAhead.Typ == LuaToken.KwFunction;
+						info.GenerateGet(scope, InvokeResult.Object, callable ? LuaMemberRead.IndexedCall : LuaMemberRead.Indexed);
+						info.Indices = indices;
 						break;
 
 					case LuaToken.Dot: // Property of an class
@@ -2034,7 +2037,7 @@ namespace Neo.IronLua
 						break;
 
 					case LuaToken.Colon when code.LookAhead.Typ == LuaToken.KwFunction:
-						var target = info.GenerateGet(scope, InvokeResult.Object);
+						var target = info.GenerateGet(scope, InvokeResult.Object, LuaMemberRead.Callable);
 						info.Position = code.Current;
 						code.Next(); // colon
 						var signature = ParseMethodSignature(scope, code);

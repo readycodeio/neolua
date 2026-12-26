@@ -64,9 +64,12 @@ namespace Neo.IronLua
 
 			public Assembly Module { get; }
 
-			public LuaGetMemberBinder(Lua lua, string name, Assembly module = null)
+			internal LuaMemberRead ReadMode { get; }
+
+			public LuaGetMemberBinder(Lua lua, string name, Assembly module = null, LuaMemberRead readMode = LuaMemberRead.Callable)
 			  : base(name, false)
 			{
+				ReadMode = readMode;
 				Module = module;
 				this.lua = lua;
 			} // ctor
@@ -91,7 +94,7 @@ namespace Neo.IronLua
 					var restrictions = target.Restrictions.Merge(BindingRestrictions.GetTypeRestriction(target.Expression, target.LimitType));
 
 					// try to bind the member
-					switch (LuaEmit.TryGetMember(target.Expression, target.LimitType, Name, IgnoreCase, out var expr, Module))
+					switch (LuaEmit.TryGetMember(target.Expression, target.LimitType, Name, IgnoreCase, out var expr, Module, ReadMode))
 					{
 						case LuaTryGetMemberReturn.None:
 							return errorSuggestion ?? new DynamicMetaObject(Expression.Default(ReturnType), restrictions);
@@ -654,7 +657,7 @@ namespace Neo.IronLua
 		#region -- Binder Cache -------------------------------------------------------
 
 		private readonly Dictionary<ExpressionType, CallSiteBinder> operationBinder = new Dictionary<ExpressionType, CallSiteBinder>();
-		private readonly Dictionary<string, CallSiteBinder> getMemberBinder = new Dictionary<string, CallSiteBinder>();
+		private readonly Dictionary<(string, LuaMemberRead), CallSiteBinder> getMemberBinder = new();
 		private readonly Dictionary<string, CallSiteBinder> setMemberBinder = new Dictionary<string, CallSiteBinder>();
 		private readonly Dictionary<CallInfo, CallSiteBinder> getIndexBinder = new Dictionary<CallInfo, CallSiteBinder>();
 		private readonly Dictionary<CallInfo, CallSiteBinder> setIndexBinder = new Dictionary<CallInfo, CallSiteBinder>();
@@ -771,12 +774,12 @@ namespace Neo.IronLua
 			}
 		} // func GetSetMemberBinder
 
-		internal CallSiteBinder GetGetMemberBinder(string name)
+		internal CallSiteBinder GetGetMemberBinder(string name, LuaMemberRead readMode)
 		{
 			lock (getMemberBinder)
 			{
-				if (!getMemberBinder.TryGetValue(name, out var b))
-					b = getMemberBinder[name] = new LuaGetMemberBinder(this, name);
+				if (!getMemberBinder.TryGetValue((name, readMode), out var b))
+					b = getMemberBinder[(name, readMode)] = new LuaGetMemberBinder(this, name, readMode: readMode);
 				return b;
 			}
 		} // func GetGetMemberBinder

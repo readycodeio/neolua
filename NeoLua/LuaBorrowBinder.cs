@@ -159,7 +159,8 @@ namespace Neo.IronLua
 				return Error("Cannot pass or store a scoped view through an object.");
 			else if (operation is GetMemberBinder get)
 			{
-				if (LuaEmit.TryGetMember(target.Expression, type, get.Name, get.IgnoreCase, out body, module) != LuaTryGetMemberReturn.ValidExpression)
+				if (LuaEmit.TryGetMember(target.Expression, type, get.Name, get.IgnoreCase, out body, module,
+					(get as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable) != LuaTryGetMemberReturn.ValidExpression)
 					return Error($"Cannot read member '{get.Name}' of a scoped view.");
 			}
 			else if (operation is SetMemberBinder set)

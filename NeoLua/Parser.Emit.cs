@@ -200,17 +200,17 @@ namespace Neo.IronLua
 		private static DynamicExpression ModuleDynamic(Scope scope, Token token, CallSiteBinder binder, params Expression[] args)
 			=> DynamicCall(scope, token, binder, args);
 
-		private static Expression MemberGetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName)
+		private static Expression MemberGetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName, LuaMemberRead readMode)
 		{
 			var lua = scope.Runtime;
 			// if this is a dynamic type, let the type deside what is to do
 			if (LuaEmit.IsDynamicType(instance.Type))
-				return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName), ConvertObjectExpression(lua, tokenStart, instance, true));
+				return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName, readMode), ConvertObjectExpression(lua, tokenStart, instance, true));
 
 			return SafeExpression(() => scope.BindMember(module =>
 			{
 				Expression result;
-				switch (LuaEmit.TryGetMember(instance, instance.Type, memberName, false, out result, module))
+				switch (LuaEmit.TryGetMember(instance, instance.Type, memberName, false, out result, module, readMode))
 				{
 					case LuaTryGetMemberReturn.None:
 						throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type.Name, memberName);
@@ -222,7 +222,7 @@ namespace Neo.IronLua
 						if (result.Type.IsByRef || !instance.Type.IsValueType && result is MemberExpression { Member: FieldInfo { IsInitOnly: false } }
 							&& LuaStruct.IsStruct(result.Type))
 						{
-							var read = ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName), instance);
+							var read = ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName, readMode), instance);
 							if (LuaStruct.IsStruct(result.Type.GetElementType() ?? result.Type))
 								scope.Root.KnownBorrows.Add(read);
 							return read;
@@ -234,8 +234,8 @@ namespace Neo.IronLua
 			}), tokenStart);
 		} // func MemberGetExpressionCore
 
-		private static Expression MemberGetExpression(Scope scope, Token tokenStart, Expression instance, string memberName)
-			=> MemberGetSandbox(scope, MemberGetExpressionCore(scope, tokenStart, instance, memberName), instance, memberName);
+		private static Expression MemberGetExpression(Scope scope, Token tokenStart, Expression instance, string memberName, LuaMemberRead readMode = LuaMemberRead.Callable)
+			=> MemberGetSandbox(scope, MemberGetExpressionCore(scope, tokenStart, instance, memberName, readMode), instance, memberName);
 
 		private static bool MayExport(Expression value)
 			=> value.Type.IsByRefLike || value.Type == typeof(object) || value.Type == typeof(LuaResult)

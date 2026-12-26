@@ -170,7 +170,8 @@ namespace Neo.IronLua
 				if (type != null) // there is a valid type
 				{
 					Expression expr;
-					var r = LuaEmit.TryGetMember(null, type, binder.Name, binder.IgnoreCase, out expr, (binder as ILuaBinder)?.Module);
+					var r = LuaEmit.TryGetMember(null, type, binder.Name, binder.IgnoreCase, out expr, (binder as ILuaBinder)?.Module,
+						(binder as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable);
 					if (r == LuaTryGetMemberReturn.ValidExpression)
 					{
 						return new DynamicMetaObject(Lua.EnsureType(expr, binder.ReturnType), restrictions);
@@ -2217,6 +2218,14 @@ namespace Neo.IronLua
 		private readonly bool isMemberCall;
 		internal readonly MethodInfo[] methods;
 
+		// Only the CLR member binder can produce this transient group. A saved
+		// method (including one in a table) keeps ordinary type selection semantics.
+		private bool propertySelection { get; init; }
+
+		internal static LuaOverloadedMethod PropertySelection(object instance, MethodInfo[] methods, Type targetType)
+			=> new(instance, methods, false, methods[0].DeclaringType == targetType ? null : targetType)
+				{ propertySelection = true };
+
 		#region -- Ctor/Dtor ----------------------------------------------------------
 
 		/// <summary></summary>
@@ -2273,6 +2282,16 @@ namespace Neo.IronLua
 			{
 				var typeArguments = indexes.Select((index, i) => SignatureType(index.Value, i + 1)).ToArray();
 				var selected = CloseGenericMethods(method, typeArguments, (binder as ILuaBinder)?.Module);
+				if (method is LuaOverloadedMethod { propertySelection: true })
+				{
+					var closed = selected is LuaMethod one ? new[] { one.Method } : ((LuaOverloadedMethod)selected).methods;
+					if (LuaEmit.PropertyMethod(closed, selected.Instance == null ? null : selected.Type) is MethodInfo property)
+					{
+						var call = LuaMethod.BindInvoke(Lua.GetRuntime(binder), target.Expression, method, property,
+							new CallInfo(0), Array.Empty<DynamicMetaObject>(), binder.ReturnType, (binder as ILuaBinder)?.Module);
+						return new DynamicMetaObject(call.Expression, restrictions);
+					}
+				}
 				var member = Expression.Constant(selected.IsMemberCall);
 				var owner = Expression.Constant(selected.IsExtension ? selected.Type : null, typeof(Type));
 				result = selected is LuaMethod single
