@@ -37,6 +37,15 @@ namespace Neo.IronLua
 
 	#region -- enum LuaTryGetMemberReturn ---------------------------------------------
 
+	internal enum LuaMemberRead
+	{
+		Callable,    // name() or name : function(...)
+		Value,       // name
+		SingleValue, // name used in a single-value context
+		Indexed,     // name[...]
+		IndexedCall  // name[...]() or name[...] : function(...)
+	}
+
 	internal enum LuaTryGetMemberReturn
 	{
 		None,
@@ -2029,7 +2038,31 @@ namespace Neo.IronLua
 		internal static bool CanWrite(PropertyInfo property, LuaMemberAccess module = null)
 			=> LuaMemberAccess.CanAccess(property.SetMethod, module) && !IsInitOnlySetter(property.SetMethod);
 
-		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase, out Expression result, LuaMemberAccess module = null)
+		private static readonly CallInfo noArguments = new(0);
+
+		// Select at the call boundary only. An ordinary field, property or table
+		// entry holding a LuaResult remains an indexable result list.
+		internal static Expression SinglePropertyResult(Expression value, Type returnType)
+			=> returnType == typeof(object) || typeof(ILuaValues).IsAssignableFrom(returnType)
+				? Expression.Call(typeof(LuaResult), nameof(LuaResult.GetObject), null, Lua.EnsureType(value, typeof(object)))
+				: value;
+
+		internal static bool IsPropertyMethod(MethodInfo method)
+			=> method.ReturnType != typeof(void) && method.GetParameters().Length == 0
+				&& method.IsDefined(typeof(LuaPropertyAttribute), inherit: true);
+
+		// Rank the same visible overloads as an explicit zero-argument call.
+		// Never infer a generic method for an implicit read.
+		internal static MethodInfo PropertyMethod(MethodInfo[] methods, Type receiver)
+		{
+			if (!methods.Any(m => !m.ContainsGenericParameters && IsPropertyMethod(m)))
+				return null;
+			var selected = FindMember(methods, noArguments, Type.EmptyTypes, t => t, receiver != null, receiver);
+			return selected != null && IsPropertyMethod(selected) ? selected : null;
+		}
+
+		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase,
+			out Expression result, LuaMemberAccess module = null, LuaMemberRead readMode = LuaMemberRead.Callable)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
 			var enumerateType = GetMethodEnumeratorType(target, targetType);
@@ -2053,11 +2086,35 @@ namespace Neo.IronLua
 						return LuaTryGetMemberReturn.ValidExpression;
 					}
 
-					if (memberEnum.MoveNext()) // more than one overload
+					var overloads = memberEnum.MoveNext()
+						? luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase, module).ToArray() : null;
+					if (readMode != LuaMemberRead.Callable)
+					{
+						var methods = overloads ?? new[] { methodInfo };
+						if (readMode is LuaMemberRead.Indexed or LuaMemberRead.IndexedCall && methods.Any(m => m.IsGenericMethodDefinition))
+						{
+							if (readMode == LuaMemberRead.Indexed && methods.Any(m => m.IsGenericMethodDefinition && IsPropertyMethod(m)))
+							{
+								result = Expression.Call(typeof(LuaOverloadedMethod), nameof(LuaOverloadedMethod.PropertySelection), null,
+									CaptureReceiver(target), Expression.Constant(methods), Expression.Constant(targetType, typeof(Type)));
+								return LuaTryGetMemberReturn.ValidExpression;
+							}
+						}
+						else if (PropertyMethod(methods, target == null ? null : targetType) is MethodInfo property)
+						{
+							result = InvokeMethod(null, property, target, noArguments, Array.Empty<Expression>(),
+								e => e, _ => targetType, false, module);
+							if (readMode != LuaMemberRead.Value)
+								result = SinglePropertyResult(result, property.ReturnType);
+							return LuaTryGetMemberReturn.ValidExpression;
+						}
+					}
+
+					if (overloads != null)
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,
 							CaptureReceiver(target),
-							Expression.Constant(luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase, module).ToArray()),
+							Expression.Constant(overloads),
 							Expression.Constant(false),
 							Expression.Constant(methodInfo.DeclaringType != targetType ? targetType : null, typeof(Type))
 						);

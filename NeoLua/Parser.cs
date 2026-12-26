@@ -777,7 +777,8 @@ namespace Neo.IronLua
 		{
 			None,
 			Object,
-			LuaResult
+			LuaResult,
+			SingleAssignment
 		} // enum GenerateResult
 
 		#endregion
@@ -983,11 +984,11 @@ namespace Neo.IronLua
 					&& ResolveTypeReference(Instance) is LuaType type && LuaMemberAccess.CanAccess(type.Type, LuaMemberAccess.All) && BindStaticMethod(type))
 					Instance = Expression.Constant(type);
 				else
-					GenerateGet(scope, InvokeResult.Object);
+					GenerateGet(scope, InvokeResult.Object, LuaMemberRead.Callable);
 				Arguments = arguments;
 			}
 
-			public Expression GenerateGet(Scope scope, InvokeResult result)
+			public Expression GenerateGet(Scope scope, InvokeResult result, LuaMemberRead read = LuaMemberRead.Value)
 			{
 				if (Instance?.Type.IsByRefLike == true)
 					scope.Root.HasViewReceivers = true;
@@ -1017,14 +1018,16 @@ namespace Neo.IronLua
 						Indices[Indices.Length - 1] = WrapDebugInfo(scope.EmitExpressionDebug, true, Position, Position, Indices[Indices.Length - 1]); // Let the type as it is
 					}
 
-					Instance = IndexGetExpression(scope, Position, Instance, Indices);
+					Instance = IndexGetExpression(scope, Position, Instance, Indices, result == InvokeResult.Object || read == LuaMemberRead.SingleValue);
 					Indices = null;
 				}
 				else if (Instance != null && Member != null && Indices is null && Arguments is null && !MethodMember)
 				{
 					// Convert the member to an instance
 					MarkReceiver();
-					Instance = MemberGetExpression(scope, Position, Instance, Member);
+					if (result == InvokeResult.Object && read == LuaMemberRead.Value)
+						read = LuaMemberRead.SingleValue;
+					Instance = MemberGetExpression(scope, Position, Instance, Member, read);
 					Member = null;
 					MethodMember = false;
 				}
@@ -1638,7 +1641,7 @@ namespace Neo.IronLua
 				code.Next();
 
 				// parse all expressions
-				using (var expr = ParseExpressionList(scope, code).GetEnumerator())
+				using (var expr = ParseExpressionList(scope, code, targets: prefixes.Count).GetEnumerator())
 				{
 					expr.MoveNext();
 
@@ -2007,12 +2010,15 @@ namespace Neo.IronLua
 				{
 					case LuaToken.BracketSquareOpen: // Index
 						code.Next();
-						info.GenerateGet(scope, InvokeResult.Object);
-						if (code.Current.Typ == LuaToken.BracketSquareClose)
-							info.Indices = new Expression[0];
-						else
-							info.Indices = ParseExpressionList(scope, code).ToArray();
+						var indices = code.Current.Typ == LuaToken.BracketSquareClose
+							? Array.Empty<Expression>() : ParseExpressionList(scope, code).ToArray();
 						FetchToken(LuaToken.BracketSquareClose, code);
+						// Only a directly indexed CLR name may implicitly call a closed
+						// method. Explicit calls and signature selectors need the group.
+						var callable = code.Current.Typ is LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String
+							|| code.Current.Typ == LuaToken.Colon && code.LookAhead.Typ == LuaToken.KwFunction;
+						info.GenerateGet(scope, InvokeResult.Object, callable ? LuaMemberRead.IndexedCall : LuaMemberRead.Indexed);
+						info.Indices = indices;
 						break;
 
 					case LuaToken.Dot: // Property of an class
@@ -2034,7 +2040,7 @@ namespace Neo.IronLua
 						break;
 
 					case LuaToken.Colon when code.LookAhead.Typ == LuaToken.KwFunction:
-						var target = info.GenerateGet(scope, InvokeResult.Object);
+						var target = info.GenerateGet(scope, InvokeResult.Object, LuaMemberRead.Callable);
 						info.Position = code.Current;
 						code.Next(); // colon
 						var signature = ParseMethodSignature(scope, code);
@@ -2173,11 +2179,11 @@ namespace Neo.IronLua
 
 		#region -- Parse Expressions --------------------------------------------------
 
-		private static IEnumerable<Expression> ParseExpressionList(Scope scope, ILuaLexer code, InvokeResult first = InvokeResult.LuaResult)
+		private static IEnumerable<Expression> ParseExpressionList(Scope scope, ILuaLexer code, InvokeResult first = InvokeResult.LuaResult, int targets = 0)
 		{
 			while (true)
 			{
-				yield return ParseExpression(scope, code, first, scope.EmitExpressionDebug);
+				yield return ParseExpression(scope, code, --targets == 0 ? InvokeResult.SingleAssignment : first, scope.EmitExpressionDebug);
 				first = InvokeResult.LuaResult;
 
 				// A comma introduces the next expression.
@@ -2467,16 +2473,22 @@ namespace Neo.IronLua
 		private static Expression ParseExpressionCast(Scope scope, ILuaLexer code, InvokeResult result, ref bool doWrap)
 		{
 			// cast ::= cast(type, expr)
+			PrefixMemberInfo prefix;
 			if (code.Current.Typ == LuaToken.KwCast)
 			{
 				var tStart = code.Current;
 				doWrap |= true;
-				var prefix = new PrefixMemberInfo(tStart, ParsePrefixCast(scope, code), null, null, null);
+				prefix = new PrefixMemberInfo(tStart, ParsePrefixCast(scope, code), null, null, null);
 				ParseSuffix(scope, code, prefix);
-				return prefix.GenerateGet(scope, result);
 			}
 			else
-				return ParsePrefix(scope, code).GenerateGet(scope, result);
+				prefix = ParsePrefix(scope, code);
+
+			// A dynamically bound property call has no Invoke node for the usual
+			// result adjustment. Tell its binder when expansion is impossible.
+			var single = result == InvokeResult.SingleAssignment || code.Current.Typ == LuaToken.Comma;
+			return prefix.GenerateGet(scope, result == InvokeResult.SingleAssignment ? InvokeResult.LuaResult : result,
+				single ? LuaMemberRead.SingleValue : LuaMemberRead.Value);
 		} // func ParseExpressionCast
 
 		private static Expression ParsePrefixCast(Scope scope, ILuaLexer code)

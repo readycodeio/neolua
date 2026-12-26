@@ -159,7 +159,8 @@ namespace Neo.IronLua
 				return Error("Cannot pass or store a scoped view through an object.");
 			else if (operation is GetMemberBinder get)
 			{
-				if (LuaEmit.TryGetMember(target.Expression, type, get.Name, get.IgnoreCase, out body, module) != LuaTryGetMemberReturn.ValidExpression)
+				if (LuaEmit.TryGetMember(target.Expression, type, get.Name, get.IgnoreCase, out body, module,
+					(get as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable) != LuaTryGetMemberReturn.ValidExpression)
 					return Error($"Cannot read member '{get.Name}' of a scoped view.");
 			}
 			else if (operation is SetMemberBinder set)
@@ -180,6 +181,9 @@ namespace Neo.IronLua
 			body = Parser.ProtectView(body);
 			return body.Type.IsByRefLike ? body : Value(body);
 		}
+
+		private static bool ReturnsScopedResult(MethodInfo method)
+			=> method.ReturnType.IsByRef || method.ReturnType.IsByRefLike;
 
 		private Expression Plan(DynamicMetaObject[] all, ParameterExpression[] slots, LuaMemberAccess module)
 		{
@@ -238,6 +242,7 @@ namespace Neo.IronLua
 					: Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Location), new[] { element }, cell, Expression.Constant(true));
 			}
 
+			var singleResult = false;
 			MemberInfo member;
 			var owner = LuaType.GetType(type);
 			var mode = type == operandTypes[0] ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Dynamic;
@@ -254,7 +259,7 @@ namespace Neo.IronLua
 			else if (operation is InvokeMemberBinder call)
 			{
 				var candidates = owner.EnumerateMembers<MethodInfo>(mode, call.Name, call.IgnoreCase, module).ToArray();
-				if (!scoped && !candidates.Any(m => m.ReturnType.IsByRef || m.ReturnType.IsByRefLike))
+				if (!scoped && !candidates.Any(ReturnsScopedResult))
 					return null;
 				if (annotations?.Any(a => a != null && !LuaMemberAccess.CanAccess(a, module)) == true)
 					return Error("Inaccessible argument type.");
@@ -272,7 +277,27 @@ namespace Neo.IronLua
 			else
 			{
 				var name = operation is GetMemberBinder get ? get.Name : ((SetMemberBinder)operation).Name;
-				member = owner.EnumerateMembers<MemberInfo>(mode, name, false, module).FirstOrDefault();
+				using var members = owner.EnumerateMembers<MemberInfo>(mode, name, false, module).GetEnumerator();
+				member = members.MoveNext() ? members.Current : null;
+				if (member is MethodInfo)
+				{
+					if (operation is not Lua.LuaGetMemberBinder { ReadMode: not LuaMemberRead.Callable } read)
+						return null;
+					// Ordinary reads stay on the original Lua site unless an overload
+					// can produce a managed reference or stack-only view.
+					if (!scoped)
+					{
+						while (members.Current is not MethodInfo candidate || !ReturnsScopedResult(candidate))
+							if (!members.MoveNext())
+								return null;
+					}
+					var candidates = owner.EnumerateMembers<MethodInfo>(mode, name, read.IgnoreCase, module).ToArray();
+					// As in LuaEmit.TryGetMember, brackets select generic overloads before indexing a result.
+					if (read.ReadMode is LuaMemberRead.Indexed or LuaMemberRead.IndexedCall && candidates.Any(m => m.IsGenericMethodDefinition))
+						return null;
+					member = LuaEmit.PropertyMethod(candidates, type);
+					singleResult = read.ReadMode != LuaMemberRead.Value;
+				}
 			}
 
 			if (member == null)
@@ -311,9 +336,9 @@ namespace Neo.IronLua
 				if (!LuaMemberAccess.CanAccess(accessor, module) || LuaEmit.IsInitOnlySetter(accessor))
 					return writing ? Immutable(property) : null;
 			}
-			else if (member is MethodInfo method && operation is InvokeMemberBinder or InvokeBinder)
+			else if (member is MethodInfo method)
 			{
-				if (!scoped && !method.ReturnType.IsByRef && !method.ReturnType.IsByRefLike)
+				if (!scoped && !ReturnsScopedResult(method))
 					return null;
 				accessor = method;
 			}
@@ -386,7 +411,7 @@ namespace Neo.IronLua
 				if (member is PropertyInfo && !writing && !byRef && receiver?.Writable == false
 					&& !LuaEmit.IsReadOnly(type, accessor))
 					return Value(Expression.Call(Read(slots[0], type), accessor, arguments));
-				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly);
+				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly, singleResult);
 			}
 
 			var info = operation switch
@@ -412,7 +437,7 @@ namespace Neo.IronLua
 		// use it as an addressable receiver. Keep this bridge small: operands
 		// have already been evaluated and converted, in source order.
 		internal static Expression Access(Type type, MemberInfo member, LuaBorrow.Shape receiver, Expression target,
-			bool replace, Expression[] arguments, bool writable)
+			bool replace, Expression[] arguments, bool writable, bool singleResult = false)
 		{
 			var method = member as MethodInfo;
 			var field = member as FieldInfo;
@@ -484,6 +509,8 @@ namespace Neo.IronLua
 				il.Emit(OpCodes.Ldobj, element);
 			il.Emit(OpCodes.Ret);
 			var call = Expression.Call(bridge, operands);
+			if (singleResult && !address && !output.IsByRefLike)
+				return Value(LuaEmit.SinglePropertyResult(call, output));
 			return output.IsByRefLike ? call : Value(call);
 		}
 	}

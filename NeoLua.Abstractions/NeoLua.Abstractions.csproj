@@ -1,0 +1,14 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Neo.Lua.Abstractions</AssemblyName>
+    <RootNamespace>Neo.IronLua</RootNamespace>
+    <TargetFramework>net10.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>../NeoLua/NeoLua.snk</AssemblyOriginatorKeyFile>
+    <PackageId>NeoLua.Abstractions</PackageId>
+    <Description>Attributes for exposing .NET APIs to Lua without a dependency on the NeoLua compiler.</Description>
+  </PropertyGroup>
+  <Import Project="../NeoLua.NuGet/common.nupkg.targets" />
+</Project>

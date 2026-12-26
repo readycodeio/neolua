@@ -170,7 +170,8 @@ namespace Neo.IronLua
 				if (type != null) // there is a valid type
 				{
 					Expression expr;
-					var r = LuaEmit.TryGetMember(null, type, binder.Name, binder.IgnoreCase, out expr, (binder as ILuaBinder)?.Module);
+					var r = LuaEmit.TryGetMember(null, type, binder.Name, binder.IgnoreCase, out expr, (binder as ILuaBinder)?.Module,
+						(binder as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable);
 					if (r == LuaTryGetMemberReturn.ValidExpression)
 					{
 						return new DynamicMetaObject(Lua.EnsureType(expr, binder.ReturnType), restrictions);
@@ -2120,9 +2121,15 @@ namespace Neo.IronLua
 				if (indexes.Any(c => !c.HasValue))
 					return binder.Defer(indexes);
 
-				// Access the normal index
-				if (indexes.Length == 1 && (indexes[0].LimitType == typeof(int) || indexes[0].LimitType == typeof(LuaInteger)))
-					return binder.FallbackGetIndex(this, indexes);
+				// A transient singleton has the same indexing rules as LuaMethod.
+				if ((!val.propertySelection || val.Count > 1) && indexes.Length == 1
+					&& (indexes[0].LimitType == typeof(int) || indexes[0].LimitType == typeof(LuaInteger)))
+				{
+					// Keep a cached integer rule from accepting a transient singleton.
+					var index = binder.FallbackGetIndex(this, indexes);
+					return new DynamicMetaObject(index.Expression,
+						index.Restrictions.Merge(LuaMethod.BindInvokeRestrictions(Expression, val)));
+				}
 
 				if (binder is Lua.LuaGetIndexBinder)
 					return BindGenericArguments(this, binder, indexes);
@@ -2217,6 +2224,14 @@ namespace Neo.IronLua
 		private readonly bool isMemberCall;
 		internal readonly MethodInfo[] methods;
 
+		// Only the CLR member binder can produce this transient group. A saved
+		// method (including one in a table) keeps ordinary type selection semantics.
+		private bool propertySelection { get; init; }
+
+		internal static LuaOverloadedMethod PropertySelection(object instance, MethodInfo[] methods, Type targetType)
+			=> new(instance, methods, false, methods[0].DeclaringType == targetType ? null : targetType)
+				{ propertySelection = true };
+
 		#region -- Ctor/Dtor ----------------------------------------------------------
 
 		/// <summary></summary>
@@ -2273,6 +2288,18 @@ namespace Neo.IronLua
 			{
 				var typeArguments = indexes.Select((index, i) => SignatureType(index.Value, i + 1)).ToArray();
 				var selected = CloseGenericMethods(method, typeArguments, (binder as ILuaBinder)?.Module);
+				if (method is LuaOverloadedMethod { propertySelection: true })
+				{
+					var closed = selected is LuaMethod one ? new[] { one.Method } : ((LuaOverloadedMethod)selected).methods;
+					if (LuaEmit.PropertyMethod(closed, selected.Instance == null ? null : selected.Type) is MethodInfo property)
+					{
+						var call = LuaMethod.BindInvoke(Lua.GetRuntime(binder), target.Expression, method, property,
+							new CallInfo(0), Array.Empty<DynamicMetaObject>(), binder.ReturnType, (binder as ILuaBinder)?.Module);
+						var value = binder is Lua.LuaGetIndexBinder { SingleResult: true }
+							? LuaEmit.SinglePropertyResult(call.Expression, property.ReturnType) : call.Expression;
+						return new DynamicMetaObject(value, restrictions);
+					}
+				}
 				var member = Expression.Constant(selected.IsMemberCall);
 				var owner = Expression.Constant(selected.IsExtension ? selected.Type : null, typeof(Type));
 				result = selected is LuaMethod single

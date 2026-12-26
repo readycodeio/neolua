@@ -87,6 +87,36 @@ print(board:ToString())  -- 21 points
 
 Brackets supply the generic type in `Repeat<int>`. The argument hint selects the `Append(long)` overload. The `: function(clr.string)` hint saves `Append(string)` as a function bound to `board`.
 
+### Expose a method as a property
+
+A C# library can reference [NeoLua.Abstractions](NeoLua.Abstractions/NeoLua.Abstractions.csproj) alone to use the attribute. The compiler also references this small assembly. Apply `[LuaProperty]` to a value-returning method with no ordinary parameters.
+
+```csharp
+using Neo.IronLua;
+
+public sealed class Catalog
+{
+    [LuaProperty]
+    public string Current() => "active";
+
+    [LuaProperty]
+    public string[] Query<T>() => new[] { typeof(T).Name };
+}
+```
+
+Given a `Catalog` instance exposed as `catalog`, each direct read calls the method once. Explicit calls remain valid.
+
+```lua
+print(catalog.Current)              -- active
+print(catalog.Current())            -- active
+for name in catalog.Query[clr.int] do
+    print(name)                     -- Int32
+end
+local names = catalog.Query[clr.int]()
+```
+
+The brackets supply the generic type arguments. Saving `catalog.Query` before selecting a type preserves the method group. The attribute does not automatically invoke a stored method or delegate.
+
 ### Read a C# output parameter
 
 ```lua

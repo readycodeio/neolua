@@ -19,6 +19,7 @@
         <None Remove="NeoLua.snk" />
   </ItemGroup>
     <ItemGroup>
+    <ProjectReference Include="../NeoLua.Abstractions/NeoLua.Abstractions.csproj" />
     <ProjectReference Include="../readym-emit/src/ReadyM.Emit/ReadyM.Emit.csproj" />
     <EmbeddedResource Include="NeoLua.snk" />
   </ItemGroup>

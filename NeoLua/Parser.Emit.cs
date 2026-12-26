@@ -200,29 +200,43 @@ namespace Neo.IronLua
 		private static DynamicExpression ModuleDynamic(Scope scope, Token token, CallSiteBinder binder, params Expression[] args)
 			=> DynamicCall(scope, token, binder, args);
 
-		private static Expression MemberGetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName)
+		private static Expression MemberGetExpressionCore(Scope scope, Token tokenStart, Expression instance, string memberName, LuaMemberRead readMode)
 		{
 			var lua = scope.Runtime;
-			// if this is a dynamic type, let the type deside what is to do
-			if (LuaEmit.IsDynamicType(instance.Type))
-				return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName), ConvertObjectExpression(lua, tokenStart, instance, true));
+			var targetType = instance.Type;
+			if (LuaEmit.IsDynamicType(targetType))
+			{
+				// Like SetCall, bind a static view producer before the DLR would
+				// box it. Probe metadata only, then bind with the caller's grants.
+				if (readMode == LuaMemberRead.Callable || scope.Options.GetType() != typeof(LuaCompileOptions)
+					|| scope.Options.DynamicSandbox != null || ResolveTypeReference(instance) is not LuaType owner
+					|| !LuaMemberAccess.CanAccess(owner.Type, LuaMemberAccess.All)
+					|| !owner.EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Static, memberName, false, LuaMemberAccess.All)
+						.Any(m => m.ReturnType.IsByRefLike && !m.ContainsGenericParameters && LuaEmit.IsPropertyMethod(m)))
+					return ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName, readMode), ConvertObjectExpression(lua, tokenStart, instance, true));
+
+				targetType = owner.Type;
+				instance = null;
+			}
 
 			return SafeExpression(() => scope.BindMember(module =>
 			{
 				Expression result;
-				switch (LuaEmit.TryGetMember(instance, instance.Type, memberName, false, out result, module))
+				switch (LuaEmit.TryGetMember(instance, targetType, memberName, false, out result, module, readMode))
 				{
 					case LuaTryGetMemberReturn.None:
-						throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type.Name, memberName);
+						throw new LuaEmitException(LuaEmitException.MemberNotFound, targetType.Name, memberName);
 					case LuaTryGetMemberReturn.NotReadable:
-						throw new LuaEmitException(LuaEmitException.CanNotReadMember, instance.Type.Name, memberName);
+						throw new LuaEmitException(LuaEmitException.CanNotReadMember, targetType.Name, memberName);
 					case LuaTryGetMemberReturn.ValidExpression:
+						if (instance == null)
+							return result;
 						if (result.Type.IsByRef && instance.Type.IsValueType)
 							throw ParseError(tokenStart, LuaEmitException.GetMessageText(LuaEmitException.ManagedReference, memberName));
 						if (result.Type.IsByRef || !instance.Type.IsValueType && result is MemberExpression { Member: FieldInfo { IsInitOnly: false } }
 							&& LuaStruct.IsStruct(result.Type))
 						{
-							var read = ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName), instance);
+							var read = ModuleDynamic(scope, tokenStart, lua.GetGetMemberBinder(memberName, readMode), instance);
 							if (LuaStruct.IsStruct(result.Type.GetElementType() ?? result.Type))
 								scope.Root.KnownBorrows.Add(read);
 							return read;
@@ -234,8 +248,8 @@ namespace Neo.IronLua
 			}), tokenStart);
 		} // func MemberGetExpressionCore
 
-		private static Expression MemberGetExpression(Scope scope, Token tokenStart, Expression instance, string memberName)
-			=> MemberGetSandbox(scope, MemberGetExpressionCore(scope, tokenStart, instance, memberName), instance, memberName);
+		private static Expression MemberGetExpression(Scope scope, Token tokenStart, Expression instance, string memberName, LuaMemberRead readMode = LuaMemberRead.Callable)
+			=> MemberGetSandbox(scope, MemberGetExpressionCore(scope, tokenStart, instance, memberName, readMode), instance, memberName);
 
 		private static bool MayExport(Expression value)
 			=> value.Type.IsByRefLike || value.Type == typeof(object) || value.Type == typeof(LuaResult)
@@ -330,7 +344,7 @@ namespace Neo.IronLua
 				return MemberSetExpressionCore(scope, tokenStart, instance, memberName, set);
 		} // func MemberSetExpression
 
-		private static Expression IndexGetExpression(Scope scope, Token tStart, Expression instance, Expression[] indexes)
+		private static Expression IndexGetExpression(Scope scope, Token tStart, Expression instance, Expression[] indexes, bool singleResult)
 		{
 			if (instance.Type == typeof(LuaTable))
 			{
@@ -399,7 +413,7 @@ namespace Neo.IronLua
 			}
 			else if (LuaEmit.IsDynamicType(instance.Type) || instance.Type.IsArray && LuaStruct.IsStruct(instance.Type.GetElementType())
 				|| !instance.Type.IsValueType && instance.Type.GetRuntimeProperties().Any(p => p.PropertyType.IsByRef && p.GetIndexParameters().Length != 0))
-				return MemberGetSandbox(scope, DynamicCall(scope, tStart, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length)),
+				return MemberGetSandbox(scope, DynamicCall(scope, tStart, scope.Runtime.GetGetIndexMember(new CallInfo(indexes.Length), singleResult),
 					LuaEmit.CreateDynamicArgs(instance, instance.Type, indexes, getExpressionFunction, getExpressionTypeFunction)), instance, null);
 			else
 				return MemberGetSandbox(scope, SafeExpression(() => scope.BindMember(module =>

@@ -229,7 +229,7 @@ namespace Neo.IronLua
 		internal static object[] RawValues(ILuaValues values)
 			=> values is LuaResult r ? r.result : values.Values;
 
-		private static object GetObject(object v)
+		internal static object GetObject(object v)
 			=> v is LuaResult r ? r.Raw(0) : v is ILuaValues lv ? lv.Value : v;
 
 		private static object[] CopyResult(object[] values)
