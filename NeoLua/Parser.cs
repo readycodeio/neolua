@@ -2961,6 +2961,8 @@ namespace Neo.IronLua
 		// an overloaded method). Never probe it by calling it or consuming an item.
 		private static bool CanEnumerate(object value)
 		{
+			if (value is ILuaEnumerable)
+				return true;
 			if (value is string or ILuaValues or LuaTable or ILuaMethod)
 				return false;
 			if (value is DynamicObject)

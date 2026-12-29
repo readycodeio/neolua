@@ -44,6 +44,9 @@ namespace Neo.IronLua
 		internal static bool IsSnapshot(object value)
 			=> value != null && value is not LuaInteger && snapshots.TryGetValue(value, out _);
 
+		internal static bool HasValueKey(object value)
+			=> value is ILuaValueProxy proxy ? proxy.Value is ValueType : value is ValueType && IsSnapshot(value);
+
 		// Even implicit CLR calls can mutate the receiver or retain a boxed argument.
 		internal static object CopySnapshot(object value)
 			=> value is ValueType && IsSnapshot(value) ? RuntimeHelpers.GetObjectValue(value) : value;

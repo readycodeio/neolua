@@ -107,6 +107,10 @@ namespace Neo.IronLua
 				Lua.LuaConvertBinder b => new Lua.LuaConvertBinder(b.Lua, b.Type, module),
 				_ => throw new System.InvalidOperationException()
 			};
+			if (binder is InvokeBinder or InvokeMemberBinder && target.Value is ILuaMethodProvider &&
+				args.Any(a => a.Value is LuaReference))
+				return BindProvider(target, args[..^1], identity, binder);
+
 			// Custom dispatchers, including LuaTable.OnCall, accept arbitrary
 			// objects. Bind a ref call to an actual CLR signature instead.
 			if (binder is InvokeBinder or InvokeMemberBinder &&
@@ -121,6 +125,42 @@ namespace Neo.IronLua
 			var rule = binder.Bind(target, inputs);
 			var guard = BindingRestrictions.GetInstanceRestriction(identity.Expression, module);
 			return new DynamicMetaObject(rule.Expression, guard.Merge(rule.Restrictions));
+		}
+
+		// Resolve on each receiver, then let the ordinary CLR call site bind the actual method.
+		// Reference slots never enter a host-supplied argument array.
+		private DynamicMetaObject BindProvider(DynamicMetaObject target, DynamicMetaObject[] inputs,
+			DynamicMetaObject module, DynamicMetaObjectBinder binder)
+		{
+			var provider = Expression.Convert(target.Expression, typeof(ILuaMethodProvider));
+			var name = (binder as InvokeMemberBinder)?.Name;
+			var method = Expression.Call(provider, nameof(ILuaMethodProvider.ResolveMethod), null,
+				Expression.Constant(name, typeof(string)));
+			var args = new List<Expression> { method };
+			var writes = new List<Expression>();
+			var guard = BindingRestrictions.GetTypeRestriction(target.Expression, target.LimitType);
+			foreach (var input in inputs)
+			{
+				var slot = input.Expression;
+				var isRef = Expression.TypeIs(slot, typeof(LuaReference));
+				if (input.Value is LuaReference)
+				{
+					guard = guard.Merge(BindingRestrictions.GetExpressionRestriction(isRef));
+					var reference = Expression.Convert(slot, typeof(LuaReference));
+					args.Add(reference);
+					writes.Add(Expression.Call(reference, nameof(LuaReference.WrapResult), null, provider));
+				}
+				else
+				{
+					guard = guard.Merge(BindingRestrictions.GetExpressionRestriction(Expression.Not(isRef)));
+					args.Add(Expression.Call(provider, nameof(ILuaMethodProvider.Unwrap), null, Lua.EnsureType(slot, typeof(object))));
+				}
+			}
+			var invoke = new Lua.LuaInvokeBinder(((ILuaBinder)binder).Lua, new CallInfo(inputs.Length));
+			var call = Dynamic(module.Expression, invoke, args, aliases, annotations);
+			var result = Expression.Variable(typeof(object));
+			return new DynamicMetaObject(Expression.Block(new[] { result },
+				writes.Prepend(Expression.Assign(result, call)).Append(result)), guard);
 		}
 	}
 }

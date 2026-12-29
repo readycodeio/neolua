@@ -1759,7 +1759,7 @@ namespace Neo.IronLua
 			return freeItemIndex;
 		} // func InsertValue
 
-		// Match LuaRawEqual after numeric normalization. Only strings compare by value among reference keys.
+		// Match LuaRawEqual after numeric normalization. Immutable value proxies also compare by value.
 		private static int GetKeyHashCode(object key)
 		{
 			if (key is string name)
@@ -1767,7 +1767,7 @@ namespace Neo.IronLua
 			var type = key.GetType();
 			if (type.IsValueType && !LuaStruct.IsStruct(type))
 				return key.GetHashCode() & 0x7FFFFFFF;
-			return (type.IsValueType && LuaStruct.IsSnapshot(key)
+			return (LuaStruct.HasValueKey(key)
 				? RuntimeHelpers.GetObjectValue(key).GetHashCode()
 				: RuntimeHelpers.GetHashCode(key)) & 0x7FFFFFFF;
 		}

@@ -86,6 +86,13 @@ namespace Neo.IronLua
 			return value;
 		}
 
+		internal void WrapResult(ILuaMethodProvider provider)
+		{
+			// A ref borrow preserves scalar storage and writable struct aliases.
+			if (DeclaredType == typeof(object) && !IsPinned && (Value is not ValueType || LuaStruct.IsSnapshot(Value)))
+				Value = provider.Wrap(Value);
+		}
+
 		public bool Enter(Type elementType, bool isOut)
 		{
 			if ((!Assignable && (isOut || !LuaStruct.IsStruct(elementType))) ||

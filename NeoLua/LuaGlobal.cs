@@ -572,7 +572,7 @@ namespace Neo.IronLua
 			if (args.Length == 0)
 				throw new LuaRuntimeException("bad argument #1 to 'clone' (value expected)", 1, true);
 
-			var value = args[0];
+			var value = args[0] is ILuaValueProxy proxy ? proxy.Value : args[0];
 			if (value is LuaTable table)
 				value = table.ShallowClone();
 			else if (value is not (null or string or bool) && !LuaEmit.IsLuaNumber(value.GetType()))
@@ -746,8 +746,8 @@ namespace Neo.IronLua
 					return d == (double)b;
 				if (a is float f)
 					return f == (float)b;
-				if (LuaStruct.IsStruct(ta))
-					return ReferenceEquals(a, b) || (LuaStruct.IsSnapshot(a) && LuaStruct.IsSnapshot(b)
+				if (LuaStruct.IsStruct(ta) || a is ILuaValueProxy)
+					return ReferenceEquals(a, b) || (LuaStruct.HasValueKey(a) && LuaStruct.HasValueKey(b)
 						&& Equals(RuntimeHelpers.GetObjectValue(a), RuntimeHelpers.GetObjectValue(b)));
 				return ta.IsValueType ? Equals(a, b) : ReferenceEquals(a, b);
 			}
