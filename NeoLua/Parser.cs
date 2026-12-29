@@ -386,8 +386,8 @@ namespace Neo.IronLua
 			public Type ExpressionBlockType { get; set; }
 			public bool ExistExpressions => block.Count > 0;
 
-			public Expression SimpleLoopBody()
-				=> Root.References == null && variables.Count == 1 ? Expression.Block(block) : null;
+			public Expression SimpleLoopBody(int count = 1)
+				=> Root.References == null && variables.Count == count ? Expression.Block(block) : null;
 
 			// Walk outwards until we reach the first declaration. A computed
 			// view is borrowed only for this scope. Never assume a computed
@@ -2888,10 +2888,13 @@ namespace Neo.IronLua
 				var explist = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
 
 				// Resolve a by-value view before parsing its uses, including captures.
-				var iteration = names.Count == 1 && explist.Length == 1
-					? TypedIteration.TryCreate(scope, explist[0]) : null;
-				if (inferLoopVar && iteration?.Current.Type.IsByRefLike == true)
-					names[0] = (tLoopVar, iteration.Current.Type, true);
+				var iteration = explist.Length == 1 ? TypedIteration.TryCreate(scope, explist[0]) : null;
+				if (iteration != null && names.Count > 1 && (!names.All(v => v.Infer) || !iteration.TryDeconstruct(names.Count)))
+					iteration = null;
+				if (iteration != null)
+					for (var i = 0; i < names.Count; i++)
+						if (names[i].Infer && iteration.ElementType(i).IsByRefLike)
+							names[i] = (names[i].Name, iteration.ElementType(i), true);
 				var loopVars = new List<ParameterExpression>(names.Count);
 				foreach (var (name, type, infer) in names)
 				{
@@ -2904,6 +2907,13 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.KwDo, code);
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
+
+				if (iteration == null && names.All(v => v.Infer) && explist.Length == 1
+					&& TypedIteration.TryHost(iteratorScope, loopScope, tLoopVar, loopVars, explist[0]) is Expression bound)
+				{
+					scope.AddExpression(bound);
+					return;
+				}
 
 				scope.AddExpression(iteration?.Generate(iteratorScope, loopScope, tLoopVar, loopVars, inferLoopVar)
 					?? GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));

@@ -130,6 +130,10 @@ namespace Neo.IronLua
 		public bool EnableLocalInference { get; set; } = true;
 		/// <summary>Track active Lua call locations for debug.getinfo. Disable to omit frame and line updates.</summary>
 		public bool TrackSourceLocations { get; set; } = true;
+
+		/// <summary>Optionally specialize iteration over an indexed call. Names are hints.
+		/// The binding must verify the runtime source before using its typed rows.</summary>
+		public Func<string, string[], Expression, LuaIterationBinding> BindIteration { get; set; }
 	} // class LuaCompileOptions
 
 	#endregion
