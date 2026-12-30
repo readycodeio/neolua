@@ -10,6 +10,13 @@ namespace Neo.IronLua
 	/// An IEnumerator&lt;LuaResult&gt; supplies one explicit list of Lua values per iteration.</summary>
 	public interface ILuaEnumerable : IEnumerable { }
 
+	/// <summary>Supply result lists directly to a Lua for loop. A cursor can reuse its own
+	/// result list after MoveNext because the loop copies each value into its locals.</summary>
+	public interface ILuaRowEnumerable : ILuaEnumerable
+	{
+		IEnumerator<LuaResult> GetLuaRows();
+	}
+
 	public partial class Lua
 	{
 		/// <summary>Resolve a host's methods or constructors against unwrapped positional arguments.

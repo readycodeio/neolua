@@ -3005,6 +3005,11 @@ namespace Neo.IronLua
 
 			if (iterator is not IEnumerable items || !CanEnumerate(iterator))
 				return null;
+			if (items is ILuaRowEnumerable rows)
+			{
+				resultRows = true;
+				return rows.GetLuaRows();
+			}
 			elementType = LuaStruct.ElementType(items);
 			var cursor = ((IEnumerable)LuaStruct.CopySnapshot(items)).GetEnumerator() ?? throw new LuaRuntimeException(Properties.Resources.rsExpressionNotEnumerable, 1, true);
 			resultRows = items is ILuaEnumerable && cursor is IEnumerator<LuaResult>;

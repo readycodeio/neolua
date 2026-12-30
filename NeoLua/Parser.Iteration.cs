@@ -357,6 +357,42 @@ namespace Neo.IronLua
 					}
 				}
 
+				private bool PlainTable(ParameterExpression table)
+				{
+					if (!original.IsOuterLocal(table))
+						return false;
+					if (tables.Add(table))
+						Guard = Expression.AndAlso(Guard, Expression.AndAlso(Expression.TypeEqual(table, typeof(LuaTable)),
+							Expression.Equal(Expression.Property(Expression.Convert(table, typeof(LuaTable)), nameof(LuaTable.MetaTable)),
+								Expression.Constant(null, typeof(LuaTable)))));
+					return true;
+				}
+
+				private Expression Keep(Expression view)
+				{
+					var box = ExportValue(view, false, BoxTarget.TableValue);
+					return binding.Wrap?.Invoke(box) ?? box;
+				}
+
+				// Only the two-argument standard library call as a statement. A local called table,
+				// a replaced global, or a target with hooks can run arbitrary code, including creates.
+				private Expression Append(DynamicExpression call)
+				{
+					var args = call.Arguments;
+					if (Binder(call) is not Lua.LuaInvokeBinder { CallInfo: { ArgumentCount: 2 } }
+						|| args[0] is not DynamicExpression insert || Binder(insert) is not GetMemberBinder { Name: "insert" }
+						|| insert.Arguments[0] is not DynamicExpression library || Binder(library) is not GetMemberBinder { Name: "table" }
+						|| library.Arguments[0] != original.Root.Environment
+						|| args[1] is not ParameterExpression table || args[2] is not ParameterExpression row
+						|| !views.TryGetValue(row, out var view) || !PlainTable(table))
+						return null;
+
+					tables.Add(original.Root.Environment);
+					Guard = Expression.AndAlso(Guard, Expression.Call(typeof(LuaTable), nameof(LuaTable.HasStandardTableLibrary),
+						null, original.Root.Environment));
+					return Expression.Call(typeof(LuaTable.LuaFunctions), nameof(LuaTable.LuaFunctions.Append), null, table, Keep(view));
+				}
+
 				protected override Expression VisitBlock(BlockExpression node)
 				{
 					// DynamicSet saves the RHS before deciding whether the receiver is a Lua table.
@@ -376,17 +412,24 @@ namespace Neo.IronLua
 							&& args[0] == temp.Left && args[2] is ConditionalExpression value
 							&& value.IfFalse is ParameterExpression local && views.TryGetValue(local, out var view))
 						{
-							if (!original.IsOuterLocal(table))
+							if (!PlainTable(table))
 								return Decline(node);
-							tables.Add(table);
-							Guard = Expression.AndAlso(Guard, Expression.AndAlso(Expression.TypeEqual(table, typeof(LuaTable)),
-								Expression.Equal(Expression.Property(Expression.Convert(table, typeof(LuaTable)), nameof(LuaTable.MetaTable)),
-									Expression.Constant(null, typeof(LuaTable)))));
-							var box = ExportValue(view, false, BoxTarget.TableValue);
-							return store.Update(new[] { table, Visit(args[1]), binding.Wrap?.Invoke(box) ?? box }.Concat(args.Skip(3)));
+							var index = Visit(args[1]);
+							var kept = Keep(view);
+							if (Unbox(index) is { Type: var type } key && type == typeof(int))
+								return Expression.Call(Expression.Convert(table, typeof(LuaTable)), nameof(LuaTable.SetArrayValue),
+									null, key, kept, Expression.Constant(false));
+							return store.Update(new[] { table, index, kept }.Concat(args.Skip(3)));
 						}
 					}
-					return base.VisitBlock(node);
+					var expressions = new Expression[node.Expressions.Count];
+					for (var i = 0; i < expressions.Length; i++)
+					{
+						var statement = node.Expressions[i];
+						var unused = i < expressions.Length - 1 || node.Type == typeof(void);
+						expressions[i] = (unused && statement is DynamicExpression call ? Append(call) : null) ?? Visit(statement);
+					}
+					return node.Update(node.Variables, expressions);
 				}
 			}
 

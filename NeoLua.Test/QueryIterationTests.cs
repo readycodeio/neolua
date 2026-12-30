@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
 
@@ -7,6 +9,48 @@ namespace LuaDLR.Test
     [TestClass]
     public class QueryIterationTests
     {
+        private sealed class ResultRows : ILuaRowEnumerable
+        {
+            public int Closes;
+            IEnumerator IEnumerable.GetEnumerator() => throw new InvalidOperationException("Use the Lua cursor");
+
+            public IEnumerator<LuaResult> GetLuaRows()
+            {
+                var result = new LuaResult(0, 0);
+                try
+                {
+                    for (int i = 1; i <= 2; i++)
+                    {
+                        result.Values[0] = i;
+                        result.Values[1] = i * 10;
+                        yield return result;
+                    }
+                }
+                finally
+                {
+                    Closes++;
+                }
+            }
+        }
+
+        [TestMethod]
+        public void AReusableResultListSuppliesIndependentLocalsAndClosesOnReturn()
+        {
+            using var lua = new Lua();
+            var run = lua.CreateLambda<Func<object, int>>("loop", """
+                local first
+                for a,b,extra in rows do
+                    if extra ~= nil then return -1 end
+                    if first then return first() + b end
+                    first = function() return a end
+                end
+                return -2
+                """, "rows");
+            var rows = new ResultRows();
+            Assert.AreEqual(21, run(rows));
+            Assert.AreEqual(1, rows.Closes);
+        }
+
         public readonly ref struct View(int number) : IBoxable
         {
             public int Value => number;

@@ -3827,6 +3827,17 @@ namespace Neo.IronLua
 		private static readonly object[] emptyObjectArray = new object[0];
 		private static readonly int[] emptyIntArray = new int[0];
 
+		// Check the stored library without running a user-defined lookup before a loop opens.
+		internal static bool HasStandardTableLibrary(object environment)
+		{
+			if (environment is not LuaGlobal globals)
+				return false;
+			var index = globals.FindKey("table", GetMemberHashCode("table"), false);
+			return index >= 0 && index < globals.classDefinition.Count
+				&& globals.classDefinition[index].mode == LuaTableDefineMode.Init
+				&& ReferenceEquals(globals.entries[index].value, LuaType.GetType(typeof(LuaTable)));
+		}
+
 		#region -- Table Manipulation ---------------------------------------------------
 
 		// Lua library calls retain stored values and generate Lua integer keys.
@@ -3864,7 +3875,7 @@ namespace Neo.IronLua
 			public static void insert([LuaArgumentList] params object[] args)
 				=> Insert(args.Length == 0 ? null : args[0], null, null, args.Length, args);
 
-			private static void Append(object receiver, object value)
+			internal static void Append(object receiver, object value)
 				=> Insert(receiver, null, value, 2, null);
 
 			private static void InsertAt(object receiver, object position, object value)
