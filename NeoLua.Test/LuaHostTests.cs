@@ -41,6 +41,36 @@ namespace LuaDLR.Test
 				Lua.RtResolveOverload(constructors, new object[] { 1, 2 }));
 		}
 
+		private sealed class Rows : ILuaEnumerable
+		{
+			public IEnumerator GetEnumerator() => Enumerate().GetEnumerator();
+
+			private static IEnumerable<LuaResult> Enumerate()
+			{
+				yield return new LuaResult(2, 7);
+				yield return new LuaResult(3, 5);
+			}
+		}
+
+		[TestMethod]
+		public void HostResultRowsUseNormalLuaLoopAssignment()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["rows"] = new Rows();
+			var result = env.DoChunk("""
+				local total = 0
+				for a,b,c in rows do
+					assert(c == nil)
+					total = total + a*b
+				end
+				for a in rows do return total, a end
+				""", "rows.lua");
+			Assert.AreEqual(2, result.Count);
+			Assert.AreEqual(29, Convert.ToInt32(result[0]));
+			Assert.AreEqual(2, result[1]);
+		}
+
 		private sealed class Host : DynamicObject, ILuaMethodProvider, ILuaEnumerable
 		{
 			public IEnumerator GetEnumerator() => new[] { 1, 2 }.GetEnumerator();

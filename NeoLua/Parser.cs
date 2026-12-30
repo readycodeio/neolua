@@ -2984,8 +2984,9 @@ namespace Neo.IronLua
 		}
 
 		private static IEnumerator StartForLoop(object source, out object iterator, out object state,
-			out object control, out object close, out Type elementType)
+			out object control, out object close, out Type elementType, out bool resultRows)
 		{
+			resultRows = false;
 			state = control = close = elementType = null;
 			iterator = source;
 			// Read explicit result lists only. A CLR object[] is a single collection.
@@ -3005,7 +3006,9 @@ namespace Neo.IronLua
 			if (iterator is not IEnumerable items || !CanEnumerate(iterator))
 				return null;
 			elementType = LuaStruct.ElementType(items);
-			return ((IEnumerable)LuaStruct.CopySnapshot(items)).GetEnumerator() ?? throw new LuaRuntimeException(Properties.Resources.rsExpressionNotEnumerable, 1, true);
+			var cursor = ((IEnumerable)LuaStruct.CopySnapshot(items)).GetEnumerator() ?? throw new LuaRuntimeException(Properties.Resources.rsExpressionNotEnumerable, 1, true);
+			resultRows = items is ILuaEnumerable && cursor is IEnumerator<LuaResult>;
+			return cursor;
 		}
 
 		private static void DisposeEnumerator(object enumerator)
@@ -3039,8 +3042,9 @@ namespace Neo.IronLua
 			{
 				enumerator = iteratorScope.RegisterVariable(typeof(IEnumerator), "#enumerator");
 				var elementType = iteratorScope.RegisterVariable(typeof(Type), "#elementType");
+				var resultRows = iteratorScope.RegisterVariable(typeof(bool), "#resultRows");
 				iteratorScope.AddExpression(Expression.Assign(enumerator, Expression.Call(typeof(Parser), nameof(StartForLoop), null,
-					Lua.EnsureType(explist[0], typeof(object)), varFunc, varState, varVar, varClose, elementType)));
+					Lua.EnsureType(explist[0], typeof(object)), varFunc, varState, varVar, varClose, elementType, resultRows)));
 
 				// MoveNext controls termination even if Current is nil. Share the body
 				// with Lua iteration so nested loops never duplicate generated code.
@@ -3058,6 +3062,12 @@ namespace Neo.IronLua
 					read = Expression.Assign(varTmp, Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.Unpack), null,
 						current, Expression.Constant(loopVars.Count), loopScope.Module ?? Expression.Constant(null, typeof(Assembly)), elementType, scratch));
 				}
+				// A host yielding explicit Lua results already supplied the loop variables.
+				// One name takes the first value, extra names get nil, as for a Lua iterator.
+				Expression row = Expression.Assign(varTmp, Expression.Convert(current, typeof(LuaResult)));
+				if (loopVars.Count == 1)
+					row = Expression.Block(row, Expression.Assign(varVar, Result(0)));
+				read = Expression.IfThenElse(resultRows, row, read);
 				step = Expression.IfThenElse(Expression.NotEqual(enumerator, Expression.Constant(null, typeof(IEnumerator))),
 					Expression.Block(
 						Expression.IfThen(Expression.Not(Expression.Call(enumerator, Lua.EnumeratorMoveNextMethodInfo)), Expression.Goto(loopScope.BreakLabel)),

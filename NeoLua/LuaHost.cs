@@ -6,7 +6,8 @@ using System.Reflection;
 
 namespace Neo.IronLua
 {
-	/// <summary>Opt a dynamic collection into CLR iteration even if it has an invocation binder.</summary>
+	/// <summary>Opt a dynamic collection into CLR iteration even if it has an invocation binder.
+	/// An IEnumerator&lt;LuaResult&gt; supplies one explicit list of Lua values per iteration.</summary>
 	public interface ILuaEnumerable : IEnumerable { }
 
 	public partial class Lua
