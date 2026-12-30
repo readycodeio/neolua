@@ -1,4 +1,6 @@
+using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Dynamic;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.IronLua;
@@ -15,6 +17,28 @@ namespace LuaDLR.Test
 				a += delta;
 				b += a;
 			}
+		}
+
+		public static void Pair<T, U>(IEnumerable<U> values) where T : struct
+			=> throw new AssertFailedException("Selecting a method must not invoke it.");
+
+		[TestMethod]
+		public void HostsResolveAnOpenSignatureWithSomeTypesSupplied()
+		{
+			var pair = typeof(LuaHostTests).GetMethod(nameof(Pair));
+			object[] args = { new List<int>() };
+			Assert.IsNull(Lua.RtResolveOverload(new[] { pair }, args));
+			Assert.IsNull(Lua.RtResolveOverload(new[] { pair }, args, new[] { typeof(string) }));
+			Assert.AreEqual(pair.MakeGenericMethod(typeof(byte), typeof(int)),
+				Lua.RtResolveOverload(new[] { pair }, args, new[] { typeof(byte) }));
+		}
+
+		[TestMethod]
+		public void HostsResolveConstructorsByParameterType()
+		{
+			var constructors = typeof(Version).GetConstructors();
+			Assert.AreEqual(typeof(Version).GetConstructor(new[] { typeof(int), typeof(int) }),
+				Lua.RtResolveOverload(constructors, new object[] { 1, 2 }));
 		}
 
 		private sealed class Host : DynamicObject, ILuaMethodProvider, ILuaEnumerable

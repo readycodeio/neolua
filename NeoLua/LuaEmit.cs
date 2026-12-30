@@ -3310,7 +3310,7 @@ namespace Neo.IronLua
 			where TARG : class
 			=> FindMember(members, callInfo, arguments, getType, isMemberCall, instance == null ? null : getType(instance));
 
-		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null, LuaReference[] references = null, Type[] annotations = null)
+		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null, LuaReference[] references = null, Type[] annotations = null, Type[] typeArguments = null)
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
 		{
@@ -3346,7 +3346,7 @@ namespace Neo.IronLua
 					Array.Resize(ref references, types.Length);
 				if (annotations != null)
 					Array.Resize(ref annotations, types.Length);
-				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, references, annotations);
+				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, references, annotations, typeArguments);
 			}
 
 			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, a => ArgumentType(a) ?? getType(a));
@@ -3373,7 +3373,7 @@ namespace Neo.IronLua
 				if (member is MethodInfo { ContainsGenericParameters: true } method)
 				{
 					inferenceTypes ??= arguments.Select(ArgumentType).ToArray();
-					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null, references, annotations) as TMEMBERTYPE;
+					closed = CloseMethod(method, callInfo, inferenceTypes, isMemberCall && method.IsStatic ? receiverType : null, references, annotations, typeArguments) as TMEMBERTYPE;
 					if (closed == null)
 						continue;
 				}
@@ -3431,13 +3431,17 @@ namespace Neo.IronLua
 			return applicable.Count == 0 ? best?.CurrentMember ?? modifierMismatch : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
 		} // func FindMember
 
-		internal static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType, LuaReference[] references = null, Type[] annotations = null)
+		internal static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType, LuaReference[] references = null, Type[] annotations = null, Type[] typeArguments = null)
 		{
 			if (!method.IsGenericMethodDefinition)
 				return null;
 			var parameters = method.GetParameters();
 			var generic = method.GetGenericArguments();
+			var fixedCount = typeArguments?.Length ?? 0;
+			if (fixedCount > generic.Length)
+				return null;
 			var inferred = new Type[generic.Length];
+			typeArguments?.CopyTo(inferred, 0);
 			List<Type>[] bounds = null;
 
 			void Infer(Type parameter, Type actual)
@@ -3446,7 +3450,7 @@ namespace Neo.IronLua
 					parameter = parameter.GetElementType();
 				if (actual == null || !parameter.ContainsGenericParameters)
 					return;
-				for (var i = 0; i < generic.Length; i++)
+				for (var i = fixedCount; i < generic.Length; i++)
 				{
 					var bound = FindGenericParameterType(parameter, generic[i], actual);
 					if (bound == null || bound == inferred[i])

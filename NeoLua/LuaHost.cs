@@ -1,9 +1,23 @@
+using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.Dynamic;
+using System.Reflection;
 
 namespace Neo.IronLua
 {
 	/// <summary>Opt a dynamic collection into CLR iteration even if it has an invocation binder.</summary>
 	public interface ILuaEnumerable : IEnumerable { }
+
+	public partial class Lua
+	{
+		/// <summary>Resolve a host's methods or constructors against unwrapped positional arguments.
+		/// Include the receiver of an extension method as the first argument. For open generic methods,
+		/// typeArguments fixes a prefix of type parameters before inferring the rest. No method is invoked.</summary>
+		public static MethodBase RtResolveOverload(IEnumerable<MethodBase> candidates, object[] arguments, Type[] typeArguments = null)
+			=> LuaEmit.FindMember(candidates, new CallInfo(arguments.Length), arguments,
+				value => LuaEmit.ClrArgumentType(value) ?? typeof(object), false, typeArguments: typeArguments);
+	}
 
 	/// <summary>A host wrapper that can supply a real CLR signature for calls with ref or out arguments.</summary>
 	public interface ILuaMethodProvider
