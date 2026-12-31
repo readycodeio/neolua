@@ -1896,7 +1896,14 @@ namespace Neo.IronLua
 			public override DynamicMetaObject BindInvoke(InvokeBinder binder, DynamicMetaObject[] args)
 			{
 				var val = (LuaMethod)Value;
-				return LuaMethod.BindInvoke(Lua.GetRuntime(binder), Expression, val, val.method, binder.CallInfo, args, binder.ReturnType, (binder as ILuaBinder)?.Module);
+				var outputs = 0;
+				var parameters = val.method.GetParameters();
+				var canAdapt = parameters.Length > 0 && LuaEmit.PureOut(parameters[^1]);
+				if (canAdapt && !val.method.ContainsGenericParameters)
+					LuaEmit.FindCall(new[] { val.method }, binder.CallInfo, args, mo => mo.LimitType,
+						val.Instance != null, val.Instance == null ? null : val.Type, out outputs);
+				return LuaMethod.BindInvoke(Lua.GetRuntime(binder), Expression, val, val.method, binder.CallInfo, args,
+					binder.ReturnType, (binder as ILuaBinder)?.Module, outputs, canAdapt);
 			} // proc BindInvoke
 
 			public override DynamicMetaObject BindConvert(ConvertBinder binder)
@@ -1977,7 +1984,7 @@ namespace Neo.IronLua
 
 		// -- Static ----------------------------------------------------------
 
-		internal static DynamicMetaObject BindInvoke(Lua runtime, Expression methodExpression, ILuaMethod methodValue, MethodInfo mi, CallInfo callInfo, DynamicMetaObject[] args, Type typeReturn, LuaMemberAccess module)
+		internal static DynamicMetaObject BindInvoke(Lua runtime, Expression methodExpression, ILuaMethod methodValue, MethodInfo mi, CallInfo callInfo, DynamicMetaObject[] args, Type typeReturn, LuaMemberAccess module, int outputs = 0, bool canAdapt = false)
 		{
 			// create the call expression
 			Expression expr;
@@ -1990,7 +1997,7 @@ namespace Neo.IronLua
 						args,
 						mo => mo.Expression,
 						mo => mo.LimitType,
-						true, module
+						true, module, outputs
 					),
 					typeReturn, forResult: true
 				);
@@ -2002,7 +2009,7 @@ namespace Neo.IronLua
 			return new DynamicMetaObject(
 				expr,
 				BindInvokeRestrictions(methodExpression, methodValue).Merge(Lua.GetMethodSignatureRestriction(null, args,
-					matchResults: mi.ContainsGenericParameters || methodValue is LuaOverloadedMethod))
+					matchResults: canAdapt || mi.ContainsGenericParameters || methodValue is LuaOverloadedMethod))
 			);
 		} // func BindInvoke
 
@@ -2163,12 +2170,12 @@ namespace Neo.IronLua
 				var val = (LuaOverloadedMethod)Value;
 
 				// find the method
-				var mi = LuaEmit.FindMember<MethodInfo, DynamicMetaObject>(
+				var mi = LuaEmit.FindCall<MethodInfo, DynamicMetaObject>(
 					val.methods,
 					binder.CallInfo,
 					args,
 					mo => mo.LimitType,
-					val.Instance != null, val.Instance == null ? null : val.Type
+					val.Instance != null, val.Instance == null ? null : val.Type, out var outputs
 				);
 
 				if (mi == null)
@@ -2184,7 +2191,7 @@ namespace Neo.IronLua
 				}
 				else
 				{
-					return LuaMethod.BindInvoke(Lua.GetRuntime(binder), Expression, val, mi, binder.CallInfo, args, binder.ReturnType, (binder as ILuaBinder)?.Module);
+					return LuaMethod.BindInvoke(Lua.GetRuntime(binder), Expression, val, mi, binder.CallInfo, args, binder.ReturnType, (binder as ILuaBinder)?.Module, outputs);
 				}
 			} // proc BindInvoke
 

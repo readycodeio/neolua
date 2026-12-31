@@ -209,7 +209,8 @@ namespace Neo.IronLua
 			if (original is MethodInfo { IsConstructedGenericMethod: true } closed)
 				original = closed.GetGenericMethodDefinition();
 			var declared = original is MethodBase method ? method.GetParameters() : ((PropertyInfo)original).GetIndexParameters();
-			return declared.Select(p => p.ParameterType).ToArray();
+			// Adapted methods compete on their supplied inputs only.
+			return declared.Take(parameters.Length).Select(p => p.ParameterType).ToArray();
 		}
 
 		private static int Specificity(Type[] left, Type[] right)

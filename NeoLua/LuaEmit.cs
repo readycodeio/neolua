@@ -2258,7 +2258,8 @@ namespace Neo.IronLua
 			var members = GetMemberCandidates(type ?? LuaType.GetType(instance.Type),
 				type == null ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Static, name, false, LuaMemberAccess.All);
 			using var iterator = members.GetEnumerator();
-			return iterator.MoveNext() && (iterator.Current is MethodInfo { ContainsGenericParameters: true } || iterator.MoveNext());
+			return iterator.MoveNext() && (iterator.Current is MethodInfo method &&
+				(method.ContainsGenericParameters || OutputCount(method.GetParameters()) > 0) || iterator.MoveNext());
 		}
 
 		// Direct type aliases and dynamic LuaType calls must rank the same constructors.
@@ -2464,14 +2465,19 @@ namespace Neo.IronLua
 			=> !parameter.ParameterType.IsByRef ? parameter.ParameterType
 				: RequiresReference(parameter) ? typeof(LuaReference) : parameter.ParameterType.GetElementType();
 
-		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null, LuaMemberAccess module = null)
+		public static Expression BindParameter<T>(Lua lua, Func<Expression[], Expression> emitCall, ParameterInfo[] parameterInfo, CallInfo callInfo, T[] arguments, Func<T, Expression> getExpr, Func<T, Type> getType, bool forParse, Expression delegateTarget = null, LuaMemberAccess module = null, int outputs = 0)
+			where T : class
 		{
+			if (delegateTarget != null && parameterInfo.Length > 0 && PureOut(parameterInfo[^1]))
+				FindCall(new[] { (MethodInfo)parameterInfo[^1].Member }, callInfo, arguments, getType, false, null, out outputs);
+
+			var inputs = parameterInfo.Length - outputs;
 			// Delegates and previously selected methods can bypass overload resolution.
 			for (var i = 0; i < arguments.Length; i++)
 				if (arguments[i] is LuaModuleBinder.LocalInput { Annotation: Type annotation } &&
 					!MatchesAnnotation(parameterInfo, callInfo, arguments.Length, i, 0, annotation))
 					return Lua.ThrowExpression($"No parameter of type '{annotation}' at argument {i + 1}.");
-			if (!MatchesReferences(parameterInfo, callInfo, arguments, getType))
+			if (outputs == 0 && !MatchesReferences(parameterInfo, callInfo, arguments, getType))
 			{
 				if (parameterInfo.Any(p => p.ParameterType.IsByRef && p.ParameterType.GetElementType().IsByRefLike))
 					return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
@@ -2576,7 +2582,7 @@ namespace Neo.IronLua
 					if (type.GetElementType().IsByRefLike)
 						return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
 					if (type.GetElementType().IsPointer || type.GetElementType().IsFunctionPointer ||
-						(RequiresReference(parameterInfo[i]) && Nullable.GetUnderlyingType(type.GetElementType()) != null))
+						(i < inputs && RequiresReference(parameterInfo[i]) && Nullable.GetUnderlyingType(type.GetElementType()) != null))
 						return Lua.ThrowExpression("Unsupported managed reference parameter type.");
 					hasByRef = true;
 				}
@@ -2599,8 +2605,8 @@ namespace Neo.IronLua
 			var argumentsCount = lastArgumentIsValues ? positionalArguments - 1 : positionalArguments;
 
 			var parameterIndex = 0; // index of the parameter, that is processed
-			var lastParameterIsArray = parameterInfo.Length > 0 && argumentsWorkedWith == null && parameterInfo[parameterInfo.Length - 1].ParameterType.IsArray; // is the last argument a array
-			var parameterCount = lastParameterIsArray ? parameterInfo.Length - 1 : (argumentsWorkedWith == null ? parameterInfo.Length : Math.Min(positionalArguments, parameterInfo.Length)); // number of "normal" parameters
+			var lastParameterIsArray = outputs == 0 && parameterInfo.Length > 0 && argumentsWorkedWith == null && parameterInfo[parameterInfo.Length - 1].ParameterType.IsArray; // is the last argument a array
+			var parameterCount = lastParameterIsArray ? parameterInfo.Length - 1 : (argumentsWorkedWith == null ? inputs : Math.Min(positionalArguments, inputs)); // number of "normal" parameters
 
 			ParameterExpression varLuaValues = null;
 
@@ -2649,7 +2655,7 @@ namespace Neo.IronLua
 			if (argumentsWorkedWith != null)
 			{
 				#region -- named argument mode --
-				parameterCount = parameterInfo.Length;
+				parameterCount = inputs;
 				while (parameterIndex < parameterCount)
 				{
 					Expression argumentExpression = null;
@@ -2775,7 +2781,7 @@ namespace Neo.IronLua
 			}
 
 			var exprCall = views.Guard(hasByRef
-				? BindByRefCall(parameterInfo, argumentExpressions, positionalArguments, callInfo.ArgumentNames, extras, emitCall)
+				? BindByRefCall(parameterInfo, argumentExpressions, inputs, positionalArguments, callInfo.ArgumentNames, extras, emitCall)
 				: emitCall(argumentExpressions));
 			if (!hasByRef && extras.Count > 0)
 			{
@@ -2794,7 +2800,7 @@ namespace Neo.IronLua
 			#endregion
 		} // func BindParameter
 
-		private static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int positional,
+		private static Expression BindByRefCall(ParameterInfo[] parameters, Expression[] arguments, int inputCount, int positional,
 			IList<string> names, List<(int Index, Expression Value)> extras, Func<Expression[], Expression> emitCall)
 		{
 			// Evaluate each input once, in source order, before acquiring any
@@ -2803,7 +2809,13 @@ namespace Neo.IronLua
 			var body = new List<Expression>();
 			var named = new Expression[names.Count];
 			var references = new List<(ParameterExpression Slot, Type Element, bool IsOut)>();
-			for (var i = 0; i < parameters.Length; i++)
+			for (var i = inputCount; i < parameters.Length; i++)
+			{
+				var slot = Expression.Variable(parameters[i].ParameterType.GetElementType(), parameters[i].Name);
+				inputs.Add(slot);
+				arguments[i] = slot;
+			}
+			for (var i = 0; i < inputCount; i++)
 			{
 				var parameter = parameters[i];
 				var type = parameter.ParameterType;
@@ -2873,7 +2885,22 @@ namespace Neo.IronLua
 					invocation = Expression.Block(new[] { owner }, Expression.Assign(owner, enter), Expression.TryFinally(invocation, release));
 				}
 			}
-			body.Add(invocation);
+			if (inputCount == arguments.Length)
+				body.Add(invocation);
+			else
+			{
+				// Materialize the fresh output locals only after a successful call
+				// and reference writeback. Each declared value owns exactly one slot.
+				var values = new List<Expression>();
+				if (invocation.Type == typeof(void))
+					body.Add(invocation);
+				else
+					values.Add(Lua.EnsureType(invocation, typeof(object)));
+				for (var i = inputCount; i < arguments.Length; i++)
+					values.Add(Lua.EnsureType(arguments[i], typeof(object)));
+				body.Add(Expression.Call(typeof(LuaResult), nameof(LuaResult.FromSlots), null,
+					Expression.NewArrayInit(typeof(object), values)));
+			}
 			return Expression.Block(inputs, body);
 		}
 
@@ -3313,7 +3340,32 @@ namespace Neo.IronLua
 		public static TMEMBERTYPE FindMember<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo, TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType = null, LuaReference[] references = null, Type[] annotations = null)
 			where TMEMBERTYPE : MemberInfo
 			where TARG : class
+			=> FindCall(members, callInfo, arguments, getType, isMemberCall, receiverType, out _, references, annotations, allowOutputs: false);
+
+		internal static bool PureOut(ParameterInfo parameter)
+			=> parameter.ParameterType.IsByRef && parameter.IsOut && !parameter.IsIn;
+
+		private static int OutputCount(ParameterInfo[] parameters)
 		{
+			var start = parameters.Length;
+			while (start > 0 && PureOut(parameters[start - 1]))
+			{
+				var element = parameters[--start].ParameterType.GetElementType();
+				if (element.IsByRefLike || element.IsPointer || element.IsFunctionPointer)
+					return 0;
+			}
+			return parameters.Length - start;
+		}
+
+		// Only invocations can adapt a method. Signature selection, constructors
+		// and operator lookup must still see the complete CLR parameter list.
+		internal static TMEMBERTYPE FindCall<TMEMBERTYPE, TARG>(IEnumerable<TMEMBERTYPE> members, CallInfo callInfo,
+			TARG[] arguments, Func<TARG, Type> getType, bool isMemberCall, Type receiverType, out int outputs,
+			LuaReference[] references = null, Type[] annotations = null, bool allowOutputs = true)
+			where TMEMBERTYPE : MemberInfo
+			where TARG : class
+		{
+			outputs = 0;
 			Type ArgumentType(TARG argument)
 				=> argument switch
 				{
@@ -3346,7 +3398,7 @@ namespace Neo.IronLua
 					Array.Resize(ref references, types.Length);
 				if (annotations != null)
 					Array.Resize(ref annotations, types.Length);
-				return FindMember(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, references, annotations);
+				return FindCall(members, new CallInfo(types.Length), types, t => t ?? typeof(object), isMemberCall, receiverType, out outputs, references, annotations, allowOutputs);
 			}
 
 			var match = new MemberMatch<TMEMBERTYPE, TARG>(callInfo, arguments, a => ArgumentType(a) ?? getType(a));
@@ -3364,6 +3416,7 @@ namespace Neo.IronLua
 
 			var inferenceTypes = typesForCall;
 			var applicable = new List<ClrOverload>();
+			List<ClrOverload> adapted = null;
 			var candidate = new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length);
 			MemberMatchInfo<TMEMBERTYPE> best = null;
 			TMEMBERTYPE modifierMismatch = null;
@@ -3398,6 +3451,20 @@ namespace Neo.IronLua
 					// report a catchable modifier error even on typed receivers.
 					if (closed is MethodBase)
 						modifierMismatch ??= closed;
+
+					// Strip the entire suffix or none of it. Earlier writable
+					// parameters still require matching reference arguments.
+					if (!allowOutputs || applicable.Count != 0 || typesForCall == null || closed is not MethodInfo outputMethod)
+						continue;
+					var count = OutputCount(parameters);
+					if (count == 0 || parameters.Length - count < offset + arguments.Length ||
+						outputMethod.ReturnType.IsByRef || outputMethod.ReturnType.IsByRefLike ||
+						outputMethod.ReturnType.IsPointer || outputMethod.ReturnType.IsFunctionPointer)
+						continue;
+					var inputs = parameters[..^count];
+					if (MatchesReferences(inputs, callInfo, arguments, getType, offset) &&
+						ClrOverload.TryCreate(member, closed, inputs, callInfo, typesForCall, receiverType, references) is ClrOverload adaptedCall)
+						(adapted ??= new List<ClrOverload>()).Add(adaptedCall);
 					continue;
 				}
 				// Open extension registrations only identify the generic definition.
@@ -3428,8 +3495,16 @@ namespace Neo.IronLua
 					(candidate, best) = (best ?? new MemberMatchInfo<TMEMBERTYPE>(match.IsLastArgumentIsExpandable, arguments.Length), candidate);
 				}
 			}
-			return applicable.Count == 0 ? best?.CurrentMember ?? modifierMismatch : (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
-		} // func FindMember
+			// Resolve ambiguity within the winning group. Neither a failed
+			// conversion nor a throwing invocation may trigger a second call.
+			if (applicable.Count != 0)
+				return (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
+			if (adapted == null)
+				return best?.CurrentMember ?? modifierMismatch;
+			var selected = (TMEMBERTYPE)ClrOverload.Select(adapted, typesForCall, receiverType);
+			outputs = OutputCount(GetMemberParameter(selected, false));
+			return selected;
+		} // func FindCall
 
 		internal static MethodInfo CloseMethod(MethodInfo method, CallInfo callInfo, Type[] arguments, Type receiverType, LuaReference[] references = null, Type[] annotations = null)
 		{
@@ -3594,9 +3669,9 @@ namespace Neo.IronLua
 			where TARG : class
 		{
 			// find the member
-			var memberInfo = FindMember(
+			var memberInfo = FindCall(
 				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module),
-				callInfo, arguments, getType, target != null, target == null ? null : targetType.Type
+				callInfo, arguments, getType, target != null, target == null ? null : targetType.Type, out var outputs
 			);
 
 			if (memberInfo == null) // no member found
@@ -3613,7 +3688,7 @@ namespace Neo.IronLua
 			{
 				if (memberInfo is MethodInfo mi)
 				{
-					result = InvokeMethod(lua, mi, target, callInfo, arguments, getExpr, getType, allowDynamic, module);
+					result = InvokeMethod(lua, mi, target, callInfo, arguments, getExpr, getType, allowDynamic, module, outputs);
 					return true;
 				}
 				else if (memberInfo is PropertyInfo pi)
@@ -3675,7 +3750,7 @@ namespace Neo.IronLua
 			}
 		} // func TryInvokeMember
 
-		internal static Expression InvokeMethod<TARG>(Lua lua, MethodInfo methodInfo, TARG target, CallInfo callInfo, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, LuaMemberAccess module)
+		internal static Expression InvokeMethod<TARG>(Lua lua, MethodInfo methodInfo, TARG target, CallInfo callInfo, TARG[] arguments, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, LuaMemberAccess module, int outputs = 0)
 			where TARG : class
 		{
 			Expression result;
@@ -3685,7 +3760,7 @@ namespace Neo.IronLua
 			if (IsInitOnlySetter(methodInfo))
 				return Lua.ThrowExpression(InitOnlyError(methodInfo));
 			if (methodInfo.ContainsGenericParameters) // saved single method
-				methodInfo = FindMember(new[] { methodInfo }, callInfo, arguments, getType, target != null, target == null ? null : getType(target))
+				methodInfo = FindCall(new[] { methodInfo }, callInfo, arguments, getType, target != null, target == null ? null : getType(target), out outputs)
 					?? throw new LuaEmitException(LuaEmitException.MemberNotFound, methodInfo.DeclaringType.Name, methodInfo.Name);
 			if (target != null) // member call
 			{
@@ -3716,7 +3791,7 @@ namespace Neo.IronLua
 				 arguments,
 				 getExpr,
 				 getType,
-				 allowDynamic, module: module
+				 allowDynamic, module: module, outputs: outputs
 			 );
 			// A public library method keeps its CLR signature when called by a host.
 			// Only the Lua invocation exposes its result as a Lua number.

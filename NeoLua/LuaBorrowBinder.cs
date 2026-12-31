@@ -243,11 +243,17 @@ namespace Neo.IronLua
 			}
 
 			var singleResult = false;
+			var outputs = 0;
 			MemberInfo member;
 			var owner = LuaType.GetType(type);
 			var mode = type == operandTypes[0] ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Dynamic;
-			if (operation is InvokeBinder)
-				member = type.GetMethod("Invoke");
+			if (operation is InvokeBinder invoke)
+			{
+				var invokeMethod = type.GetMethod("Invoke");
+				var parameters = invokeMethod.GetParameters();
+				member = parameters.Length > 0 && LuaEmit.PureOut(parameters[^1])
+					? Resolve(new[] { invokeMethod }, invoke.CallInfo) : invokeMethod;
+			}
 			else if (operation is GetIndexBinder or SetIndexBinder)
 			{
 				var properties = type.GetRuntimeProperties().Where(p => p.GetIndexParameters().Length != 0
@@ -263,16 +269,7 @@ namespace Neo.IronLua
 					return null;
 				if (annotations?.Any(a => a != null && !LuaMemberAccess.CanAccess(a, module)) == true)
 					return Error("Inaccessible argument type.");
-				var refs = new LuaReference[args.Length];
-				for (int i = 0; i < args.Length; i++)
-					if (operandTypes[i + 1] == typeof(LuaReference))
-						refs[i] = args[i].Value is LuaBorrow.Shape shape
-							? new LuaReference(null, shape.Type, true) : args[i].Value as LuaReference;
-				var types = args.Select((a, i) => refs[i] == null ? LuaEmit.ClrArgumentType(a.Value) : typeof(LuaReference)).ToArray();
-				for (var i = 0; i < args.Length; i++)
-					if (refs[i] == null && args[i].Value is LuaBorrow.Shape shape)
-						types[i] = shape.Type;
-				member = LuaEmit.FindMember(candidates, call.CallInfo, types, t => t, true, type, refs, annotations);
+				member = Resolve(candidates, call.CallInfo);
 			}
 			else
 			{
@@ -298,6 +295,20 @@ namespace Neo.IronLua
 					member = LuaEmit.PropertyMethod(candidates, type);
 					singleResult = read.ReadMode != LuaMemberRead.Value;
 				}
+			}
+
+			MethodInfo Resolve(MethodInfo[] candidates, CallInfo callInfo)
+			{
+				var refs = new LuaReference[args.Length];
+				for (int i = 0; i < args.Length; i++)
+					if (operandTypes[i + 1] == typeof(LuaReference))
+						refs[i] = args[i].Value is LuaBorrow.Shape shape
+							? new LuaReference(null, shape.Type, true) : args[i].Value as LuaReference;
+				var types = args.Select((a, i) => refs[i] == null ? LuaEmit.ClrArgumentType(a.Value) : typeof(LuaReference)).ToArray();
+				for (var i = 0; i < args.Length; i++)
+					if (refs[i] == null && args[i].Value is LuaBorrow.Shape shape)
+						types[i] = shape.Type;
+				return LuaEmit.FindCall(candidates, callInfo, types, t => t, true, type, out outputs, refs, annotations);
 			}
 
 			if (member == null)
@@ -361,7 +372,7 @@ namespace Neo.IronLua
 			var replace = writing && byRef;
 			if (result.IsByRefLike && (continuation == null || signature.Any(p => p.ParameterType.IsByRef)))
 				return null;
-			if (!result.IsByRefLike && signature.Length != slots.Length - (replace ? 2 : 1))
+			if (!result.IsByRefLike && outputs == 0 && signature.Length != slots.Length - (replace ? 2 : 1))
 				return null;
 			if (writing && !replace)
 				args = all[1..];
@@ -411,7 +422,7 @@ namespace Neo.IronLua
 				if (member is PropertyInfo && !writing && !byRef && receiver?.Writable == false
 					&& !LuaEmit.IsReadOnly(type, accessor))
 					return Value(Expression.Call(Read(slots[0], type), accessor, arguments));
-				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly, singleResult);
+				return Access(type, accessor, receiver, slots[0], replace, arguments, !readOnly, singleResult, rawResult: outputs != 0);
 			}
 
 			var info = operation switch
@@ -421,7 +432,7 @@ namespace Neo.IronLua
 				_ => new CallInfo(signature.Length)
 			};
 			var callBody = LuaEmit.BindParameter(lua, Invoke, signature, info, supplied,
-				item => item.Expression, InputType, false, module: module);
+				item => item.Expression, InputType, false, module: module, outputs: outputs);
 			if (result.IsByRefLike && callBody.Type == result)
 				return callBody;
 			callBody = Value(callBody);
@@ -437,7 +448,7 @@ namespace Neo.IronLua
 		// use it as an addressable receiver. Keep this bridge small: operands
 		// have already been evaluated and converted, in source order.
 		internal static Expression Access(Type type, MemberInfo member, LuaBorrow.Shape receiver, Expression target,
-			bool replace, Expression[] arguments, bool writable, bool singleResult = false)
+			bool replace, Expression[] arguments, bool writable, bool singleResult = false, bool rawResult = false)
 		{
 			var method = member as MethodInfo;
 			var field = member as FieldInfo;
@@ -511,7 +522,8 @@ namespace Neo.IronLua
 			var call = Expression.Call(bridge, operands);
 			if (singleResult && !address && !output.IsByRefLike)
 				return Value(LuaEmit.SinglePropertyResult(call, output));
-			return output.IsByRefLike ? call : Value(call);
+			// Output packing needs the declared CLR return, including void.
+			return rawResult || output.IsByRefLike ? call : Value(call);
 		}
 	}
 }

@@ -342,6 +342,8 @@ namespace Neo.IronLua
 						if (mi != null)
 						{
 							var typeParameters = mi.GetParameters();
+							if (typeParameters.Length > 0 && LuaEmit.PureOut(typeParameters[^1]))
+								restrictions = GetMethodSignatureRestriction(target, args, matchResults: true);
 							// A cached delegate rule must use Invoke's names and passing
 							// modes even when the target method names its parameters differently.
 							if (typeParameters.Any(p => p.ParameterType.IsByRef) ||
