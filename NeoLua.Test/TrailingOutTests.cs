@@ -13,7 +13,7 @@ namespace LuaDLR.Test
 		public delegate void Splitter(out string a, out string b);
 		public delegate void Measure(string text, out int length);
 		public delegate void Label(int n, out string label);
-		public delegate void MeasureView(ReadOnlySpan<char> text, object tag, out int length);
+		public delegate void MeasureView(ReadOnlySpan<char> text, string tag, out int length);
 
 		public struct Counter
 		{
@@ -34,6 +34,8 @@ namespace LuaDLR.Test
 			public void Number(long n, out string value) { Calls++; value = "wide"; }
 			public string Select(short n, out int x) { Calls++; x = n; return "explicit"; }
 			public string Select(int n, ref int x, out int y) { Calls++; y = x += n; return "adapted"; }
+			public string Store(ref int x) { Calls++; x++; return "int"; }
+			public string Store(ref long x, out long y) { Calls++; y = ++x; return "long"; }
 			public void Same(ref int x, in int y, out int seen) { Calls++; x++; seen = y; }
 
 			public bool Find(int id, out Key key) { Calls++; key = new(id); return true; }
@@ -142,8 +144,8 @@ namespace LuaDLR.Test
 			using var lua = new Lua();
 			var run = lua.CreateLambda<Func<MeasureView, ReadOnlySpan<char>, object, LuaResult>>(
 				"view.lua", "return f(text, tag)", "f", "text", "tag");
-			var result = run((ReadOnlySpan<char> text, object tag, out int length) => length = text.Length, "abc", "tag");
-			CollectionAssert.AreEqual(new object[] { 3 }, result.Values);
+			var result = run((ReadOnlySpan<char> text, string tag, out int length) => length = text.Length + tag.Length, "abc", "tag");
+			CollectionAssert.AreEqual(new object[] { 6 }, result.Values);
 		}
 
 		[TestMethod]
@@ -207,6 +209,16 @@ namespace LuaDLR.Test
 				local t = table.pack(h:Select(2, ref x))
 				return t[1], x, t.n
 				""", 1, "explicit", 2, 1);
+
+		[TestMethod]
+		[DataRow("h:Store(ref x)")]
+		[DataRow("h:Store(x = ref x)")]
+		public void IncompatibleReferenceStorageCannotWin(string call)
+			=> Check($"local x : long = 3 local kind, y = {call} return kind, x, y", 1, "long", 4L, 4L);
+
+		[TestMethod]
+		public void CompatibleReferenceStorageStillWins()
+			=> Check("local x : int = 3 local kind, y = h:Store(ref x) return kind, x, y", 1, "int", 4, null);
 
 		[TestMethod]
 		public void ExplicitAliasesKeepTheirStorage()

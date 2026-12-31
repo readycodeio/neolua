@@ -3308,7 +3308,7 @@ namespace Neo.IronLua
 		// Pair every writable parameter with exactly one explicit marker, including
 		// named arguments. A marker must never fall through into a params array.
 		internal static bool MatchesReferences<T>(ParameterInfo[] parameters, CallInfo call, T[] arguments,
-			Func<T, Type> getType, int offset = 0)
+			Func<T, Type> getType, int offset = 0, LuaReference[] references = null)
 		{
 			var names = call.ArgumentNames;
 			var positional = arguments.Length - names.Count;
@@ -3329,6 +3329,20 @@ namespace Neo.IronLua
 				}
 				if (getType(arguments[index]) != typeof(LuaReference))
 					return false;
+				// Lua fallback can convert a value, but it cannot change the
+				// storage behind a reference. Check this before either ranking.
+				if (references?[index] is LuaReference slot)
+				{
+					var type = parameters[p].ParameterType.GetElementType();
+					if (slot.StorageType != typeof(object) && slot.StorageType != type)
+						return false;
+					// Out ignores the old value. Only a Lua integer can adapt
+					// its width for the duration of a ref call.
+					if (!PureOut(parameters[p]) && (slot.IsLuaInteger
+						? type.IsEnum || Type.GetTypeCode(type) is < TypeCode.SByte or > TypeCode.UInt64
+						: !type.IsAssignableFrom(slot.BindingType)))
+						return false;
+				}
 				matched++;
 			}
 			foreach (var argument in arguments)
@@ -3455,7 +3469,7 @@ namespace Neo.IronLua
 					if (!matches)
 						continue;
 				}
-				if (!MatchesReferences(parameters, callInfo, arguments, getType, offset))
+				if (!MatchesReferences(parameters, callInfo, arguments, getType, offset, references))
 				{
 					// Keep an otherwise unresolved method for BindParameter to
 					// report a catchable modifier error even on typed receivers.
@@ -3472,8 +3486,12 @@ namespace Neo.IronLua
 						outputMethod.ReturnType.IsPointer || outputMethod.ReturnType.IsFunctionPointer)
 						continue;
 					var inputs = parameters[..^count];
-					if (MatchesReferences(inputs, callInfo, arguments, getType, offset) &&
-						ClrOverload.TryCreate(member, closed, inputs, callInfo, typesForCall, receiverType, references) is ClrOverload adaptedCall)
+					// A fixed delegate with a stack-only input cannot use a dynamic
+					// call site. BindParameter can still convert its other inputs.
+					var scopedDelegate = arguments is Expression[] expressions &&
+						typeof(Delegate).IsAssignableFrom(outputMethod.DeclaringType) && expressions.Any(e => e.Type.IsByRefLike);
+					if (MatchesReferences(inputs, callInfo, arguments, getType, offset, references) &&
+						ClrOverload.TryCreate(member, closed, inputs, callInfo, typesForCall, receiverType, scopedDelegate) is ClrOverload adaptedCall)
 						(adapted ??= new List<ClrOverload>()).Add(adaptedCall);
 					continue;
 				}
@@ -3492,7 +3510,7 @@ namespace Neo.IronLua
 				if (parameters.Length == 1 && IsLuaArgumentList(parameters[0]))
 					return closed;
 				if (typesForCall != null && closed is MethodBase or PropertyInfo &&
-					ClrOverload.TryCreate(member, closed, parameters, callInfo, typesForCall, receiverType, references) is ClrOverload overload)
+					ClrOverload.TryCreate(member, closed, parameters, callInfo, typesForCall, receiverType) is ClrOverload overload)
 					applicable.Add(overload);
 
 				// Keep the Lua ranking for conversions, missing/extra arguments and

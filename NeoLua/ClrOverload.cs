@@ -32,7 +32,7 @@ namespace Neo.IronLua
 		internal MemberInfo Member { get; }
 
 		internal static ClrOverload TryCreate(MemberInfo declaration, MemberInfo member,
-			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, LuaReference[] references)
+			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, bool scopedDelegate = false)
 		{
 			var extension = receiver != null && member is MethodInfo { IsStatic: true };
 			var offset = extension ? 1 : 0;
@@ -77,22 +77,7 @@ namespace Neo.IronLua
 				var source = extension && index == 0 ? receiver : arguments[index - offset];
 				if (LuaEmit.RequiresReference(parameter))
 				{
-					var slot = references[index - offset];
-					if (slot.StorageType != typeof(object) && slot.StorageType != type)
-						return null;
-					if (parameter.IsOut && !parameter.IsIn)
-					{
-						// The previous contents of an out variable are irrelevant.
-						targets[index] = parameter.ParameterType;
-						continue;
-					}
-					// A CLR numeric conversion would create a different location.
-					// Only a Lua integer can adapt its width for the duration of a call.
-					if (slot.IsLuaInteger
-						? type.IsEnum || Type.GetTypeCode(type) is < TypeCode.SByte or > TypeCode.UInt64
-						: !type.IsAssignableFrom(source))
-						return null;
-					targets[index] = type;
+					targets[index] = LuaEmit.PureOut(parameter) ? parameter.ParameterType : type;
 					continue;
 				}
 				if (pack && p == parameters.Length - 1 && names.Count == 0 &&
@@ -109,7 +94,8 @@ namespace Neo.IronLua
 				}
 				else
 				{
-					if (!CanConvert(source, type))
+					if (!CanConvert(source, type) && !(scopedDelegate && source != null &&
+						!type.IsByRefLike && !source.IsByRefLike && LuaEmit.IsDynamicType(source)))
 						return null;
 					targets[index] = type;
 				}
