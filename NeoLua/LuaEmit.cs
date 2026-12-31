@@ -2110,6 +2110,15 @@ namespace Neo.IronLua
 						}
 					}
 
+					// io and package expose functions backed by per-environment state.
+					// CLR method reads evaluate the lookup expression but retain only its type.
+					if (target != null && methodInfo.DeclaringType != typeof(LuaFilePackage)
+						&& methodInfo.DeclaringType != typeof(LuaLibraryPackage))
+					{
+						result = Expression.Block(target, LuaMethod.OpenExpression(targetType, methodInfo, overloads));
+						return LuaTryGetMemberReturn.ValidExpression;
+					}
+
 					if (overloads != null)
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,

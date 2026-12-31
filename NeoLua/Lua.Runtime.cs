@@ -151,8 +151,6 @@ namespace Neo.IronLua
 		// IEnumerator
 		internal readonly static MethodInfo EnumeratorMoveNextMethodInfo;
 		internal readonly static PropertyInfo EnumeratorCurrentPropertyInfo;
-		// MethodInfo
-		internal readonly static MethodInfo MethodInfoCreateDelegateMethodInfo;
 
 		internal readonly static Type ClosureType;
 		internal readonly static FieldInfo ClosureLocalsFieldInfo;
@@ -313,10 +311,6 @@ namespace Neo.IronLua
 			var tiEnumerator = typeof(System.Collections.IEnumerator).GetTypeInfo();
 			EnumeratorMoveNextMethodInfo = tiEnumerator.FindDeclaredMethod(nameof(System.Collections.IEnumerator.MoveNext), ReflectionFlag.None);
 			EnumeratorCurrentPropertyInfo = tiEnumerator.FindDeclaredProperty(nameof(System.Collections.IEnumerator.Current), ReflectionFlag.None);
-
-			// MethodInfo
-			var tiMethodInfo = typeof(MethodInfo).GetTypeInfo();
-			MethodInfoCreateDelegateMethodInfo = tiMethodInfo.FindDeclaredMethod(nameof(MethodInfo.CreateDelegate), ReflectionFlag.None, typeof(Type), typeof(object));
 
 			// Closure
 			ClosureType = typeof(Expression).Assembly.GetType("System.Runtime.CompilerServices.Closure");
