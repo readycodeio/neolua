@@ -2250,6 +2250,16 @@ namespace Neo.IronLua
 			=> arguments.Any(a => a.Type == typeof(LuaInteger) && a is not ConstantExpression)
 				&& !arguments.Any(a => a.Type.IsByRefLike);
 
+		// A typed delegate has a fixed signature, but deciding whether its
+		// output group can be omitted can still depend on runtime inputs.
+		internal static bool NeedsOutputDispatch(MethodInfo invoke, Expression[] arguments)
+		{
+			if (arguments.Any(a => a.Type.IsByRefLike) || !(HasComputedInteger(arguments) ||
+				arguments.Any(a => IsDynamicType(a.Type) || typeof(ILuaValues).IsAssignableFrom(a.Type))))
+				return false;
+			return OutputCount(invoke.GetParameters()) > 0;
+		}
+
 		internal static bool NeedsIntegerDispatch(Expression instance, string name, Expression[] arguments)
 		{
 			if (!HasComputedInteger(arguments) || IsDynamicType(instance.Type) && instance is not ConstantExpression { Value: LuaType })
@@ -3454,7 +3464,7 @@ namespace Neo.IronLua
 
 					// Strip the entire suffix or none of it. Earlier writable
 					// parameters still require matching reference arguments.
-					if (!allowOutputs || applicable.Count != 0 || typesForCall == null || closed is not MethodInfo outputMethod)
+					if (!allowOutputs || applicable.Count != 0 || best != null || typesForCall == null || closed is not MethodInfo outputMethod)
 						continue;
 					var count = OutputCount(parameters);
 					if (count == 0 || parameters.Length - count < offset + arguments.Length ||
@@ -3499,8 +3509,12 @@ namespace Neo.IronLua
 			// conversion nor a throwing invocation may trigger a second call.
 			if (applicable.Count != 0)
 				return (TMEMBERTYPE)ClrOverload.Select(applicable, typesForCall, receiverType);
+			// Ordinary Lua binding includes conversions and missing or surplus
+			// arguments. Preserve that selection even if conversion later throws.
+			if (best != null)
+				return best.CurrentMember;
 			if (adapted == null)
-				return best?.CurrentMember ?? modifierMismatch;
+				return modifierMismatch;
 			var selected = (TMEMBERTYPE)ClrOverload.Select(adapted, typesForCall, receiverType);
 			outputs = OutputCount(GetMemberParameter(selected, false));
 			return selected;

@@ -304,11 +304,11 @@ namespace Neo.IronLua
 					if (operandTypes[i + 1] == typeof(LuaReference))
 						refs[i] = args[i].Value is LuaBorrow.Shape shape
 							? new LuaReference(null, shape.Type, true) : args[i].Value as LuaReference;
-				var types = args.Select((a, i) => refs[i] == null ? LuaEmit.ClrArgumentType(a.Value) : typeof(LuaReference)).ToArray();
-				for (var i = 0; i < args.Length; i++)
-					if (refs[i] == null && args[i].Value is LuaBorrow.Shape shape)
-						types[i] = shape.Type;
-				return LuaEmit.FindCall(candidates, callInfo, types, t => t, true, type, out outputs, refs, annotations);
+				// Keep the final result list intact until FindCall expands it.
+				// Bind already guards the element types and count at this site.
+				Type ArgumentType(DynamicMetaObject item)
+					=> refs[Array.IndexOf(args, item)] != null ? typeof(LuaReference) : Actual(item);
+				return LuaEmit.FindCall(candidates, callInfo, args, ArgumentType, true, type, out outputs, refs, annotations);
 			}
 
 			if (member == null)

@@ -11,11 +11,15 @@ namespace LuaDLR.Test
 		public readonly record struct Key(int Number);
 
 		public delegate void Splitter(out string a, out string b);
+		public delegate void Measure(string text, out int length);
+		public delegate void Label(int n, out string label);
+		public delegate void MeasureView(ReadOnlySpan<char> text, object tag, out int length);
 
 		public struct Counter
 		{
 			public int Value;
 			public int Next(out int before) { before = Value; return ++Value; }
+			public int Next(int step, out int before) { before = Value; return Value += step; }
 		}
 
 		public sealed class Host
@@ -28,6 +32,8 @@ namespace LuaDLR.Test
 			public void Unsafe(object key, out string value) { Calls++; value = "safe"; }
 			public void Number(int n, out string value) { Calls++; value = "small"; }
 			public void Number(long n, out string value) { Calls++; value = "wide"; }
+			public string Select(short n, out int x) { Calls++; x = n; return "explicit"; }
+			public string Select(int n, ref int x, out int y) { Calls++; y = x += n; return "adapted"; }
 			public void Same(ref int x, in int y, out int seen) { Calls++; x++; seen = y; }
 
 			public bool Find(int id, out Key key) { Calls++; key = new(id); return true; }
@@ -40,6 +46,14 @@ namespace LuaDLR.Test
 			public void View(out ReadOnlySpan<char> value) { Calls++; value = "unsafe"; }
 			public bool Echo<T>(T key, out T value) { Calls++; value = key; return true; }
 			public void Create<T>(out T value) where T : struct { Calls++; value = default; }
+			public string Narrow(short n) { Calls++; return "normal"; }
+			public string Narrow(int n, out int x) { Calls++; x = n; return "adapted"; }
+			public string Missing(int n, int x) { Calls++; return "normal"; }
+			public string Missing(int n, out int x) { Calls++; x = n; return "adapted"; }
+			public string Text(string s) { Calls++; return "normal"; }
+			public string Text(int n, out int x) { Calls++; x = n; return "adapted"; }
+			public string Parse(int n) { Calls++; return "normal"; }
+			public string Parse(string s, out string x) { Calls++; x = s; return "adapted"; }
 			public string Choice(DateTime date) { Calls++; return "date"; }
 			public string Choice(string x, out int n) { Calls++; n = 1; return "adapted"; }
 			public string Wide(object x) { Calls++; return "normal"; }
@@ -85,12 +99,52 @@ namespace LuaDLR.Test
 			=> Check("return clr.int.TryParse('25')", 0, true, 25);
 
 		[TestMethod]
-		public void ApplicableAdaptedOverloadBeatsCoercion()
-			=> Check("return h:Choice('abc')", 1, "adapted", 1);
+		[DataRow("h:Narrow(2)")]
+		[DataRow("h:Missing(2)")]
+		[DataRow("h:Text(2)")]
+		[DataRow("h:Parse('7')")]
+		public void OrdinaryLuaBindingStillWins(string call)
+			=> Check($"return {call}", 1, "normal");
+
+		[TestMethod]
+		public void OrdinaryConversionFailureDoesNotRetry()
+			=> Check("local ok = pcall(function() h:Choice('abc') end) return ok", 0, false);
 
 		[TestMethod]
 		public void DelegateOutputs()
 			=> Check("return split()", 1, "a", "b");
+
+		[TestMethod]
+		[DataRow("local function run(x) return f(x) end return run('ok')")]
+		[DataRow("local function argument() return 'ok' end return f(argument())")]
+		[DataRow("local function run(...) return f(...) end return run('ok')")]
+		public void TypedDelegateBindsRuntimeInputs(string code)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["measure"] = new Measure((string text, out int length) => length = text.Length);
+			var result = env.DoChunk("local f : LuaDLR.Test.TrailingOutTests.Measure = measure " + code, "measure.lua");
+			CollectionAssert.AreEqual(new object[] { 2 }, result.Values);
+		}
+
+		[TestMethod]
+		public void TypedDelegateBindsComputedInteger()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Label, LuaResult>>("label.lua", "return f(1 + 1)", "f");
+			var result = run((int n, out string label) => label = n.ToString());
+			CollectionAssert.AreEqual(new object[] { "2" }, result.Values);
+		}
+
+		[TestMethod]
+		public void TypedDelegateKeepsScopedInputOnStack()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<MeasureView, ReadOnlySpan<char>, object, LuaResult>>(
+				"view.lua", "return f(text, tag)", "f", "text", "tag");
+			var result = run((ReadOnlySpan<char> text, object tag, out int length) => length = text.Length, "abc", "tag");
+			CollectionAssert.AreEqual(new object[] { 3 }, result.Values);
+		}
 
 		[TestMethod]
 		public void VoidContributesNoValue()
@@ -147,12 +201,32 @@ namespace LuaDLR.Test
 			=> Check("local f = h.Rank return f('a')", 1, "string");
 
 		[TestMethod]
+		public void ExplicitOutputStillAcceptsLuaNumericNarrowing()
+			=> Check("""
+				local x = 1
+				local t = table.pack(h:Select(2, ref x))
+				return t[1], x, t.n
+				""", 1, "explicit", 2, 1);
+
+		[TestMethod]
 		public void ExplicitAliasesKeepTheirStorage()
 			=> Check("local n : int = 2 local v = h:Same(ref n, n) return n, v", 1, 3, 3);
 
 		[TestMethod]
 		public void BorrowedReceiverReturnsOrdinaryValues()
 			=> Check("local c = h.Counter local n, old = c:Next() return c.Value, n, old", 0, 1, 1, 0);
+
+		[TestMethod]
+		public void BorrowedReceiverRanksExpandedInputsAtAWarmedSite()
+			=> Check("""
+				local function run(...)
+					local c = h.Counter
+					return c:Next(...)
+				end
+				local a, b = run()
+				local c, d = run(3)
+				return a, b, c, d, run()
+				""", 0, 1, 0, 4, 1, 5, 4);
 
 		[TestMethod]
 		public void BorrowedInputIsLiveButOutputIsACopy()
