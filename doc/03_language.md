@@ -149,6 +149,17 @@ for name, score in scores do
 end
 ```
 
+When the compiler knows the source type and its `GetEnumerator()` yields
+a stack-only C# `ref struct`, `for row in rows do` keeps the whole row.
+Use `for view, index in rows do` to call an accessible `Deconstruct` with
+two `out` parameters. A row returned by value is immutable. Mark its
+instance `Deconstruct` method or the row type itself `readonly`.
+Each stack-only output stays in the loop body and
+follows the [scoped value rules](05_01_clr.md). The compiler infers its
+type even when the other output is an ordinary value. If different
+calling modules select different methods, their output types must match
+because the chunk has one compiled loop body.
+
 NeoLua disposes a disposable enumerator on exit, including a break, return
 or error. Callable objects take the iterator path. Lua tables and strings
 keep Lua semantics. Use `string.gmatch(text, ".")` for bytes or

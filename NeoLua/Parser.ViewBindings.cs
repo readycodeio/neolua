@@ -118,7 +118,9 @@ namespace Neo.IronLua
 			{
 				if (references.Count == 0)
 					return base.VisitBlock(node);
-				var locals = node.Variables.Where(p => references.Any(r => r.Parameter.Type == p.Type)).ToArray();
+				// Compiler-owned iterator and out storage must remain addressable even
+				// if a ref parameter has the same type as a deconstructed component.
+				var locals = node.Variables.Where(p => !iterators.Contains(p) && references.Any(r => r.Parameter.Type == p.Type)).ToArray();
 				foreach (var p in locals)
 					origins[p] = Expression.Variable(typeof(int));
 				return node.Update(node.Variables.Concat(locals.Select(p => origins[p])), Visit(node.Expressions));

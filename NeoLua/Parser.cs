@@ -2936,14 +2936,15 @@ namespace Neo.IronLua
 				FetchToken(LuaToken.KwIn, code);
 				var explist = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
 
-				// Resolve a by-value view before parsing its uses, including captures.
-				var iteration = names.Count == 1 && explist.Length == 1
-					? TypedIteration.TryCreate(scope, explist[0]) : null;
-				if (inferLoopVar && iteration?.Current.Type.IsByRefLike == true)
-					names[0] = (tLoopVar, iteration.Current.Type, true);
+				// Resolve every scoped view before parsing its uses, including captures.
+				var iteration = explist.Length == 1 ? TypedIteration.TryCreate(scope, explist[0], names.Count) : null;
+				if (iteration != null && names.Count > 1)
+					iteration.BindDeconstruction(scope, names[0].Name, names.Count);
 				var loopVars = new List<ParameterExpression>(names.Count);
-				foreach (var (name, type, infer) in names)
+				foreach (var (name, declared, infer) in names)
 				{
+					var valueType = iteration?.ValueType(loopVars.Count);
+					var type = infer && valueType?.IsByRefLike == true ? valueType : declared;
 					var local = loopScope.RegisterVariable(loopScope.CreateLocal(type, name.Value));
 					if (!infer && type == typeof(object))
 						scope.Root.ObjectLocals.Add(local);
@@ -2954,7 +2955,7 @@ namespace Neo.IronLua
 				ParseBlock(loopScope, code);
 				FetchToken(LuaToken.KwEnd, code);
 
-				scope.AddExpression(iteration?.Generate(iteratorScope, loopScope, tLoopVar, loopVars, inferLoopVar)
+				scope.AddExpression(iteration?.Generate(iteratorScope, loopScope, loopVars, names)
 					?? GenerateForLoop(iteratorScope, loopScope, tLoopVar, loopVars, explist));
 			}
 		} // func ParseForLoop

@@ -166,10 +166,10 @@ namespace Neo.IronLua
 			=> Expression.Block(components.Select((value, i) => Expression.Assign(
 				Expression.ArrayAccess(slots, Expression.Constant(i)), Lua.EnsureType(value, typeof(object)))));
 
-		private static LuaRuntimeException MissingMethod(Type type, int count)
+		internal static LuaRuntimeException MissingMethod(Type type, int count)
 			=> new LuaRuntimeException($"Cannot deconstruct '{type.Name}' into {count} values. Expected an accessible Deconstruct method with {count} out parameters.", null);
 
-		private static MethodInfo Resolve(Type type, int count, Assembly module)
+		internal static MethodInfo Resolve(Type type, int count, LuaMemberAccess module)
 		{
 			var candidates = new List<ClrOverload>();
 			var otherArity = false;
@@ -184,10 +184,12 @@ namespace Neo.IronLua
 				if (method == null || method.ContainsGenericParameters)
 					continue;
 				var parameters = method.GetParameters();
-				if (method.IsStatic && !parameters[0].ParameterType.IsAssignableFrom(type))
+				// Stack-only receivers cannot be converted to object or an interface.
+				if (method.IsStatic && (type.IsByRefLike ? parameters[0].ParameterType != type : !parameters[0].ParameterType.IsAssignableFrom(type)))
 					continue;
 				if (parameters.Skip(offset).Any(p => !p.IsOut || p.IsIn || !p.ParameterType.IsByRef ||
-					p.ParameterType.GetElementType() is { IsByRefLike: true } or { IsPointer: true } or { IsFunctionPointer: true }))
+					p.ParameterType.GetElementType() is { IsPointer: true } or { IsFunctionPointer: true }
+					|| !type.IsByRefLike && p.ParameterType.GetElementType().IsByRefLike))
 					continue;
 				if (parameters.Length != count + offset)
 				{
