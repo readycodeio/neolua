@@ -673,7 +673,7 @@ namespace Neo.IronLua
 					?? (b as LuaTable)?.MetaTable?.GetMemberValue("__lt", rawGet: true);
 				if (handler != null)
 				{
-					var result = Lua.RtInvoke(handler, a, b);
+					var result = Lua.RtInvokeRaw(handler, a, b);
 					var first = result is ILuaValues values ? values.Value : result;
 					return first is not null and not false;
 				}

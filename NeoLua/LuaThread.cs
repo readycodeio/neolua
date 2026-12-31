@@ -417,7 +417,7 @@ namespace Neo.IronLua
 			current = this;
 			try
 			{
-				terminal = ((LuaResult)Lua.RtInvoke(target, LuaResult.RawValues(currentArguments)), null);
+				terminal = ((LuaResult)Lua.RtInvokeRaw(target, LuaResult.RawValues(currentArguments)), null);
 			}
 			catch (Exception ex)
 			{
