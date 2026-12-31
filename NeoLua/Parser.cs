@@ -2089,7 +2089,7 @@ namespace Neo.IronLua
 						switch (code.Current.Typ)
 						{
 							case LuaToken.BracketOpen: // Argument list
-								info.Arguments = ParseArgumentList(scope, code, info);
+								info.Arguments = ParseArgumentList(scope, code, info, info.GenericSelf);
 								break;
 
 							case LuaToken.BracketCurlyOpen: // Table constructor argument
@@ -2152,12 +2152,12 @@ namespace Neo.IronLua
 			return types.ToArray();
 		}
 
-		private static ArgumentsList ParseArgumentList(Scope scope, ILuaLexer code, PrefixMemberInfo call)
+		private static ArgumentsList ParseArgumentList(Scope scope, ILuaLexer code, PrefixMemberInfo call, ParameterExpression self = null)
 		{
 			FetchToken(LuaToken.BracketOpen, code);
 
 			// exprArgumentList := '(' [ exprArg { , exprArg } ] ')'
-			var argumentsList = call.GenericSelf == null ? new ArgumentsList() : new ArgumentsList(call.GenericSelf);
+			var argumentsList = self == null ? new ArgumentsList() : new ArgumentsList(self);
 			List<(int Index, Type Type)> annotations = null;
 			while (code.Current.Typ != LuaToken.BracketClose)
 			{

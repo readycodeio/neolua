@@ -13,6 +13,7 @@ namespace LuaDLR.Test
 			public int Read<T>(ref T value, out T copy) { copy = value; return 42; }
 			public static int Static<T>(object value) => 1;
 			public string Name() => "host";
+			public Func<T, T> Factory<T>() => value => value;
 			public int Length(int[] values) => values.Length;
 			public int Pick<T>(int value) => value;
 			public int Pick<T>(long value) => -1;
@@ -44,6 +45,16 @@ namespace LuaDLR.Test
 				return echo(host:Echo[clr.int](7 : clr.int)), host:Echo[clr.string] "x"
 				""", "nested.lua");
 			CollectionAssert.AreEqual(new object[] { "Int32:7", "String:x" }, result.Values);
+		}
+
+		[TestMethod]
+		public void OnlyTheGenericMethodReceivesSelfWhenCallingItsResult()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["host"] = new Host();
+			var result = env.DoChunk("return host:Factory[clr.int]()(7)", "factory.lua");
+			Assert.AreEqual(7, result[0]);
 		}
 
 		[TestMethod]
