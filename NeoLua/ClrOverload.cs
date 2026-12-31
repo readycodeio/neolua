@@ -32,7 +32,7 @@ namespace Neo.IronLua
 		internal MemberInfo Member { get; }
 
 		internal static ClrOverload TryCreate(MemberInfo declaration, MemberInfo member,
-			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, bool scopedDelegate = false)
+			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, bool scopedCall = false)
 		{
 			var extension = receiver != null && member is MethodInfo { IsStatic: true };
 			var offset = extension ? 1 : 0;
@@ -94,8 +94,7 @@ namespace Neo.IronLua
 				}
 				else
 				{
-					if (!CanConvert(source, type) && !(scopedDelegate && source != null &&
-						!type.IsByRefLike && !source.IsByRefLike && LuaEmit.IsDynamicType(source)))
+					if (!CanConvert(source, type) && !(scopedCall && CanDeferConversion(source, type)))
 						return null;
 					targets[index] = type;
 				}
@@ -104,6 +103,12 @@ namespace Neo.IronLua
 				return null;
 			return new ClrOverload(declaration, member, targets, extension, expanded, defaults, parameters);
 		}
+
+		// The width of a computed Lua integer is unknown during parsing.
+		// The emitted conversion to int checks its range before the call.
+		private static bool CanDeferConversion(Type source, Type target)
+			=> source != null && !source.IsByRefLike && !target.IsByRefLike &&
+				(source == typeof(LuaInteger) ? CanConvert(typeof(int), target) : LuaEmit.IsDynamicType(source));
 
 		// Exact saved signatures have already matched every parameter. Reuse
 		// the ordinary tie breakers without conversions or params expansion.

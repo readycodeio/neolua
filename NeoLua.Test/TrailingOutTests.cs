@@ -14,6 +14,7 @@ namespace LuaDLR.Test
 		public delegate void Measure(string text, out int length);
 		public delegate void Label(int n, out string label);
 		public delegate void MeasureView(ReadOnlySpan<char> text, string tag, out int length);
+		public delegate void OffsetView(ReadOnlySpan<char> text, int bias, out int length);
 
 		public struct Counter
 		{
@@ -26,6 +27,10 @@ namespace LuaDLR.Test
 		{
 			public int Calls;
 			public Counter Counter;
+			public void Measure(ReadOnlySpan<char> text, string tag, out int length) { Calls++; length = text.Length + tag.Length; }
+			public void Length(ReadOnlySpan<char> text, int bias, out int length) { Calls++; length = text.Length + bias; }
+			public void LabelView(ReadOnlySpan<char> text, object tag, out string kind) { Calls++; kind = "object"; }
+			public void LabelView(ReadOnlySpan<char> text, string tag, out string kind) { Calls++; kind = "string"; }
 			public void Advance(ref Counter counter, out Counter copy) { Calls++; counter.Value++; copy = counter; }
 			public void Nullable(out int? value) { Calls++; value = null; }
 			public void Unsafe(string key, out ReadOnlySpan<char> view) { Calls++; view = key; }
@@ -139,13 +144,53 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void TypedDelegateKeepsScopedInputOnStack()
+		[DataRow("h:Measure(text, tag)")]
+		[DataRow("f(text, tag)")]
+		public void ScopedInputWithDynamicArgument(string call)
 		{
 			using var lua = new Lua();
-			var run = lua.CreateLambda<Func<MeasureView, ReadOnlySpan<char>, object, LuaResult>>(
-				"view.lua", "return f(text, tag)", "f", "text", "tag");
-			var result = run((ReadOnlySpan<char> text, string tag, out int length) => length = text.Length + tag.Length, "abc", "tag");
-			CollectionAssert.AreEqual(new object[] { 6 }, result.Values);
+			var host = new Host();
+			var run = lua.CreateLambda<Func<Host, MeasureView, ReadOnlySpan<char>, object, LuaResult>>(
+				"view.lua", "return " + call, "h", "f", "text", "tag");
+			CollectionAssert.AreEqual(new object[] { 6 }, run(host, host.Measure, "abc", "tag").Values);
+			Assert.AreEqual(1, host.Calls);
+		}
+
+		[TestMethod]
+		[DataRow("h:Length(text, 1 + 1)")]
+		[DataRow("f(text, 1 + 1)")]
+		[DataRow("h:Length(text, 2)")]
+		[DataRow("f(text, 2)")]
+		public void ScopedInputWithInteger(string call)
+		{
+			using var lua = new Lua();
+			var host = new Host();
+			var run = lua.CreateLambda<Func<Host, OffsetView, ReadOnlySpan<char>, LuaResult>>(
+				"view.lua", "return " + call, "h", "f", "text");
+			CollectionAssert.AreEqual(new object[] { 5 }, run(host, host.Length, "abc").Values);
+			Assert.AreEqual(1, host.Calls);
+		}
+
+		[TestMethod]
+		[DataRow("h:Length(text, 2147483647 + 1)")]
+		[DataRow("f(text, 2147483647 + 1)")]
+		public void ScopedInputChecksIntegerRangeBeforeCall(string call)
+		{
+			using var lua = new Lua();
+			var host = new Host();
+			var run = lua.CreateLambda<Func<Host, OffsetView, ReadOnlySpan<char>, LuaResult>>(
+				"view.lua", "return " + call, "h", "f", "text");
+			Assert.ThrowsExactly<OverflowException>(() => run(host, host.Length, "abc"));
+			Assert.AreEqual(0, host.Calls);
+		}
+
+		[TestMethod]
+		public void ScopedInputPreservesTypedOverloadSelection()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, ReadOnlySpan<char>, object, LuaResult>>(
+				"view.lua", "return h:LabelView(text, tag), h:LabelView(text, 'tag')", "h", "text", "tag");
+			CollectionAssert.AreEqual(new object[] { "object", "string" }, run(new Host(), "abc", "tag").Values);
 		}
 
 		[TestMethod]

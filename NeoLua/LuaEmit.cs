@@ -3486,12 +3486,12 @@ namespace Neo.IronLua
 						outputMethod.ReturnType.IsPointer || outputMethod.ReturnType.IsFunctionPointer)
 						continue;
 					var inputs = parameters[..^count];
-					// A fixed delegate with a stack-only input cannot use a dynamic
-					// call site. BindParameter can still convert its other inputs.
-					var scopedDelegate = arguments is Expression[] expressions &&
-						typeof(Delegate).IsAssignableFrom(outputMethod.DeclaringType) && expressions.Any(e => e.Type.IsByRefLike);
+					// Keep stack-only operands typed. BindParameter can convert
+					// the other inputs individually without boxing the view.
+					var scopedCall = arguments is Expression[] expressions &&
+						(receiverType?.IsByRefLike == true || expressions.Any(e => e.Type.IsByRefLike));
 					if (MatchesReferences(inputs, callInfo, arguments, getType, offset, references) &&
-						ClrOverload.TryCreate(member, closed, inputs, callInfo, typesForCall, receiverType, scopedDelegate) is ClrOverload adaptedCall)
+						ClrOverload.TryCreate(member, closed, inputs, callInfo, typesForCall, receiverType, scopedCall) is ClrOverload adaptedCall)
 						(adapted ??= new List<ClrOverload>()).Add(adaptedCall);
 					continue;
 				}
