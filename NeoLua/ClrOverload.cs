@@ -108,7 +108,7 @@ namespace Neo.IronLua
 		// The emitted conversion to int checks its range before the call.
 		private static bool CanDeferConversion(Type source, Type target)
 			=> source != null && !source.IsByRefLike && !target.IsByRefLike &&
-				(source == typeof(LuaInteger) ? CanConvert(typeof(int), target) : LuaEmit.IsDynamicType(source));
+				(source == typeof(LuaInteger) ? CanConvert(typeof(int), target) : source == typeof(object));
 
 		// Exact saved signatures have already matched every parameter. Reuse
 		// the ordinary tie breakers without conversions or params expansion.

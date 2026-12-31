@@ -194,6 +194,15 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void ScopedInputPreservesTypedTableOverload()
+		{
+			using var lua = new Lua();
+			var run = lua.CreateLambda<Func<Host, ReadOnlySpan<char>, LuaTable, LuaResult>>(
+				"view.lua", "return h:LabelView(text, tag)", "h", "text", "tag");
+			CollectionAssert.AreEqual(new object[] { "object" }, run(new Host(), "abc", new LuaTable()).Values);
+		}
+
+		[TestMethod]
 		public void VoidContributesNoValue()
 			=> Check("local a = h:Single() return a, h:Split()", 2, "one", "a", "b");
 
