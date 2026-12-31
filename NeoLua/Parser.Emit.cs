@@ -700,16 +700,17 @@ namespace Neo.IronLua
 
 		#endregion
 
-		internal static Type GetDelegateType(MethodInfo mi)
+		internal static Type GetDelegateType(MethodInfo mi, bool hasTarget = false)
 		{
-			return Expression.GetDelegateType(
-				(
-					from p in mi.GetParameters()
-					select p.ParameterType
-				).Concat(
-					new Type[] { mi.ReturnType }
-				).ToArray()
-			);
+			var parameters = mi.GetParameters().Select(p => p.ParameterType);
+			if (!mi.IsStatic && !hasTarget)
+			{
+				var receiver = mi.DeclaringType;
+				parameters = parameters.Prepend(receiver.IsValueType ? receiver.MakeByRefType() : receiver);
+			}
+			else if (mi.IsStatic && hasTarget)
+				parameters = parameters.Skip(1);
+			return Expression.GetDelegateType(parameters.Append(mi.ReturnType).ToArray());
 		} // func GetDelegateType
 
 		internal static Delegate CreateDelegate(object firstArgument, MethodInfo mi, Type delegateType = null)
@@ -720,9 +721,12 @@ namespace Neo.IronLua
 			if ((mi.CallingConvention & CallingConventions.VarArgs) != 0)
 				throw new ArgumentException("Call of VarArgs not implemented.");
 
+			if (firstArgument == null)
+				return mi.CreateDelegate(delegateType ?? GetDelegateType(mi));
+
 			if (!mi.IsStatic)
 				LuaEmit.CheckReceiver(firstArgument, mi, false);
-			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi), firstArgument);
+			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi, true), firstArgument);
 		} // func CreateDelegateFromMethodInfo
 
 		private static Type GetExpressionType(Expression e)

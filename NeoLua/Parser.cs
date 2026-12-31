@@ -1037,7 +1037,7 @@ namespace Neo.IronLua
 					if (Instance is ParameterExpression local && scope.GetTypeAlias(local) is LuaType alias && alias.Type?.IsVisible != false)
 						Instance = Expression.Constant(alias);
 				}
-				else if (Instance != null && Indices is null && (Arguments != null || MethodMember))
+				else if (Instance != null && (Indices is null || GenericSelf != null) && (Arguments != null || MethodMember))
 				{
 					if (Arguments is null)
 						throw ParseError(Position, "function arguments expected");
@@ -1049,7 +1049,22 @@ namespace Neo.IronLua
 					else
 						MarkReceiver();
 
-					if (String.IsNullOrEmpty(Member))
+					if (GenericSelf != null)
+					{
+						// r:M[T](x) reads r.M[T] and passes r first. Evaluate r once,
+						// before type arguments and ordinary arguments.
+						var self = GenericSelf;
+						var group = MemberGetExpression(scope, Position, self, Member, LuaMemberRead.IndexedCall);
+						var selected = IndexGetExpression(scope, Position, group, Indices, true);
+						var call = InvokeExpression(scope, Position, selected, result, Arguments, true);
+						if (self.Type.IsAssignableFrom(typeof(LuaType)))
+							call = Expression.Condition(Expression.TypeIs(self, typeof(LuaType)),
+								Lua.ThrowExpression("Use a dot to call a static method.", call.Type), call);
+						Instance = Expression.Block(new[] { self }, Expression.Assign(self, Instance), call);
+						GenericSelf = null;
+						Indices = null;
+					}
+					else if (String.IsNullOrEmpty(Member))
 						Instance = InvokeExpression(scope, Position, Instance, result, Arguments, true);
 					else
 						Instance = InvokeMemberExpression(scope, Position, Instance, Member, MethodMember, result, Arguments);
@@ -1080,6 +1095,11 @@ namespace Neo.IronLua
 			public Expression Instance { get; set; }
 			public string Member { get; private set; }
 			public bool MethodMember { get; private set; }
+			public ParameterExpression GenericSelf { get; set; }
+
+			public ArgumentsList MethodArguments(Expression argument)
+				=> GenericSelf == null ? new ArgumentsList(argument) : new ArgumentsList(GenericSelf, argument);
+
 			public Expression[] Indices { get; set; }
 			public ArgumentsList Arguments { get; set; }
 		} // class PrefixMemberInfo
@@ -2051,13 +2071,19 @@ namespace Neo.IronLua
 
 					case LuaToken.Colon: // Method call, or the end of an annotated argument.
 						if (scope.ParsingArgument && code.LookAhead.Typ == LuaToken.Identifier
-							&& code.LookAhead2.Typ is not (LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String))
+							&& !StartsColonCall(code))
 							return info;
 						code.Next();
 
 						// Read the method name after the colon.
 						info.GenerateGet(scope, InvokeResult.Object);
 						info.SetMember(FetchToken(LuaToken.Identifier, code), true);
+						if (FetchToken(LuaToken.BracketSquareOpen, code, true) != null)
+						{
+							info.Indices = ParseExpressionList(scope, code).ToArray();
+							FetchToken(LuaToken.BracketSquareClose, code);
+							info.GenericSelf = Expression.Variable(info.Instance.Type, "#self");
+						}
 
 						// Parse the call arguments.
 						switch (code.Current.Typ)
@@ -2067,11 +2093,11 @@ namespace Neo.IronLua
 								break;
 
 							case LuaToken.BracketCurlyOpen: // Table constructor argument
-								info.Arguments = new ArgumentsList(ParseTableConstructor(scope, code));
+								info.Arguments = info.MethodArguments(ParseTableConstructor(scope, code));
 								break;
 
 							case LuaToken.String: // String literal argument
-								info.Arguments = new ArgumentsList(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(string)));
+								info.Arguments = info.MethodArguments(Expression.Constant(FetchToken(LuaToken.String, code).Value, typeof(string)));
 								break;
 						}
 						break;
@@ -2081,6 +2107,29 @@ namespace Neo.IronLua
 				}
 			}
 		} // func ParsePrefix
+
+		// Inside an argument, x : T[U] can be a type annotation. A method
+		// specialization requires arguments immediately after the final ']'.
+		private static bool StartsColonCall(ILuaLexer code)
+		{
+			static bool StartsArguments(LuaToken token)
+				=> token is LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String;
+
+			if (code.LookAhead2.Typ != LuaToken.BracketSquareOpen || code is not LuaLexer lexer)
+				return StartsArguments(code.LookAhead2.Typ);
+
+			var depth = 0;
+			foreach (var token in lexer.ReadAhead().Skip(1))
+			{
+				if (token.Typ == LuaToken.BracketSquareOpen)
+					depth++;
+				else if (depth == 0)
+					return StartsArguments(token.Typ);
+				else if (token.Typ == LuaToken.BracketSquareClose)
+					depth--;
+			}
+			return false;
+		}
 
 		private static Type[] ParseMethodSignature(Scope scope, ILuaLexer code)
 		{
@@ -2108,7 +2157,7 @@ namespace Neo.IronLua
 			FetchToken(LuaToken.BracketOpen, code);
 
 			// exprArgumentList := '(' [ exprArg { , exprArg } ] ')'
-			var argumentsList = new ArgumentsList();
+			var argumentsList = call.GenericSelf == null ? new ArgumentsList() : new ArgumentsList(call.GenericSelf);
 			List<(int Index, Type Type)> annotations = null;
 			while (code.Current.Typ != LuaToken.BracketClose)
 			{
