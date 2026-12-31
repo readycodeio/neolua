@@ -412,7 +412,7 @@ namespace LuaDLR.Test
 				dynamic r = g.dochunk(Lines(
 					new string[] {
 						"local c = clr.LuaDLR.Test.LuaTypeTests.SubClass()",
-						"c.Test('Test');",
+						"c.Test(c, 'Test');",
 						"return c.Test;"
 					}));
 
@@ -424,7 +424,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void MethodTest06()
 		{
-			TestCode("return 'Hallo'.Substring(2);", "llo");
+			TestCode("return 'Hallo'.Substring('World', 2);", "rld");
 		}
 
 		[TestMethod]
@@ -563,29 +563,29 @@ namespace LuaDLR.Test
 				"graph = clr.LuaDLR.Test.LuaTypeTests.Graph();",
 				"graph:Info('test12', 1, 2);",
 				"graph:Info('test');",
-				"graph.DrawLine('a', 1, 1, 1, 1);",
-				"graph.DrawLine('b', 1, 1, 1, 1.0);",
-				"graph.DrawLine('c', 1, 1, 1.0, 1);",
-				"graph.DrawLine('d', 1, 1, 1.0, 1.0);",
-				"graph.DrawLine('e', 1, 1.0, 1, 1);",
-				"graph.DrawLine('f', 1, 1.0, 1, 1.0);",
-				"graph.DrawLine('g', 1, 1.0, 1.0, 1);",
-				"graph.DrawLine('h', 1, 1.0, 1.0, 1.0);",
-				"graph.DrawLine('i', 1.0, 1, 1, 1);",
-				"graph.DrawLine('j', 1.0, 1, 1, 1.0);",
-				"graph.DrawLine('k', 1.0, 1, 1.0, 1);",
-				"graph.DrawLine('l', 1.0, 1, 1.0, 1.0);",
-				"graph.DrawLine('m', 1.0, 1.0, 1, 1);",
-				"graph.DrawLine('n', 1.0, 1.0, 1, 1.0);",
-				"graph.DrawLine('o', 1.0, 1.0, 1.0, 1);",
-				"graph.DrawLine('p', 1.0, 1.0, 1.0, 1.0);",
+				"graph.DrawLine(graph, 'a', 1, 1, 1, 1);",
+				"graph.DrawLine(graph, 'b', 1, 1, 1, 1.0);",
+				"graph.DrawLine(graph, 'c', 1, 1, 1.0, 1);",
+				"graph.DrawLine(graph, 'd', 1, 1, 1.0, 1.0);",
+				"graph.DrawLine(graph, 'e', 1, 1.0, 1, 1);",
+				"graph.DrawLine(graph, 'f', 1, 1.0, 1, 1.0);",
+				"graph.DrawLine(graph, 'g', 1, 1.0, 1.0, 1);",
+				"graph.DrawLine(graph, 'h', 1, 1.0, 1.0, 1.0);",
+				"graph.DrawLine(graph, 'i', 1.0, 1, 1, 1);",
+				"graph.DrawLine(graph, 'j', 1.0, 1, 1, 1.0);",
+				"graph.DrawLine(graph, 'k', 1.0, 1, 1.0, 1);",
+				"graph.DrawLine(graph, 'l', 1.0, 1, 1.0, 1.0);",
+				"graph.DrawLine(graph, 'm', 1.0, 1.0, 1, 1);",
+				"graph.DrawLine(graph, 'n', 1.0, 1.0, 1, 1.0);",
+				"graph.DrawLine(graph, 'o', 1.0, 1.0, 1.0, 1);",
+				"graph.DrawLine(graph, 'p', 1.0, 1.0, 1.0, 1.0);",
 				"local i1 = 1;",
 				"local i2 = 2;",
 				"local i3 = 3;",
 				"local i4 = 4;",
-				"graph.DrawLine('aa', i1, i1, i2, i1);",
-				"graph.DrawLine('ab', i1, i2, i3, i4);",
-				"graph.DrawLine('ac', i1, i1, i1, i1);"));
+				"graph.DrawLine(graph, 'aa', i1, i1, i2, i1);",
+				"graph.DrawLine(graph, 'ab', i1, i2, i3, i4);",
+				"graph.DrawLine(graph, 'ac', i1, i1, i1, i1);"));
 		}
 
 		[TestMethod]
@@ -828,7 +828,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TestExtension01()
 		{
-			TestCode(Lines("return '%s %s'.format('a', 'b');"), "a b");
+			TestCode(Lines("return 'ignored'.format('%s %s', 'a', 'b');"), "a b");
 		} // proc TestExtension01
 
 		[TestMethod]
@@ -842,7 +842,7 @@ namespace LuaDLR.Test
 		{
 			TestCode(Lines(
 					"local a = '%s %s';",
-					"return a.format('a', 'b');"
+					"return a.format(a, 'a', 'b');"
 				),
 				"a b"
 			);

@@ -96,8 +96,8 @@ namespace LuaDLR.Test
 			var chunk = lua.CompileChunk($$"""
 				local x {{(typed ? ": LuaDLR.Test.ModuleExtensionTests.Receiver" : "")}} = receiver
 				local f = x.Choose
-				local ok = pcall(function() return f('a' : clr.string) end)
-				return x:Choose('a'), x.Choose('a'), f('a'), ok, f('b' : clr.object)
+				local ok = pcall(function() return f(x, 'a' : clr.string) end)
+				return x:Choose('a'), x.Choose(x, 'a'), f(x, 'a'), ok, f(x, 'b' : clr.object)
 				""", "choose.lua", null);
 			var own = Environment(lua, owner);
 			var other = Environment(lua, typeof(string).Assembly);
@@ -118,7 +118,7 @@ namespace LuaDLR.Test
 			var chunk = lua.CompileChunk($$"""
 				local x {{declaration}} = receiver
 				local direct, a = pcall(function() return x:FromInterface() end)
-				local saved, b = pcall(function() local f = x.FromInterface; return f() end)
+				local saved, b = pcall(function() local f = x.FromInterface; return f(x) end)
 				return direct, direct and a, saved, saved and b
 				""", "interface.lua", null);
 			TestResult(chunk.Run(Environment(lua, owner)), true, "interface", true, "interface");
@@ -135,7 +135,7 @@ namespace LuaDLR.Test
 			other["a"] = chunk.Run(own)[0];
 			other["b"] = chunk.Run(other)[0];
 			TestResult(other.DoChunk("""
-				local function invoke(f) return f('x') end
+				local function invoke(f) return f(receiver, 'x') end
 				return invoke(a), invoke(b), invoke(a)
 				""", "invoke.lua"), "string", "object", "string");
 		}
@@ -146,7 +146,7 @@ namespace LuaDLR.Test
 			using var lua = new Lua();
 			var chunk = lua.CompileChunk("""
 				local f = receiver.Hidden
-				local saved = pcall(function() return f() end)
+				local saved = pcall(function() return f(receiver) end)
 				local direct = pcall(function() return receiver:Hidden() end)
 				return saved, direct, receiver.Named ~= nil, receiver.Explicit ~= nil,
 					receiver.Protected, receiver.Private, receiver.Ordinary ~= nil

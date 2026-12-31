@@ -45,22 +45,22 @@ namespace LuaDLR.Test
 			env["next"] = new Host("B");
 			env["native"] = typeof(double);
 			TestResult(env.DoChunk("""
-				local function invoke(method, T) return method[T]() end
-				return invoke(first.Label, clr.int), invoke(next.Label, clr.int),
-					invoke(first.Label, clr.string), invoke(first.Other, clr.string),
-					invoke(next.Label, native), invoke(first.Label, clr.int)
+				local function invoke(method, self, T) return method[T](self) end
+				return invoke(first.Label, first, clr.int), invoke(first.Label, next, clr.int),
+					invoke(first.Label, first, clr.string), invoke(first.Other, first, clr.string),
+					invoke(next.Label, next, native), invoke(next.Label, first, clr.int)
 				""", "selection.lua"), "AInt32", "BInt32", "AString", "otherString", "BDouble", "AInt32");
 		}
 
 		[TestMethod]
-		public void ClosedOverloadsKeepTheirReceiverAndRankAtInvocation()
+		public void ClosedOverloadsUseTheReceiverAndRankAtInvocation()
 		{
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
 			env["first"] = new Host("A");
 			env["next"] = new Host("B");
 			TestResult(env.DoChunk("""
-				local function invoke(h, T, U, x) return h.Read[T, U](x) end
+				local function invoke(h, T, U, x) return h.Read[T, U](h, x) end
 				return invoke(first, clr.int, clr.string, "x"), invoke(next, clr.int, clr.string, 3),
 					invoke(first, clr.string, clr.int, 4), invoke(next, clr.int, clr.string, "y")
 				""", "selection.lua"), "AInt32Stringx", "BInt32String6", "AStringInt328", "BInt32Stringy");
@@ -76,7 +76,7 @@ namespace LuaDLR.Test
 				local function close(m) return m[clr.string, clr.int] end
 				local m = host.Read
 				local a, b = close(m), close(m)
-				return a, b, b("x")
+				return a, b, b(host, "x")
 				""", "selection.lua");
 			var a = (LuaOverloadedMethod)result[0];
 			var b = (LuaOverloadedMethod)result[1];
@@ -91,7 +91,7 @@ namespace LuaDLR.Test
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
 			env["host"] = new Host("A");
-			TestResult(env.DoChunk("return host.Choose[clr.int](10)", "selection.lua"), "int");
+			TestResult(env.DoChunk("return host.Choose[clr.int](host, 10)", "selection.lua"), "int");
 		}
 
 		[TestMethod]
@@ -103,9 +103,9 @@ namespace LuaDLR.Test
 			TestResult(env.DoChunk("""
 				local function close(T) return host.Value[T] end
 				local bad, message = pcall(close, clr.string)
-				local ok = close(clr.int)()
+				local ok = close(clr.int)(host)
 				local again = pcall(close, clr.string)
-				return bad, type(message), ok, again, host.Pick[clr.int](3), host.Pick[clr.string]("x")
+				return bad, type(message), ok, again, host.Pick[clr.int](host, 3), host.Pick[clr.string](host, "x")
 				""", "selection.lua"), false, "string", "Int32", false, "value", "reference");
 		}
 
@@ -117,7 +117,7 @@ namespace LuaDLR.Test
 			env["host"] = new Host("A");
 			TestResult(env.DoChunk("""
 				local function pick(T) return host.Collision[T] end
-				return pick(clr.int)(), pick(clr.string)(), pick(clr.int)(), host.Read[clr.string](1)
+				return pick(clr.int)(host), pick(clr.string)(host), pick(clr.int)(host), host.Read[clr.string](host, 1)
 				""", "selection.lua"), "generic", "generic", "generic", "one");
 		}
 
@@ -149,7 +149,7 @@ namespace LuaDLR.Test
 			var type = LuaType.GetType(name);
 			env["host"] = new Host("A");
 			env["T"] = type;
-			var chunk = lua.CompileChunk("return pcall(function() return host.Label[T]() end)", "selection.lua", null);
+			var chunk = lua.CompileChunk("return pcall(function() return host.Label[T](host) end)", "selection.lua", null);
 			Assert.AreEqual(false, chunk.Run(env)[0]);
 			var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(name), AssemblyBuilderAccess.Run);
 			var resolved = assembly.DefineDynamicModule(name).DefineType(name, TypeAttributes.Public).CreateType();
@@ -167,7 +167,7 @@ namespace LuaDLR.Test
 			TestResult(env.DoChunk("""
 				local f = source.DescribeExplicit
 				local invalid = pcall(function() return f[clr.string] end)
-				return invalid, f[clr.int]()
+				return invalid, f[clr.int](source)
 				""", "selection.lua"), false, "Int32");
 		}
 	}

@@ -113,7 +113,7 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		[DataRow("local h = host; return h:Increment(y = x, x = ref x)")]
-		[DataRow("local increment = host.Increment; return increment(ref x, x)")]
+		[DataRow("local increment = host.Increment; return increment(host, ref x, x)")]
 		[DataRow("local H <const> = clr.LuaDLR.Test.StructRefTests.Host; return H.IncrementStatic(ref x, x)")]
 		[DataRow("return increment(ref x, x)")]
 		public void ReadonlyInputSharesTypedLocalAcrossCallForms(string call)

@@ -24,9 +24,9 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		[DataRow("return host:Echo(c)")]
-		[DataRow("local echo = host.Echo; return echo(c)")]
+		[DataRow("local echo = host.Echo; return echo(host, c)")]
 		[DataRow("return callback(c)")]
-		[DataRow("local ok, x = pcall(host.Echo, c); assert(ok); return x")]
+		[DataRow("local ok, x = pcall(host.Echo, host, c); assert(ok); return x")]
 		[DataRow("host.Received = c; return host.Received")]
 		public void ObjectArgumentsRetainTheHostBox(string script)
 		{

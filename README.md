@@ -66,7 +66,7 @@ The original NeoLua targeted Lua 5.3 and supported several .NET platforms. This 
 | Lua strings | String operations used .NET character positions. | Lua string operations use byte positions. Ordinary text passes to C# as the same .NET string. |
 | Constants and cleanup | Custom declarations for constants and resources | Lua 5.4 `<const>` and `<close>`, including cleanup of .NET `IDisposable` objects |
 | .NET collections | A separate `foreach` loop | Lua’s `for` loop, with optional unpacking of entries and tuples |
-| Method calls | A colon could also call static methods. | Use a dot for static calls and a colon for instance calls. You can specify generic types and overloads separately. |
+| Method calls | A colon could also call static methods. | Use a dot for static calls. A colon passes the receiver to an instance method. With a dot, pass it yourself. |
 | C# output parameters | Updated arguments appeared as extra results. | Omit all trailing `out` arguments to receive their values after the return value. Use `ref variable` for writable arguments you supply. |
 | C# structs | Ordinary CLR value handling | A value gives you a read-only snapshot. A writable reference lets you edit the original. |
 | Function dumps | No binary round trip for compiled Lua functions | A host can enable authenticated dumps for a subset of Lua functions. The format is specific to this fork. |
@@ -97,11 +97,11 @@ local values = clr.System.Linq.Enumerable.Repeat[clr.int](7, 3)
 local board = clr.System.Text.StringBuilder()
 board:Append(values:Sum() : clr.long)
 local appendText = board.Append : function(clr.string)
-appendText(" points")
+appendText(board, " points")
 print(board:ToString())  -- 21 points
 ```
 
-Brackets supply the generic type in `Repeat<int>`. The argument hint selects the `Append(long)` overload. The `: function(clr.string)` hint saves `Append(string)` as a function bound to `board`.
+Brackets supply the generic type in `Repeat<int>`. The argument hint selects the `Append(long)` overload. The `: function(clr.string)` hint saves `Append(string)` as an unbound method. Pass the receiver first, as in `appendText(board, " points")`. The same rule applies to `board.Append(board, " points")`. A colon supplies the receiver for you in `board:Append(" points")`.
 
 ### Expose a method as a property
 
@@ -124,14 +124,14 @@ Given a `Catalog` instance exposed as `catalog`, each direct read calls the meth
 
 ```lua
 print(catalog.Current)              -- active
-print(catalog.Current())            -- active
+print(catalog:Current())            -- active
 for name in catalog.Query[clr.int] do
     print(name)                     -- Int32
 end
-local names = catalog.Query[clr.int]()
+local names = catalog:Query[clr.int]()
 ```
 
-The brackets supply the generic type arguments. Saving `catalog.Query` before selecting a type preserves the method group. The attribute does not automatically invoke a stored method or delegate.
+The brackets supply the generic type arguments. Saving `local query = catalog.Query` preserves the method group. Call it with `query[clr.int](catalog)`. The attribute does not automatically invoke a stored method or delegate.
 
 ### Read a C# output parameter
 

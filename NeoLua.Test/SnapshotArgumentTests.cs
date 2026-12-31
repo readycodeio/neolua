@@ -54,9 +54,9 @@ namespace LuaDLR.Test
 		[DataRow("host:ClassOnly(c)")]
 		[DataRow("host:Disposable(c)")]
 		[DataRow("host:Choose(c)")]
-		[DataRow("local f = host.Choose; f(c)")]
+		[DataRow("local f = host.Choose; f(host, c)")]
 		[DataRow("host:Echo(value=c)")]
-		[DataRow("local echo = host.Echo; echo(c)")]
+		[DataRow("local echo = host.Echo; echo(host, c)")]
 		[DataRow("callback(c)")]
 		[DataRow("typedCallback(c)")]
 		[DataRow("host:Common(1, c)")]
@@ -157,9 +157,9 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		[DataRow("host:Infer(c)")]
-		[DataRow("infer(c)")]
+		[DataRow("infer(host, c)")]
 		[DataRow("host:Generic(c)")]
-		[DataRow("generic(c)")]
+		[DataRow("generic(host, c)")]
 		public void StructInferenceWinsOverObject(string call)
 		{
 			using var lua = new Lua();
@@ -180,20 +180,20 @@ namespace LuaDLR.Test
 		[DataRow("host:Multiple(values=array)", "Counter:2")]
 		[DataRow("host:Select(...)", "typed")]
 		[DataRow("host:Optional(...)", "Counter:3")]
-		[DataRow("pack(x)", "typed")]
+		[DataRow("pack(host, x)", "typed")]
 		[DataRow("host:Optional(x)", "Counter:3")]
-		[DataRow("optional(x)", "Counter:3")]
+		[DataRow("optional(host, x)", "Counter:3")]
 		[DataRow("host:Optional(value=x)", "Counter:3")]
 		[DataRow("host:Optional(count=4, value=x)", "Counter:4")]
 		[DataRow("host:Mixed(value=x, count=4)", "Counter:4")]
 		[DataRow("host:Mixed(4, value=x)", "Counter:4")]
 		[DataRow("host:Multiple(x, x)", "Counter:2")]
 		[DataRow("host:Select(get())", "typed")]
-		[DataRow("select(get())", "typed")]
+		[DataRow("select(host, get())", "typed")]
 		[DataRow("host:Generic(get())", "Counter")]
-		[DataRow("generic(get())", "Counter")]
+		[DataRow("generic(host, get())", "Counter")]
 		[DataRow("host:Optional(get())", "Counter:3")]
-		[DataRow("optional(get())", "Counter:3")]
+		[DataRow("optional(host, get())", "Counter:3")]
 		public void ResolveSuppliedValuesBeforeBinding(string call, string expected)
 		{
 			using var lua = new Lua();
@@ -272,7 +272,7 @@ namespace LuaDLR.Test
 				local ok, a, b = pcall(pass, rawget(t, c), c)
 				assert(ok and rawequal(a, b))
 				local select = host.Select
-				return a, b, host:Select(a), select(b), host:Generic(a), host:Echo(clone(b))
+				return a, b, host:Select(a), select(host, b), host:Generic(a), host:Echo(clone(b))
 				""", "transport.lua");
 
 			Assert.AreSame(snapshot, result[0]);

@@ -44,12 +44,12 @@ namespace LuaDLR.Test
 		[DataRow("c:Increment()", "Increment")]
 		[DataRow("c:GetValue()", "GetValue")]
 		[DataRow("cast(LuaDLR.Test.StructMemberTests.ICounter, c):Reset()", "Reset")]
-		[DataRow("local f = c.Increment; f()", "Increment")]
-		[DataRow("local f = c.Add; f(1)", "Add")]
-		[DataRow("local f = c.Increment.Delegate; f()", "Increment")]
-		[DataRow("local f = c.Increment:CreateDelegate(actionType); f()", "Increment")]
-		[DataRow("call(c.Increment)", "Increment")]
-		[DataRow("callAdd(c.Add)", "Add")]
+		[DataRow("local f = c.Increment; f(c)", "Increment")]
+		[DataRow("local f = c.Add; f(c, 1)", "Add")]
+		[DataRow("local f = bound.Increment.Delegate; f()", "Increment")]
+		[DataRow("local f = bound.Increment:CreateDelegate(actionType); f()", "Increment")]
+		[DataRow("call(bound.Increment)", "Increment")]
+		[DataRow("callAdd(bound.Add)", "Add")]
 		[DataRow("c.Changed = handler", "Changed")]
 		[DataRow("c.Changed:add(handler)", "Changed")]
 		public void MixedReceiversCheckPermissionsOnEveryUse(string operation, string member)
@@ -60,16 +60,28 @@ namespace LuaDLR.Test
 			var snapshot = LuaStruct.Box(new Counter { Value = 6 });
 			env["writable"] = writable;
 			env["snapshot"] = snapshot;
+			// Closed struct delegates require a host-bound method.
+			static LuaTable Bind(object receiver) => new LuaTable
+			{
+				["Increment"] = new LuaMethod(receiver, typeof(Counter).GetMethod(nameof(Counter.Increment))),
+				["Add"] = new LuaOverloadedMethod(receiver, new[]
+				{
+					typeof(Counter).GetMethod(nameof(Counter.Add), Type.EmptyTypes),
+					typeof(Counter).GetMethod(nameof(Counter.Add), new[] { typeof(int) })
+				})
+			};
+			env["snapshotMethods"] = Bind(snapshot);
+			env["writableMethods"] = Bind(writable);
 			env["actionType"] = typeof(Action);
 			env["handler"] = new Action(() => { });
 			env["call"] = new Action<Action>(a => a());
 			env["callAdd"] = new Action<Action<int>>(a => a(1));
 
 			var result = env.DoChunk($"""
-				local function run(c) {operation} end
-				local first, message = pcall(run, snapshot)
-				local ok, problem = pcall(run, writable)
-				local last = pcall(run, snapshot)
+				local function run(c, bound) {operation} end
+				local first, message = pcall(run, snapshot, snapshotMethods)
+				local ok, problem = pcall(run, writable, writableMethods)
+				local last = pcall(run, snapshot, snapshotMethods)
 				return first, message, ok, problem, last
 				""", "members.lua");
 
@@ -91,7 +103,7 @@ namespace LuaDLR.Test
 		[DataRow("c.Property = 7", "Property")]
 		[DataRow("c[1] = 6", "Item")]
 		[DataRow("c:Increment()", "Increment")]
-		[DataRow("local f = c.Increment; f()", "Increment")]
+		[DataRow("local f = c.Increment; f(c)", "Increment")]
 		public void TypedValuesRejectEditsOnlyWhenExecuted(string operation, string member)
 		{
 			using var lua = new Lua();
@@ -121,7 +133,7 @@ namespace LuaDLR.Test
 				local p = c.Property
 				local i = c[2]
 				local f = c.ReadValue
-				return p, i, c:ReadValue(), f(), c:Add()
+				return p, i, c:ReadValue(), f(c), c:Add()
 				""", "getters.lua");
 
 			Assert.AreEqual(7, result[0]);
@@ -198,7 +210,7 @@ namespace LuaDLR.Test
 			TestHelper.TestResult(env.DoChunk("""
 				local typed : LuaDLR.Test.StructMemberTests.ICounter = c
 				local read = typed.Read
-				return c.Read, c.Reset, read()
+				return c.Read, c.Reset, read(typed)
 				""", "read.lua"), null, null, 6);
 		}
 

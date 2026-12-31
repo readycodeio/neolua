@@ -24,17 +24,17 @@ namespace LuaDLR.Test
 		[DataRow("local n = box.PrivateGet", "PrivateGet")]
 		[DataRow("box.InitOnly = 7", "InitOnly")]
 		[DataRow("box:set_InitOnly(7)", "InitOnly")]
-		[DataRow("local set = box.set_InitOnly; set(7)", "InitOnly")]
-		[DataRow("local set = box.set_InitOnly.Delegate; set(7)", "InitOnly")]
-		[DataRow("local set = box.set_InitOnly:CreateDelegate(actionType); set(7)", "InitOnly")]
-		[DataRow("call(box.set_InitOnly)", "InitOnly")]
+		[DataRow("local set = box.set_InitOnly; set(box, 7)", "InitOnly")]
+		[DataRow("local set = boundSetter.Delegate; set(7)", "InitOnly")]
+		[DataRow("local set = boundSetter:CreateDelegate(actionType); set(7)", "InitOnly")]
+		[DataRow("call(boundSetter)", "InitOnly")]
 		[DataRow("box.ReadOnly = 7", "ReadOnly")]
 		[DataRow("T.Literal = 7", "Literal")]
 		[DataRow("box[1] = 7", "Item")]
 		[DataRow("local n = box['key']", "Item")]
 		[DataRow("box[true] = 7", "Item")]
 		[DataRow("box:set_Item(true, 7)", "Item")]
-		[DataRow("local set = box.set_Item; set(true, 7)", "Item")]
+		[DataRow("local set = box.set_Item; set(box, true, 7)", "Item")]
 		public void InaccessibleOperationsReportTheMemberAndLeaveStorageUnchanged(string operation, string member)
 		{
 			using var lua = new Lua();
@@ -43,6 +43,7 @@ namespace LuaDLR.Test
 			object box = initial;
 			env["box"] = box;
 			env["T"] = LuaType.GetType(typeof(Restricted));
+			env["boundSetter"] = new LuaMethod(box, typeof(Restricted).GetProperty(nameof(Restricted.InitOnly)).SetMethod);
 			env["actionType"] = typeof(System.Action<int>);
 			env["call"] = new System.Action<System.Action<int>>(a => a(7));
 
@@ -99,8 +100,8 @@ namespace LuaDLR.Test
 		[DataRow("alias.Property = 7")]
 		[DataRow("alias[2] = 5")]
 		[DataRow("alias:Increment()")]
-		[DataRow("local increment = alias.Increment; increment()")]
-		[DataRow("local add = alias.Add; add(1)")]
+		[DataRow("local increment = alias.Increment; increment(alias)")]
+		[DataRow("local add = alias.Add; add(alias, 1)")]
 		[DataRow("local n = alias.Property")]
 		[DataRow("local n = alias[1]")]
 		public void MutationsUseTheHostBox(string operation)

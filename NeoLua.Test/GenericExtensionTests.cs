@@ -110,7 +110,7 @@ namespace LuaDLR.Test
 				local ambiguous = pcall(function() return both:LabelType(tag) end)
 				local label : LuaDLR.Test.ILabel[clr.string] = both
 				local saved = label.LabelType
-				return ambiguous, label:LabelType(tag), saved(tag)
+				return ambiguous, label:LabelType(tag), saved(label, tag)
 				""", "ambiguity"), false, "String", "String");
 		}
 

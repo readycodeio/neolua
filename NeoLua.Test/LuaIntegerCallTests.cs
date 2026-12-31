@@ -72,9 +72,9 @@ namespace LuaDLR.Test
 		[DataRow("host:ConvertedKind(x)")]
 		[DataRow("cast(LuaDLR.Test.LuaIntegerCallTests.Converted, x).Kind")]
 		[DataRow("host:Pick(x, 'extra')")]
-		[DataRow("pick(x)")]
+		[DataRow("pick(host, x)")]
 		[DataRow("host:Pick(pass(x))")]
-		[DataRow("pick(pass(x))")]
+		[DataRow("pick(host, pass(x))")]
 		public void OneSiteHandlesBothRangesInEitherOrder(string call)
 			=> TestResult(Run(false, $$"""
 				local pick = host.Pick

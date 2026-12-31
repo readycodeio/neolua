@@ -1,4 +1,6 @@
+using System.Collections;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.IronLua;
 
 namespace LuaDLR.Test
 {
@@ -19,15 +21,27 @@ namespace LuaDLR.Test
 				""", false, false, "a");
 
 		[TestMethod]
-		public void BoundMethodKeepsItsClrTargetAndReceivesTheTableAsArgument()
+		public void SavedMethodRequiresItsClrReceiverBeforeTheTableArgument()
 			=> TestCode("""
 				local list = clr.System.Collections.ArrayList()
 				local t = { add = list.Add }
-				t:add()
-				t.add('saved')
+				local ok = pcall(function() t:add() end)
+				t.add(list, t)
+				t.add(list, 'saved')
 				list:Add('direct')
-				return list[0] == t, list[1], list[2]
-				""", true, "saved", "direct");
+				return ok, list[0] == t, list[1], list[2]
+				""", false, true, "saved", "direct");
+
+		[TestMethod]
+		public void HostBoundMethodStillReceivesTheTableAsAnArgument()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			var list = new ArrayList();
+			env["add"] = new LuaMethod(list, typeof(ArrayList).GetMethod(nameof(ArrayList.Add)));
+			var result = env.DoChunk("local t = { add = add } t:add() return t", "bound.lua");
+			Assert.AreSame(result[0], list[0]);
+		}
 
 		[TestMethod]
 		public void CallableTableReceivesItselfThenTheReceiver()

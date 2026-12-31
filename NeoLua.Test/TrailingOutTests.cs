@@ -96,7 +96,7 @@ namespace LuaDLR.Test
 		[TestMethod]
 		[DataRow("h:Both(7)")]
 		[DataRow("h:Both(n = 7)")]
-		[DataRow("h.Both(7)")]
+		[DataRow("h.Both(h, 7)")]
 		[DataRow("typed:Both(7)")]
 		public void PreservesCountFalseAndTrailingNil(string call)
 			=> Check($"local typed : LuaDLR.Test.TrailingOutTests.Host = h return {call}", 1, false, 7, null);
@@ -243,7 +243,7 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		public void GenericInferenceAndExplicitSpecialization()
-			=> Check("local ok, s = h:Echo('abc') return ok, s, h.Create[clr.int]()", 2, true, "abc", 0);
+			=> Check("local ok, s = h:Echo('abc') return ok, s, h.Create[clr.int](h)", 2, true, "abc", 0);
 
 		[TestMethod]
 		[DataRow("Wide")]
@@ -254,7 +254,7 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		public void SavedMethodGroupRanksByInputs()
-			=> Check("local f = h.Rank return f('a')", 1, "string");
+			=> Check("local f = h.Rank return f(h, 'a')", 1, "string");
 
 		[TestMethod]
 		public void ExplicitOutputStillAcceptsLuaNumericNarrowing()
@@ -322,7 +322,7 @@ namespace LuaDLR.Test
 		public void SavedMethodGuardsExpandedArgumentCount()
 			=> Check("""
 				local f = h.Both
-				local function read(...) return f(...) end
+				local function read(...) return f(h, ...) end
 				local a = table.pack(read(8))
 				local ok = pcall(read, 8, nil)
 				local b = table.pack(read(9))

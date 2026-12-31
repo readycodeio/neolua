@@ -86,8 +86,10 @@ NeoLua also accepts a colon on the left of a method assignment. In
 `t:add = function(self, x) return self.n + x end`, write the `self`
 parameter explicitly. The call `t:add(4)` supplies it automatically.
 
-For a .NET object use `text:Append("!")`. For a static method use a dot,
-as in `clr.System.Math.Abs(-7)`. A call to a CLR method can use named
+[.NET instance methods](05_01_clr.md#constructors-methods-and-properties) follow
+the same rule. `text:Append("!")` and `text.Append(text, "!")` both pass
+`text` as the receiver. For a static method use a dot, as in
+`clr.System.Math.Abs(-7)`. A call to a CLR method can use named
 arguments such as `f(y=3, x=2)` if the .NET parameters have those names.
 Use positional arguments for Lua functions because their compiled delegate
 parameter names can differ from the Lua source.

@@ -146,7 +146,7 @@ namespace LuaDLR.Test
 				local R {{(typed ? "<const>" : "")}} = clr.LuaDLR.Test.ModuleConversionTests.Receiver
 				local r {{(typed ? ": R" : "")}} = receiver
 				local f = r.Read
-				return r:Read('word'), f(text), R.ReadStatic('word'), R('word').Field.Value
+				return r:Read('word'), f(r, text), R.ReadStatic('word'), R('word').Field.Value
 				""", (r, allowed) =>
 				{
 					var expected = allowed ? "internal word" : "public word";
