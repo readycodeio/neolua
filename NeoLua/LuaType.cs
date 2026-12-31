@@ -2196,11 +2196,27 @@ namespace Neo.IronLua
 					{
 						var val = (LuaOverloadedMethod)Value;
 						var parameterInfo = miInvoke.GetParameters();
+						var candidates = val.methods;
 						if (val.Open && parameterInfo.Length > 0)
+						{
+							// Only a sealed delegate parameter fixes the implementation
+							// across every receiver the resulting delegate can accept.
+							var receiver = parameterInfo[0].ParameterType;
+							if (receiver.IsSealed && val.Type.IsAssignableFrom(receiver))
+								candidates = val.CallCandidates(receiver);
 							parameterInfo = parameterInfo[1..];
+						}
 						var member = val.Open || val.Instance != null;
-						var miTarget = LuaEmit.FindMember(val.methods, new CallInfo(parameterInfo.Length), parameterInfo,
-							p => p.ParameterType, member, member ? val.Type : null);
+						MethodInfo miTarget;
+						try
+						{
+							miTarget = LuaEmit.FindMember(candidates, new CallInfo(parameterInfo.Length), parameterInfo,
+								p => p.ParameterType, member, member ? val.Type : null);
+						}
+						catch (LuaEmitException e)
+						{
+							return new DynamicMetaObject(Lua.ThrowExpression(e.Message, binder.ReturnType), LuaMethod.BindInvokeRestrictions(Expression, val));
+						}
 						if (miTarget == null)
 							return base.BindConvert(binder);
 						return LuaMethod.CreateDelegate(Expression, val, binder.Type, miTarget, binder.ReturnType);
@@ -2462,8 +2478,11 @@ namespace Neo.IronLua
 
 		internal MethodInfo[] CallCandidates(Type receiver)
 			=> Open && Type.IsInterface && methods.Length > 1
-				? methods.DistinctBy(m => Implementation(receiver, m)).ToArray()
+				? DistinctImplementations(methods, receiver).ToArray()
 				: methods;
+
+		internal static IEnumerable<T> DistinctImplementations<T>(IEnumerable<T> members, Type receiver) where T : MemberInfo
+			=> members.DistinctBy(m => m is MethodInfo method ? (MemberInfo)Implementation(receiver, method) : m);
 
 		// Enumeration includes base declarations, overrides and implemented interfaces.
 		// Only different implementations of the same signature constitute ambiguity.

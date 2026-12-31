@@ -63,6 +63,47 @@ namespace LuaDLR.Test
 			Assert.AreEqual("Int32", result[3]);
 		}
 
+		[TestMethod]
+		public void TypedInterfaceCallsResolveTheActualImplementation()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["shared"] = new Shared();
+			env["separate"] = new Separate();
+			var result = env.DoChunk("""
+				local function invoke(obj)
+					local c : LuaDLR.Test.UnboundMethodTests.IBoth = obj
+					return c:Take(1), c.Take(c, 1), c:Take[clr.int](1)
+				end
+				local first = invoke(shared)
+				local ok, reason = pcall(invoke, separate)
+				return first, ok, reason, invoke(shared)
+				""", "interface-colon.lua");
+			Assert.AreEqual("Int32", result[0]);
+			Assert.AreEqual(false, result[1]);
+			StringAssert.Contains((string)result[2], "ambiguous");
+			CollectionAssert.AreEqual(new object[] { "Int32", "Int32", "Int32" }, result.Values[3..]);
+		}
+
+		[TestMethod]
+		public void DelegateReceiverChoosesTheSharedInterfaceImplementation()
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["separate"] = new Separate();
+			env["apply"] = new Func<Func<Shared, int, string>, string>(f => f(new Shared(), 1));
+			env["ambiguous"] = new Func<Func<Separate, int, string>, string>(f => f(new Separate(), 1));
+			var result = env.DoChunk("""
+				local c : LuaDLR.Test.UnboundMethodTests.IBoth = separate
+				local take = c.Take[clr.int]
+				local ok, reason = pcall(ambiguous, take)
+				return ok, reason, apply(take)
+				""", "interface-delegate.lua");
+			Assert.AreEqual(false, result[0]);
+			StringAssert.Contains((string)result[1], "ambiguous");
+			Assert.AreEqual("Int32", result[2]);
+		}
+
 		private static LuaGlobal Environment(Lua lua)
 		{
 			var env = lua.CreateEnvironment();
