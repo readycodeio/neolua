@@ -51,7 +51,7 @@ The original NeoLua targeted Lua 5.3 and supported several .NET platforms. This 
 | Constants and cleanup | Custom declarations for constants and resources | Lua 5.4 `<const>` and `<close>`, including cleanup of .NET `IDisposable` objects |
 | .NET collections | A separate `foreach` loop | Lua’s `for` loop, with optional unpacking of entries and tuples |
 | Method calls | A colon could also call static methods. | Use a dot for static calls and a colon for instance calls. You can specify generic types and overloads separately. |
-| C# output parameters | Updated arguments appeared as extra results. | Pass `ref variable` for `ref` and `out` and read the variable after the call. |
+| C# output parameters | Updated arguments appeared as extra results. | Omit all trailing `out` arguments to receive their values after the return value. Use `ref variable` for writable arguments you supply. |
 | C# structs | Ordinary CLR value handling | A value gives you a read-only snapshot. A writable reference lets you edit the original. |
 | Function dumps | No binary round trip for compiled Lua functions | A host can enable authenticated dumps for a subset of Lua functions. The format is specific to this fork. |
 
@@ -120,12 +120,11 @@ The brackets supply the generic type arguments. Saving `catalog.Query` before se
 ### Read a C# output parameter
 
 ```lua
-local score
-local ok = clr.int.TryParse("42", ref score)
+local ok, score = clr.int.TryParse("42")
 print(ok, score)  -- true  42
 ```
 
-`TryParse` writes to `score` and returns a success flag. Pass ordinary arguments for read-only inputs such as C# `in`.
+`TryParse` returns the success flag followed by the parsed score. You can also pass `ref score` to update an existing local. Pass ordinary arguments for read-only inputs such as C# `in`.
 
 ### Pass strings between Lua and C#
 

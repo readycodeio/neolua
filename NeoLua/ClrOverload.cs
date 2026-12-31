@@ -32,7 +32,7 @@ namespace Neo.IronLua
 		internal MemberInfo Member { get; }
 
 		internal static ClrOverload TryCreate(MemberInfo declaration, MemberInfo member,
-			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, LuaReference[] references)
+			ParameterInfo[] parameters, CallInfo call, Type[] arguments, Type receiver, bool scopedCall = false)
 		{
 			var extension = receiver != null && member is MethodInfo { IsStatic: true };
 			var offset = extension ? 1 : 0;
@@ -77,22 +77,7 @@ namespace Neo.IronLua
 				var source = extension && index == 0 ? receiver : arguments[index - offset];
 				if (LuaEmit.RequiresReference(parameter))
 				{
-					var slot = references[index - offset];
-					if (slot.StorageType != typeof(object) && slot.StorageType != type)
-						return null;
-					if (parameter.IsOut && !parameter.IsIn)
-					{
-						// The previous contents of an out variable are irrelevant.
-						targets[index] = parameter.ParameterType;
-						continue;
-					}
-					// A CLR numeric conversion would create a different location.
-					// Only a Lua integer can adapt its width for the duration of a call.
-					if (slot.IsLuaInteger
-						? type.IsEnum || Type.GetTypeCode(type) is < TypeCode.SByte or > TypeCode.UInt64
-						: !type.IsAssignableFrom(source))
-						return null;
-					targets[index] = type;
+					targets[index] = LuaEmit.PureOut(parameter) ? parameter.ParameterType : type;
 					continue;
 				}
 				if (pack && p == parameters.Length - 1 && names.Count == 0 &&
@@ -109,7 +94,7 @@ namespace Neo.IronLua
 				}
 				else
 				{
-					if (!CanConvert(source, type))
+					if (!CanConvert(source, type) && !(scopedCall && CanDeferConversion(source, type)))
 						return null;
 					targets[index] = type;
 				}
@@ -118,6 +103,12 @@ namespace Neo.IronLua
 				return null;
 			return new ClrOverload(declaration, member, targets, extension, expanded, defaults, parameters);
 		}
+
+		// The width of a computed Lua integer is unknown during parsing.
+		// The emitted conversion to int checks its range before the call.
+		private static bool CanDeferConversion(Type source, Type target)
+			=> source != null && !source.IsByRefLike && !target.IsByRefLike &&
+				(source == typeof(LuaInteger) ? CanConvert(typeof(int), target) : source == typeof(object));
 
 		// Exact saved signatures have already matched every parameter. Reuse
 		// the ordinary tie breakers without conversions or params expansion.
@@ -209,7 +200,8 @@ namespace Neo.IronLua
 			if (original is MethodInfo { IsConstructedGenericMethod: true } closed)
 				original = closed.GetGenericMethodDefinition();
 			var declared = original is MethodBase method ? method.GetParameters() : ((PropertyInfo)original).GetIndexParameters();
-			return declared.Select(p => p.ParameterType).ToArray();
+			// Adapted methods compete on their supplied inputs only.
+			return declared.Take(parameters.Length).Select(p => p.ParameterType).ToArray();
 		}
 
 		private static int Specificity(Type[] left, Type[] right)

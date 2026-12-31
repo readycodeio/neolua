@@ -225,6 +225,9 @@ namespace Neo.IronLua
 			=> new LuaResult(CopyMode.None,
 				value is ILuaValues values ? RawValues(values) : new[] { value });
 
+		// Fresh, fixed-arity CLR outputs, including possible nested result lists.
+		internal static LuaResult FromSlots(object[] values) => new LuaResult(CopyMode.None, values);
+
 		internal object Raw(int index) => (uint)index < result.Length ? result[index] : null;
 		internal static object[] RawValues(ILuaValues values)
 			=> values is LuaResult r ? r.result : values.Values;

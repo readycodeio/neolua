@@ -515,6 +515,7 @@ namespace Neo.IronLua
 						getExpressionFunction, getExpressionTypeFunction, true, module)), tStart);
 			}
 			else if (arguments.RequiresDynamicBinding || LuaEmit.IsDynamicType(instance.Type) || constInstance?.Value is LuaType
+				|| (invoke != null && LuaEmit.NeedsOutputDispatch(invoke, arguments.Expressions))
 				|| (hasStructSignature && !invoke.GetParameters().Any(p => p.ParameterType.IsByRefLike)))
 			{
 				var args = arguments.Expressions;
