@@ -16,7 +16,11 @@ namespace Neo.IronLua
 			private readonly ParameterExpression source, cursor;
 			private readonly Expression start, moveNext, dispose;
 			private readonly bool needsTypeCheck;
-			public Expression Current { get; }
+			private Expression Current { get; }
+			private ParameterExpression[] outputs;
+			private Expression deconstruct;
+
+			public Type ValueType(int index) => outputs == null ? Current.Type : outputs[index].Type;
 
 			private TypedIteration(Expression input)
 			{
@@ -56,17 +60,19 @@ namespace Neo.IronLua
 			private static bool Supported(Type type)
 				=> type != null && type.IsVisible && !type.IsByRef && !type.IsPointer && !type.IsFunctionPointer && type != typeof(void);
 
-			public static TypedIteration TryCreate(Scope scope, Expression input)
+			public static TypedIteration TryCreate(Scope scope, Expression input, int count)
 			{
 				var type = input.Type;
 				if (!Supported(type) || scope.Options.GetType() != typeof(LuaCompileOptions) || scope.Options.DynamicSandbox != null)
 					return null;
 				if (type.IsSZArray && Supported(type.GetElementType()))
-					return new TypedIteration(input);
+					return count == 1 ? new TypedIteration(input) : null;
 
 				// Established Lua and IEnumerable protocols retain priority. An unsealed
 				// source can gain either protocol in a derived runtime type.
 				var list = type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
+				if (list && count != 1)
+					return null;
 				if (!list && (!type.IsSealed || typeof(IEnumerable).IsAssignableFrom(type)
 					|| typeof(IDynamicMetaObjectProvider).IsAssignableFrom(type) || typeof(ILuaValues).IsAssignableFrom(type)
 					|| typeof(ILuaMethod).IsAssignableFrom(type)))
@@ -79,7 +85,8 @@ namespace Neo.IronLua
 				var move = PatternMethod(cursor, "MoveNext");
 				var properties = cursor.GetProperties(BindingFlags.Instance | BindingFlags.Public)
 					.Where(p => p.Name == "Current" && p.GetMethod?.IsPublic == true && p.GetIndexParameters().Length == 0).ToArray();
-				if (move?.ReturnType != typeof(bool) || properties.Length != 1 || !Supported(properties[0].PropertyType))
+				if (move?.ReturnType != typeof(bool) || properties.Length != 1 || !Supported(properties[0].PropertyType)
+					|| count != 1 && !properties[0].PropertyType.IsByRefLike)
 					return null;
 
 				var close = PatternMethod(cursor, "Dispose");
@@ -88,19 +95,62 @@ namespace Neo.IronLua
 				return new TypedIteration(input, list, open, move, properties[0], close);
 			}
 
-			private Expression Initialize(LoopScope scope, Token token, ParameterExpression local)
+			public void BindDeconstruction(Scope scope, Token token, int count)
 			{
+				string failure = null;
+				deconstruct = scope.BindMember(module =>
+				{
+					MethodInfo method;
+					try
+					{
+						method = LuaDeconstruction.Resolve(Current.Type, count, module)
+							?? throw LuaDeconstruction.MissingMethod(Current.Type, count);
+					}
+					catch (LuaRuntimeException error)
+					{
+						failure = error.Message;
+						return Lua.ThrowExpression(failure, typeof(void));
+					}
+
+					// The body is parsed once even if the caller's module changes
+					// which method is accessible at run time.
+					var parameters = method.GetParameters();
+					outputs ??= new ParameterExpression[count];
+					for (int i = 0; i < count; i++)
+					{
+						var type = parameters[i + (method.IsStatic ? 1 : 0)].ParameterType.GetElementType();
+						outputs[i] ??= Expression.Variable(type);
+						if (outputs[i].Type != type)
+							throw ParseError(token, $"Output {i + 1} of '{Current.Type.Name}.Deconstruct' has different types " +
+								$"across modules ('{outputs[i].Type.Name}' and '{type.Name}').");
+					}
+					return method.IsStatic
+						? Expression.Call(method, outputs.Cast<Expression>().Prepend(Current))
+						: Expression.Call(Current, method, outputs);
+				});
+				if (outputs == null)
+					throw ParseError(token, failure);
+				scope.Root.HasViewReceivers = true;
+				scope.Root.Iterators.UnionWith(outputs);
+			}
+
+			private static Expression Initialize(LoopScope scope, ParameterExpression local, Expression value, (Token Name, Type Type, bool Infer) binding)
+			{
+				if (binding.Infer && local.Type == typeof(object) && LocalInference.IsCandidate(value))
+					scope.RegisterCandidate(local);
+				var token = binding.Name;
 				// Keep object aliases intact. Only a fresh value from a typed element
 				// read can become an immutable snapshot. Preserve annotation conversions.
 				if (scope.Root.ObjectLocals.Contains(local))
-					return AssignLocal(scope, token, local, Current);
+					return AssignLocal(scope, token, local, value);
 				if (local.Type == typeof(object) && scope.GetStructType(local) == null)
-					return Expression.Assign(local, Lua.EnsureType(Current, typeof(object)));
-				return AssignLocal(scope, token, local, local.Type == Current.Type || Current.Type.IsByRefLike
-					? Current : Lua.EnsureType(Current, typeof(object)));
+					return Expression.Assign(local, Lua.EnsureType(value, typeof(object)));
+				return AssignLocal(scope, token, local, local.Type == value.Type || value.Type.IsByRefLike
+					? value : Lua.EnsureType(value, typeof(object)));
 			}
 
-			public Expression Generate(Scope iteratorScope, LoopScope scope, Token token, List<ParameterExpression> variables, bool infer)
+			public Expression Generate(Scope iteratorScope, LoopScope scope, List<ParameterExpression> variables,
+				List<(Token Name, Type Type, bool Infer)> names)
 			{
 				var local = variables[0];
 				if (needsTypeCheck && scope.GetStructType(local) != null)
@@ -116,18 +166,22 @@ namespace Neo.IronLua
 					if (statements == null || !copy.Simple)
 						return null;
 					local = copy.Local;
-					body = Expression.Block(new[] { local }, Initialize(scope, token, local), statements);
-					fallback = GenerateForLoop(iteratorScope, scope, token, variables, new Expression[] { source });
+					body = Expression.Block(new[] { local }, Initialize(scope, local, Current, names[0]), statements);
+					fallback = GenerateForLoop(iteratorScope, scope, names[0].Name, variables, new Expression[] { source });
 				}
 				else
 				{
-					scope.InsertExpression(0, Initialize(scope, token, local));
+					if (outputs == null)
+						scope.InsertExpression(0, Initialize(scope, local, Current, names[0]));
+					else
+					{
+						var assignments = variables.Select((v, i) => Initialize(scope, v, outputs[i], names[i]));
+						var split = Expression.Block(outputs, assignments.Prepend(deconstruct));
+						scope.InsertExpression(0, cursor.Type.IsByRefLike || source.Type.IsByRefLike ? split : GuardViewScope(split));
+					}
 					body = scope.ExpressionBlock;
 					iteratorScope.FinishLabels();
 				}
-
-				if (infer && local.Type == typeof(object) && LocalInference.IsCandidate(Current))
-					scope.RegisterCandidate(local);
 
 				Expression loop = Expression.Block(Expression.Label(scope.ContinueLabel),
 					Expression.IfThen(Expression.Not(moveNext), Expression.Goto(scope.BreakLabel)),
