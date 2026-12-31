@@ -167,6 +167,30 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		[DataRow("c.Reset.Delegate")]
+		[DataRow("asAction(c.Reset)")]
+		public void OpenInterfaceDelegateChecksEachSuppliedReceiver(string conversion)
+		{
+			using var lua = new Lua();
+			var env = lua.CreateEnvironment();
+			env["asAction"] = new Func<Action<ICounter>, Action<ICounter>>(action => action);
+			object writable = new Counter { Value = 6 };
+			var snapshot = LuaStruct.Box(new Counter { Value = 6 });
+			env["value"] = writable;
+			var result = env.DoChunk($"""
+				local c : LuaDLR.Test.StructMemberTests.ICounter = value
+				return {conversion}, c.Read.Delegate
+				""", "interface.lua");
+			var reset = (Action<ICounter>)result[0];
+			var read = (Func<ICounter, int>)result[1];
+			Assert.ThrowsExactly<LuaRuntimeException>(() => reset((ICounter)snapshot));
+			reset((ICounter)writable);
+			Assert.ThrowsExactly<LuaRuntimeException>(() => reset((ICounter)snapshot));
+			Assert.AreEqual(6, read((ICounter)snapshot));
+			Assert.AreEqual(7, read((ICounter)writable));
+		}
+
+		[TestMethod]
 		public void TypedInterfaceDispatchUsesTheImplementingMembers()
 		{
 			using var lua = new Lua();

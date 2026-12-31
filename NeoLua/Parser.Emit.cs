@@ -606,7 +606,8 @@ namespace Neo.IronLua
 			if (arguments.RequiresDynamicBinding && (instance.Type.IsByRefLike || args.Any(c => c.Type.IsByRefLike)))
 				throw ParseError(tStart, "Cannot combine scoped views with ref arguments or argument annotations.");
 			var dynamicArgs = arguments.RequiresDynamicBinding || !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
-				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args));
+				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args)
+					|| LuaEmit.NeedsInterfaceDispatch(instance.Type, memberName));
 			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{
 				if (dynamicArgs)
@@ -722,7 +723,28 @@ namespace Neo.IronLua
 				throw new ArgumentException("Call of VarArgs not implemented.");
 
 			if (firstArgument == null)
-				return mi.CreateDelegate(delegateType ?? GetDelegateType(mi));
+			{
+				delegateType ??= GetDelegateType(mi);
+				if (mi.IsStatic || !mi.DeclaringType.IsInterface)
+					return mi.CreateDelegate(delegateType);
+
+				// CreateDelegate cannot open a constructed generic interface method.
+				// Emit the call directly and check each interface receiver, since the
+				// same delegate can receive both writable boxes and snapshots.
+				var signature = delegateType.GetMethod("Invoke").GetParameters();
+				if (signature.Length == 0 || signature[0].ParameterType.IsValueType
+					|| !mi.DeclaringType.IsAssignableFrom(signature[0].ParameterType))
+					throw new ArgumentException($"The first delegate parameter must be a '{mi.DeclaringType.Name}' receiver.");
+				var args = signature.Select(p => Expression.Parameter(p.ParameterType, p.Name)).ToArray();
+				Expression call = Expression.Call(args[0], mi, args.Skip(1));
+				if (args[0].Type.IsInterface)
+				{
+					var check = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null,
+						args[0], Expression.Constant(mi, typeof(MemberInfo)), Expression.Constant(false));
+					call = Expression.Block(check, call);
+				}
+				return Expression.Lambda(delegateType, call, args).Compile();
+			}
 
 			if (!mi.IsStatic)
 				LuaEmit.CheckReceiver(firstArgument, mi, false);
