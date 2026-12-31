@@ -198,9 +198,10 @@ namespace LuaDLR.Test
 		[TestMethod]
 		public void TypeValuesSelectOverloads()
 			=> TestCode("""
-				local pick = clr.LuaDLR.Test.BuiltinTypeTests.Picker().Pick
+				local picker = clr.LuaDLR.Test.BuiltinTypeTests.Picker()
+				local pick = picker.Pick
 				local Number <const> = clr.int
-				return pick('v' : clr.string, 1 : Number), pick(2 : Number, 'v' : clr.string)
+				return pick(picker, 'v' : clr.string, 1 : Number), pick(picker, 2 : Number, 'v' : clr.string)
 				""", "v1", "2v");
 
 		[TestMethod]

@@ -39,11 +39,11 @@ namespace LuaDLR.Test
 				""", 6);
 
 		[TestMethod]
-		public void DotRetrievesBoundClrMethod()
+		public void DotRetrievesUnboundClrMethod()
 			=> TestCode("""
 				local sb = clr.System.Text.StringBuilder('abc')
 				local append = sb.Append
-				append('d')
+				append(sb, 'd')
 				return sb:ToString()
 				""", "abcd");
 	}

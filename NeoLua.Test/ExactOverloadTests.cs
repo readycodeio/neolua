@@ -42,18 +42,18 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void OverriddenAndSingleParameterlessMethodsKeepTheirTarget()
+		public void OverriddenAndSingleParameterlessMethodsAcceptExplicitReceivers()
 			=> TestCode("""
 				local sb = clr.System.Text.StringBuilder('abc')
 				local show = sb.ToString : function()
 				local clear = sb.Clear : function()
-				local first = show()
-				clear()
-				return first, show()
+				local first = show(sb)
+				clear(sb)
+				return first, show(sb)
 				""", "abc", "");
 
 		[TestMethod]
-		public void SelectedMethodKeepsItsReceiverAndMetadata()
+		public void SelectedMethodKeepsItsMetadataWithoutCapturingTheReceiver()
 		{
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
@@ -61,12 +61,12 @@ namespace LuaDLR.Test
 			env["sb"] = builder;
 			var result = env.DoChunk("""
 				local append = sb.Append : function(clr.System.String)
-				append('x')
+				append(sb, 'x')
 				return append
 				""", "selection.lua");
 			var method = (LuaMethod)result[0];
 			Assert.AreEqual("x", builder.ToString());
-			Assert.AreSame(builder, method.Instance);
+			Assert.IsNull(method.Instance);
 			Assert.AreEqual(typeof(string), method.Method.GetParameters()[0].ParameterType);
 			Assert.IsFalse(method.IsExtension);
 		}
@@ -88,7 +88,7 @@ namespace LuaDLR.Test
 			=> TestCode("""
 				local list = clr.System.Collections.Generic.List[clr.System.String]()
 				local add = list.Add
-				add('x' : clr.System.String)
+				add(list, 'x' : clr.System.String)
 				return list[0]
 				""", "x");
 
@@ -99,7 +99,7 @@ namespace LuaDLR.Test
 			var result = lua.CreateEnvironment().DoChunk("""
 				local list = clr.System.Collections.Generic.List[clr.object]()
 				local add = list.Add : function(clr.object)
-				add('x')
+				add(list, 'x')
 				return add, list.Count, list[0]
 				""", "list.lua");
 			Assert.AreEqual(3, result.Values.Length);
@@ -128,7 +128,7 @@ namespace LuaDLR.Test
 			env["host"] = new Host();
 			TestResult(env.DoChunk("""
 				local call = pcall(function() host:Choice('x') end)
-				local select = pcall(function() return host.Choice('x' : clr.string) end)
+				local select = pcall(function() return host.Choice(host, 'x' : clr.string) end)
 				return call, select, host.Choice
 				""", "concrete.lua"), false, false, null);
 		}
@@ -141,8 +141,8 @@ namespace LuaDLR.Test
 			env["host"] = new Host();
 			TestResult(env.DoChunk("""
 				local pick = host.Pick
-				local ok = pcall(function() return pick(1 : clr.int) end)
-				return host:Pick(1), pick(1), ok
+				local ok = pcall(function() return pick(host, 1 : clr.int) end)
+				return host:Pick(1), pick(host, 1), ok
 				""", "concrete.lua"), "object", "object", false);
 		}
 
@@ -157,7 +157,7 @@ namespace LuaDLR.Test
 			TestResult(env.DoChunk("""
 				local select = host.PublicChoice : function(clr.string)
 				local hidden = pcall(function() host:HiddenChoice('x') end)
-				return host:PublicChoice('x'), select('y'), hidden, host.HiddenChoice, host.HiddenMethod
+				return host:PublicChoice('x'), select(host, 'y'), hidden, host.HiddenChoice, host.HiddenMethod
 				""", "extensions.lua"), "firstx", "firsty", false, null, null);
 		}
 
@@ -171,7 +171,7 @@ namespace LuaDLR.Test
 				local first : LuaDLR.Test.ExactOverloadTests.IDerived = host
 				local second : LuaDLR.Test.ExactOverloadTests.ISecond = host
 				local choose = first.Choice
-				return first:Choice('x'), choose('x'), choose('x' : clr.string), second:Choice('x')
+				return first:Choice('x'), choose(first, 'x'), choose(first, 'x' : clr.string), second:Choice('x')
 				""", "interface.lua"), "first", "first", "first", "second");
 		}
 
@@ -189,7 +189,7 @@ namespace LuaDLR.Test
 			var env = lua.CreateEnvironment();
 			env["host"] = new Host();
 			TestResult(env.DoChunk("""
-				local function invoke(method) return method('x') end
+				local function invoke(method) return method(host, 'x') end
 				local any = host.Pick : function(clr.object)
 				local text = host.Pick : function(clr.string)
 				local only = host.Single : function(clr.string)
@@ -201,7 +201,7 @@ namespace LuaDLR.Test
 		[DataRow("host.Pick : function(clr.int)", "Pick(System.Int32)")]
 		[DataRow("host.Optional : function(clr.System.String)", "Optional(System.String)")]
 		[DataRow("host.Many : function(clr.System.String)", "Many(System.String)")]
-		[DataRow("cast(LuaDLR.Test.ExactOverloadTests.IBoth, host).Choice : function(clr.System.String)", "ambiguous")]
+		[DataRow("(cast(LuaDLR.Test.ExactOverloadTests.IBoth, host).Choice : function(clr.System.String))(host, 'x')", "ambiguous")]
 		public void MissingAndAmbiguousSignaturesAreRejected(string selection, string detail)
 		{
 			using var lua = new Lua();
@@ -220,7 +220,7 @@ namespace LuaDLR.Test
 			env["host"] = new Host();
 			TestResult(env.DoChunk("""
 				local many = host.Many : function(clr.string[])
-				return many('x', 'y')
+				return many(host, 'x', 'y')
 				""", "selection.lua"), 2);
 		}
 

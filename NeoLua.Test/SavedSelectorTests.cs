@@ -23,7 +23,7 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
-		public void CachedSelectorsKeepEachSavedReceiver()
+		public void CachedSelectorsUseTheReceiverSuppliedAtInvocation()
 		{
 			using var lua = new Lua();
 			var env = lua.CreateEnvironment();
@@ -35,9 +35,9 @@ namespace LuaDLR.Test
 				local function selectAppend(target) return target.Append : function(clr.string) end
 				local append = selectAppend(sb)
 				local appendOther = selectAppend(other)
-				append('a')
-				appendOther('b')
-				append('c')
+				append(sb, 'a')
+				append(other, 'b')
+				appendOther(sb, 'c')
 				""", "save.lua");
 			Assert.AreEqual("ac", builder.ToString());
 			Assert.AreEqual("b", other.ToString());
@@ -53,9 +53,9 @@ namespace LuaDLR.Test
 			var result = env.DoChunk("""
 				local T <const> = clr.int
 				local abs = clr.System.Math.Abs : function(T)
-				local function invoke(f) return f() end
-				return host:Get().Echo : function()():ToUpper(), abs(-3 : T),
-					invoke(host.Echo : function()), host.Get : function()().Echo : function(int)(2)
+				local function invoke(f) return f(host) end
+				return host:Get().Echo : function()(host):ToUpper(), abs(-3 : T),
+					invoke(host.Echo : function()), host.Get : function()(host).Echo : function(int)(host, 2)
 				""", "chain.lua");
 			CollectionAssert.AreEqual(new object[] { "EMPTY", 3, "empty", "number" }, result.Values);
 			Assert.AreEqual(2, host.Calls);
@@ -69,7 +69,7 @@ namespace LuaDLR.Test
 			env["host"] = new Host();
 			var result = env.DoChunk("""
 				local f = host.Read[clr.int] : function(clr.long)
-				return f(5), host.Read[clr.string] : function(clr.int)(6)
+				return f(host, 5), host.Read[clr.string] : function(clr.int)(host, 6)
 				""", "generic.lua");
 			CollectionAssert.AreEqual(new object[] { "Int32:long", "String:int" }, result.Values);
 		}
@@ -84,9 +84,9 @@ namespace LuaDLR.Test
 				local add = host.Add : function(ref clr.int, int)
 				local sum = host.Add : function(int, int)
 				local x = 2
-				local ok = pcall(function() add(x, 10) end)
-				add(ref x, 3)
-				return ok, x, sum(x, 7)
+				local ok = pcall(function() add(host, x, 10) end)
+				add(host, ref x, 3)
+				return ok, x, sum(host, x, 7)
 				""", "reference.lua");
 			CollectionAssert.AreEqual(new object[] { false, 5, 12 }, result.Values);
 		}
@@ -119,7 +119,7 @@ namespace LuaDLR.Test
 			other["method"] = owner["method"] = owner.DoChunk("return host.Secret : function()", "get.lua")[0];
 			var chunk = lua.CompileChunk("""
 				local ok = pcall(function() return host.Secret : function() end)
-				return ok, method : function()()
+				return ok, method : function()(host)
 				""", "module.lua", null);
 			CollectionAssert.AreEqual(new object[] { true, 23 }, chunk.Run(owner).Values);
 			CollectionAssert.AreEqual(new object[] { false, 23 }, chunk.Run(other).Values);

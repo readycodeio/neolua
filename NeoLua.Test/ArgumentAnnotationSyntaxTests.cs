@@ -35,8 +35,8 @@ namespace LuaDLR.Test
 				local T <const> = clr.long
 				local x = 123
 				local f = h.Pick
-				return h:Pick(123 : clr.int), h:Pick(x : clr.long), f(x : T),
-					h.Generic[clr.int](x : clr.long), h:Pick(x)
+				return h:Pick(123 : clr.int), h:Pick(x : clr.long), f(h, x : T),
+					h.Generic[clr.int](h, x : clr.long), h:Pick(x)
 				""", "annotation.lua");
 			CollectionAssert.AreEqual(new object[] { "int:123", "long:123", "long:123", "Int32:long", "int:123" }, result.Values);
 		}

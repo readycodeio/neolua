@@ -95,7 +95,7 @@ namespace LuaDLR.Test
 			env["h"] = new Holder();
 			TestResult(env.DoChunk("""
 				pcall(function() return h.Restricted.Mixed[clr.int] end)
-				pcall(function() return h.Restricted.Mixed[clr.int]() end)
+				pcall(function() return h.Restricted.Mixed[clr.int](h.Restricted) end)
 				return h.Restricted.Calls
 				""", "brackets.lua"), 0);
 		}

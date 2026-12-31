@@ -2110,6 +2110,15 @@ namespace Neo.IronLua
 						}
 					}
 
+					// io and package expose functions backed by per-environment state.
+					// CLR method reads evaluate the lookup expression but retain only its type.
+					if (target != null && methodInfo.DeclaringType != typeof(LuaFilePackage)
+						&& methodInfo.DeclaringType != typeof(LuaLibraryPackage))
+					{
+						result = Expression.Block(target, LuaMethod.OpenExpression(targetType, methodInfo, overloads));
+						return LuaTryGetMemberReturn.ValidExpression;
+					}
+
 					if (overloads != null)
 					{
 						result = Expression.New(Lua.OverloadedMethodConstructorInfo,
@@ -2258,6 +2267,25 @@ namespace Neo.IronLua
 				arguments.Any(a => IsDynamicType(a.Type) || typeof(ILuaValues).IsAssignableFrom(a.Type))))
 				return false;
 			return OutputCount(invoke.GetParameters()) > 0;
+		}
+
+		// Inherited declarations can map to a single implementation or to
+		// distinct explicit implementations. Only the runtime receiver knows.
+		internal static bool NeedsInterfaceDispatch(Type type, string name)
+		{
+			if (!type.IsInterface)
+				return false;
+			var found = false;
+			foreach (var parent in type.GetInterfaces())
+			{
+				if (parent.GetMember(name, MemberTypes.Method, BindingFlags.Instance | BindingFlags.Public |
+					BindingFlags.NonPublic | BindingFlags.DeclaredOnly).Length == 0)
+					continue;
+				if (found)
+					return true;
+				found = true;
+			}
+			return false;
 		}
 
 		internal static bool NeedsIntegerDispatch(Expression instance, string name, Expression[] arguments)
@@ -3700,9 +3728,11 @@ namespace Neo.IronLua
 		public static bool TryInvokeMember<TARG>(Lua lua, LuaType targetType, TARG target, CallInfo callInfo, TARG[] arguments, string memberName, bool ignoreCase, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, out Expression result, LuaMemberAccess module = null)
 			where TARG : class
 		{
-			// find the member
+			var candidates = GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module);
+			if (targetType.Type.IsInterface && target is DynamicMetaObject receiver)
+				candidates = LuaOverloadedMethod.DistinctImplementations(candidates, receiver.LimitType);
 			var memberInfo = FindCall(
-				GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module),
+				candidates,
 				callInfo, arguments, getType, target != null, target == null ? null : targetType.Type, out var outputs
 			);
 

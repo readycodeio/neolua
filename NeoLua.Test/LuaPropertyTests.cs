@@ -75,8 +75,8 @@ namespace LuaDLR.Test
 			=> TestResult(Run("""
 				local value = h.Value
 				local rows = h.Query[clr.int]
-				return value, rows.Name, h.Value(), h:Value(), h.Query[clr.string]().Name,
-					h.Value(3), h.Query[clr.int]("!"), h.Calls, h.Label[native]
+				return value, rows.Name, h.Value(h), h:Value(), h.Query[clr.string](h).Name,
+					h.Value(h, 3), h.Query[clr.int](h, "!"), h.Calls, h.Label[native]
 				""", typed), "A1", "A2Int32", "A3", "A4", "A5String", "value3", "Int32!", 5, "A6Double");
 
 		[TestMethod]
@@ -162,7 +162,7 @@ namespace LuaDLR.Test
 				local fromTable = tbl.Label[clr.int]
 				local selected = h.Value : function()
 				local generic = h.Query[clr.int] : function()
-				return h.Calls, closed().Name, fromTable(), selected(), generic().Name, h.Calls
+				return h.Calls, closed(h).Name, fromTable(h), selected(h), generic(h).Name, h.Calls
 				""", typed), 0, "A1Int32", "A2Int32", "A3", "A4Int32", 4);
 
 		[TestMethod]
@@ -172,7 +172,7 @@ namespace LuaDLR.Test
 				local optional, nothing, callback = h.Optional, h.Nothing, h.Callback
 				local t = { fn = callback }
 				local saved = t.fn
-				return h.Calls, plain(), generic(), optional(), saved(), h.Calls
+				return h.Calls, plain(h), generic(h), optional(h), saved(), h.Calls
 				"""), 0, "A1", "A2String", "A39", "A4", 4);
 
 		[TestMethod]
@@ -182,7 +182,7 @@ namespace LuaDLR.Test
 				local tbl = { Value = h.Value : function(), Query = h.Query }
 				local saved = tbl.Value
 				local closed = tbl.Query[clr.string]
-				return h.Calls, indexed(), saved(), closed().Name, h.Calls
+				return h.Calls, indexed(), saved(h), closed(h).Name, h.Calls
 				"""), 0, "A1", "A2", "A3String", 3);
 
 		[TestMethod]
@@ -210,7 +210,7 @@ namespace LuaDLR.Test
 		public void ResultListsMatchExplicitCalls(bool typed)
 			=> TestResult(Run("""
 				local a, b = h.Pair
-				local c, d = h.Pair()
+				local c, d = h.Pair(h)
 				return a, b, c, d, h.Pair
 				""", typed), "A1", "second", "A2", "second", "A3", "second");
 
@@ -231,7 +231,7 @@ namespace LuaDLR.Test
 		[DataRow(true, "h.GenericPair[clr.int]")]
 		public void IndexingUsesTheFirstReturnValue(bool typed, string read)
 			=> TestResult(Run($$"""
-				return {{read}}[1], {{read}}()[1], ({{read}})[1], h.Results[1], h.Calls
+				return {{read}}[1], {{read}}(h)[1], ({{read}})[1], h.Results[1], h.Calls
 				""", typed), '1', '2', '3', "raw", 3);
 
 		[TestMethod]
@@ -242,7 +242,7 @@ namespace LuaDLR.Test
 		public void SingleAssignmentsKeepOnlyTheFirstReturnValue(bool typed, string read)
 			=> TestResult(Run($$"""
 				local v = {{read}}
-				local w = {{read}}()
+				local w = {{read}}(h)
 				local x
 				x = {{read}}
 				local left, right = {{read}}, {{read}}
@@ -260,7 +260,7 @@ namespace LuaDLR.Test
 
 		[TestMethod]
 		public void BracketsSelectTheGenericOverload()
-			=> TestResult(Run("return h.Mixed, h.Mixed[clr.string], h.Mixed[clr.int]()"), "ordinary", "String", "Int32");
+			=> TestResult(Run("return h.Mixed, h.Mixed[clr.string], h.Mixed[clr.int](h)"), "ordinary", "String", "Int32");
 
 		[TestMethod]
 		public void RebindingRespectsTheCallingModule()

@@ -166,6 +166,20 @@ namespace LuaDLR.Test
 		}
 
 		[TestMethod]
+		public void SavedMethodDoesNotCaptureAStackOnlyReceiver()
+		{
+			using var lua = new Lua();
+			var read = lua.CreateLambda<Func<View, LuaResult>>("method.lua", "return v.Read", "v");
+			int row = 10;
+			var method = (LuaMethod)read(new View(ref row))[0];
+			Assert.IsNull(method.Instance);
+			Assert.AreEqual(typeof(View).GetMethod(nameof(View.Read)), method.Method);
+			var env = lua.CreateEnvironment();
+			env["read"] = method;
+			Assert.AreEqual(false, env.DoChunk("return pcall(read)", "missing.lua")[0]);
+		}
+
+		[TestMethod]
 		[DataRow("saved = v")]
 		[DataRow("local t = {}; t[v] = 1")]
 		[DataRow("local t = {}; t[1] = v")]
@@ -194,7 +208,6 @@ namespace LuaDLR.Test
 		[DataRow("host.Slots[0] = v")]
 		[DataRow("return host:Echo(v)")]
 		[DataRow("return host:Generic(v)")]
-		[DataRow("return v.Read")]
 		[DataRow("return v")]
 		[DataRow("return 3, v, nil")]
 		[DataRow("return unknown(v)")]

@@ -606,7 +606,8 @@ namespace Neo.IronLua
 			if (arguments.RequiresDynamicBinding && (instance.Type.IsByRefLike || args.Any(c => c.Type.IsByRefLike)))
 				throw ParseError(tStart, "Cannot combine scoped views with ref arguments or argument annotations.");
 			var dynamicArgs = arguments.RequiresDynamicBinding || !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
-				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args));
+				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args)
+					|| LuaEmit.NeedsInterfaceDispatch(instance.Type, memberName));
 			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{
 				if (dynamicArgs)
@@ -700,16 +701,17 @@ namespace Neo.IronLua
 
 		#endregion
 
-		internal static Type GetDelegateType(MethodInfo mi)
+		internal static Type GetDelegateType(MethodInfo mi, bool hasTarget = false)
 		{
-			return Expression.GetDelegateType(
-				(
-					from p in mi.GetParameters()
-					select p.ParameterType
-				).Concat(
-					new Type[] { mi.ReturnType }
-				).ToArray()
-			);
+			var parameters = mi.GetParameters().Select(p => p.ParameterType);
+			if (!mi.IsStatic && !hasTarget)
+			{
+				var receiver = mi.DeclaringType;
+				parameters = parameters.Prepend(receiver.IsValueType ? receiver.MakeByRefType() : receiver);
+			}
+			else if (mi.IsStatic && hasTarget)
+				parameters = parameters.Skip(1);
+			return Expression.GetDelegateType(parameters.Append(mi.ReturnType).ToArray());
 		} // func GetDelegateType
 
 		internal static Delegate CreateDelegate(object firstArgument, MethodInfo mi, Type delegateType = null)
@@ -720,9 +722,33 @@ namespace Neo.IronLua
 			if ((mi.CallingConvention & CallingConventions.VarArgs) != 0)
 				throw new ArgumentException("Call of VarArgs not implemented.");
 
+			if (firstArgument == null)
+			{
+				delegateType ??= GetDelegateType(mi);
+				if (mi.IsStatic || !mi.DeclaringType.IsInterface)
+					return mi.CreateDelegate(delegateType);
+
+				// CreateDelegate cannot open a constructed generic interface method.
+				// Emit the call directly and check each interface receiver, since the
+				// same delegate can receive both writable boxes and snapshots.
+				var signature = delegateType.GetMethod("Invoke").GetParameters();
+				if (signature.Length == 0 || signature[0].ParameterType.IsValueType
+					|| !mi.DeclaringType.IsAssignableFrom(signature[0].ParameterType))
+					throw new ArgumentException($"The first delegate parameter must be a '{mi.DeclaringType.Name}' receiver.");
+				var args = signature.Select(p => Expression.Parameter(p.ParameterType, p.Name)).ToArray();
+				Expression call = Expression.Call(args[0], mi, args.Skip(1));
+				if (args[0].Type.IsInterface)
+				{
+					var check = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckReceiver), null,
+						args[0], Expression.Constant(mi, typeof(MemberInfo)), Expression.Constant(false));
+					call = Expression.Block(check, call);
+				}
+				return Expression.Lambda(delegateType, call, args).Compile();
+			}
+
 			if (!mi.IsStatic)
 				LuaEmit.CheckReceiver(firstArgument, mi, false);
-			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi), firstArgument);
+			return mi.CreateDelegate(delegateType ?? GetDelegateType(mi, true), firstArgument);
 		} // func CreateDelegateFromMethodInfo
 
 		private static Type GetExpressionType(Expression e)

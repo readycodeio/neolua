@@ -346,7 +346,8 @@ namespace Neo.IronLua
 								restrictions = GetMethodSignatureRestriction(target, args, matchResults: true);
 							// A cached delegate rule must use Invoke's names and passing
 							// modes even when the target method names its parameters differently.
-							if (typeParameters.Any(p => p.ParameterType.IsByRef) ||
+							// An open instance delegate exposes an extra self parameter.
+							if (typeParameters.Length > methodParameters.Length || typeParameters.Any(p => p.ParameterType.IsByRef) ||
 								args.Any(a => a is LuaModuleBinder.LocalInput { Annotation: not null }))
 								parameters = typeParameters;
 							else if (typeParameters.Length != methodParameters.Length)
