@@ -1366,11 +1366,21 @@ namespace Neo.IronLua
 			return LuaResult.FromValue(dlg.DynamicInvoke(args));
 		} // func RtInvokeSite
 
-		/// <summary></summary>
-		/// <param name="target"></param>
-		/// <param name="args"></param>
-		/// <returns></returns>
-		public static object RtInvoke(object target, params object[] args)
+		/// <summary>Invoke a callable with explicit value or reference arguments and return its <see cref="LuaResult"/>.</summary>
+		/// <param name="target">The function or other callable object.</param>
+		/// <param name="args">A null array supplies no arguments. Use default(LuaArgument) for one nil.</param>
+		public static object RtInvoke(object target, params LuaArgument[] args)
+		{
+			var count = args?.Length ?? 0;
+			var siteArgs = new object[count + 2];
+			siteArgs[1] = target;
+			for (var i = 0; i < count; i++)
+				siteArgs[i + 2] = args[i].Value;
+			return RtInvokeSite(callInfo => new LuaInvokeBinder(null, callInfo), null, siteArgs);
+		}
+
+		// Lua has already determined which of these values are snapshots.
+		internal static object RtInvokeRaw(object target, params object[] args)
 			=> RtInvokeSite(null, callInfo => new LuaInvokeBinder(null, callInfo), null, target, args);
 
 		internal static object RtInvokeSite(CallSite site, Func<CallInfo, CallSiteBinder> createInvokeBinder, Action<CallInfo, CallSite> updateCache, object target, params object[] args)

@@ -41,6 +41,22 @@ Console.WriteLine($"{result[0]} {result[1]}");  // 15 True
 
 Run `dotnet run --project LuaDemo -c Release`. Use the same environment to share globals between scripts. To run a Lua example below, save it as `example.lua` in the current directory and replace the last 2 lines of the C# example with `env.DoChunk("example.lua");`.
 
+### Pass callback arguments from C#
+
+`Lua.RtInvoke` now takes `params LuaArgument[]`. Rebuild callers and replace any `object[]` argument lists with `LuaArgument[]`. Pass strings, booleans, characters and numeric scalars directly. For other arguments, choose how Lua receives them.
+
+```csharp
+var callback = env.DoChunk("return function(p, t, key) t[key] = p.X end", "point.lua")[0];
+var point = new System.Numerics.Vector2(3, 4);
+var table = new LuaTable();
+Lua.RtInvoke(callback, LuaArgument.ByValue(point), LuaArgument.ByReference(table), "x");
+Console.WriteLine(table["x"]);  // 3
+```
+
+`ByValue` captures a read-only struct snapshot when you create the argument. Lua can edit a copy with `clone(p)`. `ByReference` shares a class instance or an existing box with its current permissions. To take a snapshot of a boxed struct, cast it back to its struct type before calling `ByValue`.
+
+Use `Lua.RtInvoke(callback, default(LuaArgument))` for one `nil`. A lone `null` binds to the argument array and supplies zero arguments.
+
 ## What changed in this fork
 
 The original NeoLua targeted Lua 5.3 and supported several .NET platforms. This fork targets Lua 5.4 source behavior on .NET 10. Some Lua features have limits, and the C# extensions require this runtime.
