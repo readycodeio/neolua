@@ -201,7 +201,7 @@ namespace LuaDLR.Test
 		[DataRow("host.Pick : function(clr.int)", "Pick(System.Int32)")]
 		[DataRow("host.Optional : function(clr.System.String)", "Optional(System.String)")]
 		[DataRow("host.Many : function(clr.System.String)", "Many(System.String)")]
-		[DataRow("cast(LuaDLR.Test.ExactOverloadTests.IBoth, host).Choice : function(clr.System.String)", "ambiguous")]
+		[DataRow("(cast(LuaDLR.Test.ExactOverloadTests.IBoth, host).Choice : function(clr.System.String))(host, 'x')", "ambiguous")]
 		public void MissingAndAmbiguousSignaturesAreRejected(string selection, string detail)
 		{
 			using var lua = new Lua();
