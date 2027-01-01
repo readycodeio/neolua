@@ -2485,6 +2485,9 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		internal static bool IsIndexKey(Type type)
 		{
+			// Enum keys compare by enum type and value. GetTypeCode would erase the type.
+			if (type.IsEnum)
+				return false;
 			var tc = LuaEmit.GetTypeCode(type);
 			return tc >= LuaEmitTypeCode.SByte && tc <= LuaEmitTypeCode.Int32;
 		} // func IsIndexKey
@@ -3870,10 +3873,22 @@ namespace Neo.IronLua
 			private static void InsertAt(object receiver, object position, object value)
 				=> Insert(receiver, position, value, 3, null);
 
-			private static void Insert(object receiver, object position, object value, int count, object[] args)
+			internal static Delegate InsertWriter(MethodInfo method, int count)
+				=> method != insertMethod ? null : count switch
+				{
+					2 => (Action<object, object>)AppendBox,
+					3 => (Action<object, object, object>)InsertBox,
+					_ => null
+				};
+
+			private static void AppendBox(object receiver, object value)
+				=> Insert(receiver, null, value, 2, null, boxed: true);
+
+			private static void InsertBox(object receiver, object position, object value)
+				=> Insert(receiver, position, value, 3, null, boxed: true);
+
+			private static void Insert(object receiver, object position, object value, int count, object[] args, bool boxed = false)
 			{
-				// A hook may edit an explicitly supplied CLR argument array.
-				object Value() => args == null ? value : args[^1];
 
 				if (receiver is not LuaTable table)
 					throw new LuaRuntimeException("bad argument #1 to 'table.insert' (table expected)", 1, true);
@@ -3883,15 +3898,21 @@ namespace Neo.IronLua
 				var pos = count == 2 ? end : CheckInteger(args == null ? position : args[1], 2, "insert");
 				if (count == 3 && unchecked((ulong)pos - 1) >= (ulong)end)
 					throw new LuaRuntimeException("bad argument #2 to 'table.insert' (position out of bounds)", 1, true);
+				// Export before moving existing entries. A failed provider must leave the table intact.
+				var item = args == null ? value : args[^1];
+				var stored = boxed ? item : LuaStruct.Export(item);
 				// Only the new last slot can trigger __newindex on a dense list.
-				if (Value() != null && end == table.arrayLength + 1L && !table.classDefinition.OverridesOnNewIndex
+				if (stored != null && end == table.arrayLength + 1L && !table.classDefinition.OverridesOnNewIndex
 					&& table.metaTable?.GetMemberValueCore("__newindex", rawGet: true) == null)
-					table.ArrayOnlyInsert((int)pos - 1, Value());
+					table.ArrayOnlyInsert((int)pos - 1, stored);
 				else
 				{
 					for (var i = end; i > pos; i--)
 						table.SetSequenceValue(i, table.GetSequenceValue(i - 1));
-					table.SetSequenceValue(pos, Value());
+					// A hook may edit an explicitly supplied CLR argument array.
+					if (args != null && !ReferenceEquals(item, args[^1]))
+						stored = LuaStruct.Export(args[^1]);
+					table.SetSequenceValue(pos, stored);
 				}
 			}
 

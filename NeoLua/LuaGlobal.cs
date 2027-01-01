@@ -829,14 +829,21 @@ namespace Neo.IronLua
 			return t;
 		} // func RawSetValue
 
-		// Check the callable, not its spelling. Scripts can alias or replace rawset.
-		internal static bool IsRawSet(object callable)
-			=> callable switch
+		// A script can alias or replace either built-in. Only the original
+		// callable may receive a view that has already supplied its box.
+		internal static Delegate TableWriter(object callable, int count)
+		{
+			var method = callable switch
 			{
-				LuaMethod method => method.Method == rawSetMethod,
-				Delegate function => function.Method == rawSetMethod && function.HasSingleTarget,
-				_ => false
+				LuaMethod m => m.Method,
+				Delegate d when d.HasSingleTarget => d.Method,
+				_ => null
 			};
+			if (count == 3 && method == rawSetMethod)
+				return (Func<LuaTable, object, object, LuaTable>)RawSetValue;
+			return LuaFunctions.InsertWriter(method, count);
+		}
+
 		private static readonly MethodInfo rawSetMethod = typeof(LuaGlobal).GetMethod(nameof(LuaRawSet));
 
 		/// <summary></summary>

@@ -35,17 +35,22 @@ namespace Neo.IronLua
 				needsTypeCheck = Current.Type.IsPrimitive || Current.Type.IsEnum;
 			}
 
-			private TypedIteration(Expression input, bool isList, MethodInfo open, MethodInfo move, PropertyInfo current, MethodInfo close)
+			private TypedIteration(Expression input, bool isList, ParameterExpression source, Expression start, MethodInfo move, PropertyInfo current)
 			{
 				this.input = input;
 				needsTypeCheck = isList;
-				source = Expression.Variable(input.Type, "#source");
-				cursor = Expression.Variable(open.ReturnType, "#enumerator");
-				start = Expression.Call(source, open);
+				this.source = source;
+				this.start = start;
+				cursor = Expression.Variable(start.Type, "#enumerator");
 				moveNext = Expression.Call(cursor, move);
 				Current = Expression.Property(cursor, current);
-				if (close != null)
+				// Only scoped cursors use the Dispose pattern. For ordinary structs,
+				// a constrained call also honors explicit IDisposable without boxing.
+				var close = cursor.Type.IsByRefLike ? PatternMethod(cursor.Type, "Dispose") : null;
+				if (close?.ReturnType == typeof(void))
 					dispose = Expression.Call(cursor, close);
+				else if (typeof(IDisposable).IsAssignableFrom(cursor.Type))
+					dispose = Expression.Call(cursor, typeof(IDisposable).GetMethod(nameof(IDisposable.Dispose)));
 				else if (!cursor.Type.IsSealed)
 					dispose = Expression.Call(typeof(Parser), nameof(DisposeEnumerator), null, cursor);
 			}
@@ -60,6 +65,69 @@ namespace Neo.IronLua
 			private static bool Supported(Type type)
 				=> type != null && type.IsVisible && !type.IsByRef && !type.IsPointer && !type.IsFunctionPointer && type != typeof(void);
 
+			private static Expression OpenEnumerator(Scope scope, ParameterExpression storage, Type type)
+			{
+				var source = Lua.EnsureType(storage, type);
+				var open = PatternMethod(type, "GetEnumerator");
+				if (open != null)
+					return Expression.Call(source, open);
+
+				if (typeof(IEnumerable).IsAssignableFrom(type))
+				{
+					// Prefer a unique most-specific IEnumerable<T>. The existing
+					// fallback handles the non-generic IEnumerable protocol.
+					var contracts = type.GetInterfaces().Where(t => t.IsGenericType
+						&& t.GetGenericTypeDefinition() == typeof(IEnumerable<>)).ToArray();
+					var contract = contracts.FirstOrDefault(t => contracts.All(c => c.IsAssignableFrom(t)));
+					return contract == null ? null : Expression.Call(source, contract.GetMethod("GetEnumerator"));
+				}
+
+				// Membership and extension overloads are resolved during compilation.
+				// The emitted guard only checks the module's access to internal members.
+				return scope.BindMember(module =>
+				{
+					var candidates = new List<ClrOverload>();
+					foreach (var member in LuaType.GetType(type).EnumerateMembers<MethodInfo>(
+						LuaMethodEnumerate.Typed, "GetEnumerator", false, module))
+					{
+						if (!member.IsStatic || member.GetParameters().Length != 1)
+							continue;
+						var method = member.IsGenericMethodDefinition
+							? LuaEmit.CloseMethod(member, new CallInfo(0), Type.EmptyTypes, type) : member;
+						if (method == null || method.ContainsGenericParameters)
+							continue;
+						var receiver = method.GetParameters()[0].ParameterType;
+						if (receiver == type || !type.IsByRefLike && receiver.IsAssignableFrom(type))
+							candidates.Add(ClrOverload.Exact(method, new[] { receiver }, true));
+					}
+					if (candidates.Count == 0)
+					{
+						var alternative = scope.Options.ResolveEnumerator?.Invoke(type);
+						if (alternative == null)
+							return Lua.ThrowExpression($"No accessible GetEnumerator for '{type.Name}'.");
+						if (!alternative.IsPublic || alternative.IsStatic || alternative.ContainsGenericParameters
+							|| alternative.GetParameters().Length != 0 || alternative.DeclaringType?.IsAssignableFrom(type) != true
+							|| !LuaMemberAccess.CanAccess(alternative, module))
+							throw new ArgumentException("Expected a closed public parameterless instance method on the collection type.",
+								nameof(LuaCompileOptions.ResolveEnumerator));
+						return Expression.Call(source, alternative);
+					}
+					MethodInfo best;
+					try
+					{
+						best = (MethodInfo)ClrOverload.Select(candidates, Type.EmptyTypes, type);
+					}
+					catch (LuaEmitException error)
+					{
+						// A different module may see a unique overload.
+						return Lua.ThrowExpression(error.Message);
+					}
+					var target = best.GetParameters()[0].ParameterType;
+					var argument = LuaStruct.CanHoldBox(target) ? storage : source;
+					return Expression.Call(best, LuaEmit.GuardArgument(Lua.EnsureType(argument, target), best));
+				});
+			}
+
 			public static TypedIteration TryCreate(Scope scope, Expression input, int count)
 			{
 				var type = input.Type;
@@ -68,35 +136,58 @@ namespace Neo.IronLua
 				if (type.IsSZArray && Supported(type.GetElementType()))
 					return count == 1 ? new TypedIteration(input) : null;
 
-				// Established Lua and IEnumerable protocols retain priority. An unsealed
-				// source can gain either protocol in a derived runtime type.
+				// Ordinary Lua iterators, callable objects, strings and dynamic
+				// sources retain their existing protocols.
+				if (type == typeof(object) || type == typeof(string) || typeof(LuaTable).IsAssignableFrom(type)
+					|| typeof(IDynamicMetaObjectProvider).IsAssignableFrom(type) || typeof(ILuaValues).IsAssignableFrom(type)
+					|| typeof(ILuaMethod).IsAssignableFrom(type))
+					return null;
 				var list = type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
 				if (list && count != 1)
 					return null;
-				if (!list && (!type.IsSealed || typeof(IEnumerable).IsAssignableFrom(type)
-					|| typeof(IDynamicMetaObjectProvider).IsAssignableFrom(type) || typeof(ILuaValues).IsAssignableFrom(type)
-					|| typeof(ILuaMethod).IsAssignableFrom(type)))
-					return null;
 
-				var open = PatternMethod(type, "GetEnumerator");
-				var cursor = open?.ReturnType;
+				// Keep an annotated local's actual box for interface extensions.
+				// Concrete calls can still use its typed value without reboxing.
+				var storage = input is UnaryExpression { NodeType: ExpressionType.Unbox } box ? box.Operand : input;
+				var source = Expression.Variable(storage.Type, "#source");
+				var open = OpenEnumerator(scope, source, type);
+				var cursor = open?.Type;
 				if (!Supported(cursor))
 					return null;
 				var move = PatternMethod(cursor, "MoveNext");
+				if (move == null && cursor.IsInterface && typeof(IEnumerator).IsAssignableFrom(cursor))
+					move = typeof(IEnumerator).GetMethod(nameof(IEnumerator.MoveNext));
 				var properties = cursor.GetProperties(BindingFlags.Instance | BindingFlags.Public)
 					.Where(p => p.Name == "Current" && p.GetMethod?.IsPublic == true && p.GetIndexParameters().Length == 0).ToArray();
-				if (move?.ReturnType != typeof(bool) || properties.Length != 1 || !Supported(properties[0].PropertyType)
-					|| count != 1 && !properties[0].PropertyType.IsByRefLike)
+				if (move?.ReturnType != typeof(bool) || properties.Length != 1 || !Supported(properties[0].PropertyType))
 					return null;
-
-				var close = PatternMethod(cursor, "Dispose");
-				if (close?.ReturnType != typeof(void))
-					close = typeof(IDisposable).IsAssignableFrom(cursor) ? typeof(IDisposable).GetMethod(nameof(IDisposable.Dispose)) : null;
-				return new TypedIteration(input, list, open, move, properties[0], close);
+				var item = properties[0].PropertyType;
+				if (count != 1 && !item.IsValueType && !LuaDeconstruction.IsTuple(item))
+					return null;
+				return new TypedIteration(storage, list, source, open, move, properties[0]);
 			}
 
 			public void BindDeconstruction(Scope scope, Token token, int count)
 			{
+				if (LuaDeconstruction.IsTuple(Current.Type))
+				{
+					// Read Current exactly once before extracting the tuple fields.
+					var row = Expression.Variable(Current.Type);
+					List<Expression> fields;
+					try
+					{
+						fields = LuaDeconstruction.TupleComponents(row, count);
+					}
+					catch (LuaRuntimeException error)
+					{
+						throw ParseError(token, error.Message);
+					}
+					outputs = fields.Select(field => Expression.Variable(field.Type)).ToArray();
+					deconstruct = Expression.Block(new[] { row }, fields.Select((field, i) =>
+						Expression.Assign(outputs[i], field)).Prepend(Expression.Assign(row, Current)));
+					return;
+				}
+
 				string failure = null;
 				deconstruct = scope.BindMember(module =>
 				{
@@ -124,14 +215,26 @@ namespace Neo.IronLua
 							throw ParseError(token, $"Output {i + 1} of '{Current.Type.Name}.Deconstruct' has different types " +
 								$"across modules ('{outputs[i].Type.Name}' and '{type.Name}').");
 					}
-					return method.IsStatic
-						? Expression.Call(method, outputs.Cast<Expression>().Prepend(Current))
-						: Expression.Call(Current, method, outputs);
+					if (!method.IsStatic)
+						return Expression.Call(LuaEmit.GetReceiver(Current, Current.Type, method), method, outputs);
+					var target = parameters[0].ParameterType;
+					Expression receiver = Current;
+					if (target != Current.Type)
+					{
+						if (LuaStruct.IsStruct(Current.Type) && LuaStruct.CanHoldBox(target))
+							receiver = Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckObject), null,
+								Lua.EnsureType(Current, typeof(object)), Expression.Constant(null, typeof(Delegate)));
+						receiver = Expression.Convert(receiver, target);
+					}
+					return Expression.Call(method, outputs.Cast<Expression>().Prepend(receiver));
 				});
 				if (outputs == null)
 					throw ParseError(token, failure);
-				scope.Root.HasViewReceivers = true;
-				scope.Root.Iterators.UnionWith(outputs);
+				if (Current.Type.IsByRefLike)
+				{
+					scope.Root.HasViewReceivers = true;
+					scope.Root.Iterators.UnionWith(outputs);
+				}
 			}
 
 			private static Expression Initialize(LoopScope scope, ParameterExpression local, Expression value, (Token Name, Type Type, bool Infer) binding)
@@ -177,7 +280,7 @@ namespace Neo.IronLua
 					{
 						var assignments = variables.Select((v, i) => Initialize(scope, v, outputs[i], names[i]));
 						var split = Expression.Block(outputs, assignments.Prepend(deconstruct));
-						scope.InsertExpression(0, cursor.Type.IsByRefLike || source.Type.IsByRefLike ? split : GuardViewScope(split));
+						scope.InsertExpression(0, Current.Type.IsByRefLike && !cursor.Type.IsByRefLike && !source.Type.IsByRefLike ? GuardViewScope(split) : split);
 					}
 					body = scope.ExpressionBlock;
 					iteratorScope.FinishLabels();

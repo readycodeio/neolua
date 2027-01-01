@@ -528,22 +528,23 @@ namespace Neo.IronLua
 				for (var i = 0; i < args.Length; i++)
 					operands[i + 1] = DynamicCallArgument(scope, tStart, arguments, args[i], i, true);
 				// A statically typed view cannot be passed to the DLR. Only the
-				// actual rawset built-in may consume its object representation.
-				if (args.Length == 3 && args[2].Type.IsByRefLike && !arguments.RequiresDynamicBinding
+				// original table writers may consume its object representation.
+				if (args.Length is 2 or 3 && args[^1].Type.IsByRefLike && !arguments.RequiresDynamicBinding
 					&& arguments.CallInfo.ArgumentNames.Count == 0)
 				{
 					var callable = Expression.Variable(operands[0].Type);
 					var table = Expression.Variable(operands[1].Type);
 					var read = Expression.Assign(callable, operands[0]);
 					var target = Expression.Assign(table, operands[1]);
-					var raw = Expression.Variable(typeof(bool));
-					var check = Expression.Assign(raw, Expression.AndAlso(Expression.TypeIs(table, typeof(LuaTable)),
-						Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.IsRawSet), null, callable)));
-					operands[0] = Expression.Condition(raw,
-						Expression.Constant((Func<LuaTable, object, object, LuaTable>)LuaGlobal.RawSetValue, typeof(object)), callable);
+					var writer = Expression.Variable(typeof(Delegate));
+					var check = Expression.Assign(writer, Expression.Condition(Expression.TypeIs(table, typeof(LuaTable)),
+						Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.TableWriter), null, callable, Expression.Constant(args.Length)),
+						Expression.Default(typeof(Delegate))));
+					var store = Expression.ReferenceNotEqual(writer, Expression.Default(typeof(Delegate)));
+					operands[0] = Expression.Condition(store, Expression.Convert(writer, typeof(object)), callable);
 					operands[1] = table;
-					operands[3] = TableOperand(scope, tStart, raw, args[2], operands[3]);
-					return Expression.Block(new[] { callable, table, raw }, read, target, check, EnsureInvokeResult(scope, tStart,
+					operands[^1] = TableOperand(scope, tStart, store, args[^1], operands[^1]);
+					return Expression.Block(new[] { callable, table, writer }, read, target, check, EnsureInvokeResult(scope, tStart,
 						DynamicCall(scope, tStart, scope.Runtime.GetInvokeBinder(arguments.CallInfo), operands), result, instance, null));
 				}
 				return EnsureInvokeResult(scope, tStart,

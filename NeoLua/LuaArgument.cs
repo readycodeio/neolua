@@ -1,15 +1,33 @@
+using System;
+
 namespace Neo.IronLua
 {
 	/// <summary>One argument to <see cref="Lua.RtInvoke"/>. The default value represents Lua nil.</summary>
 	public readonly struct LuaArgument
 	{
-		internal object Value { get; }
+		/// <summary>The prepared value for use in a Lua global, table or callback.</summary>
+		public object Value { get; }
 
 		private LuaArgument(object value) => Value = value;
 
 		/// <summary>Copy a value now. Lua receives a read-only struct snapshot and can use clone to edit a copy.</summary>
 		public static LuaArgument ByValue<T>(T value) where T : struct
 			=> new(LuaStruct.Box(value));
+
+		/// <summary>Copy a boxed value obtained through reflection. Pass the declared value type,
+		/// including any nullable wrapper. Reference-typed members use <see cref="ByReference{T}"/>.</summary>
+		public static LuaArgument ByValue(object value, Type declaredType)
+		{
+			ArgumentNullException.ThrowIfNull(declaredType);
+			var type = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+			if (!type.IsValueType || type == typeof(void) || type.IsByRefLike || type.ContainsGenericParameters)
+				throw new ArgumentException("Expected a boxable CLR value type.", nameof(declaredType));
+			if (value == null && type != declaredType)
+				return default;
+			if (value?.GetType() != type)
+				throw new ArgumentException($"Expected a boxed {type.Name}.", nameof(value));
+			return new LuaArgument(LuaStruct.Element(value, type));
+		}
 
 		/// <summary>Share the original reference, preserving the identity and permissions of any existing box.</summary>
 		public static LuaArgument ByReference<T>(T value) where T : class
