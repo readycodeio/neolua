@@ -330,6 +330,8 @@ namespace Neo.IronLua
 		private static Expression MemberSetExpression(Scope scope, Token tokenStart, Expression instance, string memberName, bool setMethodMember, Expression set)
 		{
 			var runtime = scope.Runtime;
+			if (instance == scope.Root.Environment)
+				scope.Root.Imports?.Write(memberName);
 			// Assign the value to a member
 			if (setMethodMember)
 			{
@@ -423,6 +425,8 @@ namespace Neo.IronLua
 		private static Expression IndexSetExpression(Scope scope, Token tStart, Expression instance, Expression[] indexes, Expression set)
 		{
 			var runtime = scope.Runtime;
+			if (instance == scope.Root.Environment && indexes.Length == 1 && indexes[0] is ConstantExpression { Value: string name })
+				scope.Root.Imports?.Write(name);
 			if (instance.Type == typeof(LuaTable))
 			{
 				if (MayExport(set))

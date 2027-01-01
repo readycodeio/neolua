@@ -120,6 +120,34 @@ namespace Neo.IronLua
 		protected virtual LuaSandboxResult Sandbox(Type expressionType, Type instanceType, string sMember)
 			=> DynamicSandbox == null ? LuaSandboxResult.None : LuaSandboxResult.Dynamic;
 
+		private Dictionary<string, MethodInfo> globalMethods;
+
+		/// <summary>Expose a public parameterless generic method as name[Type]().
+		/// Instance methods run on the chunk's LuaGlobal. A LuaProperty method also permits name[Type].
+		/// The binding is local to these compilation options and does not add a table entry.</summary>
+		public void RegisterGlobalMethod(string name, MethodInfo method)
+		{
+			ArgumentException.ThrowIfNullOrWhiteSpace(name);
+			ArgumentNullException.ThrowIfNull(method);
+			if (!method.IsPublic || !method.IsGenericMethodDefinition || method.GetParameters().Length != 0
+				|| method.DeclaringType == null || method.DeclaringType.ContainsGenericParameters
+				|| !method.IsStatic && !typeof(LuaGlobal).IsAssignableFrom(method.DeclaringType)
+				|| method.ReturnType.IsByRef || method.ReturnType.IsPointer || method.ReturnType.IsFunctionPointer)
+				throw new ArgumentException("Expected a public parameterless generic method on a closed type, static or declared on a LuaGlobal subclass.", nameof(method));
+			(globalMethods ??= new(StringComparer.Ordinal)).Add(name, method);
+		}
+
+		/// <summary>Resolve stable host type names in registered generic calls at compile time.
+		/// Return null for an unknown name to leave the expression to normal Lua lookup.</summary>
+		public Func<string, Type> ResolveTypeName { get; set; }
+
+		internal bool HasGlobalMethods => globalMethods != null;
+
+		internal MethodInfo GetGlobalMethod(string name) => globalMethods?.GetValueOrDefault(name);
+
+		internal bool IsGlobalMethod(MethodInfo method)
+			=> globalMethods != null && method.IsGenericMethod && globalMethods.ContainsValue(method.GetGenericMethodDefinition());
+
 		/// <summary>Gets called if the sandbox will resolved during runtime.</summary>
 		public Func<object, object> DynamicSandbox { get; set; }
 		/// <summary>Set this member to compile the script with Debug-Infos.</summary>
