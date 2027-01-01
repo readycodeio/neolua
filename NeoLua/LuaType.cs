@@ -606,7 +606,7 @@ namespace Neo.IronLua
 		public override bool Equals(object other)
 		{
 			if (other is LuaType o)
-				return fullName == o.fullName;
+				return fullName == o.fullName && type == o.type;
 			else if (other is Type t)
 				return Equals(t);
 			else
@@ -697,8 +697,9 @@ namespace Neo.IronLua
 					// update known types
 					lock (knownTypes)
 					{
-						knownTypes[type] =
-							knownTypeStrings[fullName] = GetTypeIndex(this); // update type cache
+						var index = GetTypeIndex(this);
+						knownTypes[type] = index;
+						knownTypeStrings.TryAdd(fullName, index);
 					}
 
 					// update the base type
@@ -756,7 +757,7 @@ namespace Neo.IronLua
 
 			foreach (MethodInfo method in filter == null ? extensions : filter(extensions))
 			{
-				var first = method.GetParameters()[0].ParameterType;
+				var first = ExtensionReceiver(method.GetParameters()[0]);
 				if (first.IsArray && (!receiver.IsArray || first.GetArrayRank() != receiver.GetArrayRank()))
 					continue;
 				if (first.IsConstructedGenericType && first.GetGenericTypeDefinition() != receiver.GetGenericTypeDefinition())
@@ -798,6 +799,19 @@ namespace Neo.IronLua
 					if (namespaceIndex == null)
 						namespaceIndex = new Dictionary<string, int>();
 					namespaceIndex[name] = index;
+				}
+			}
+
+			else if (resolveArguments is Type exact && !exact.IsGenericTypeDefinition && GetType(index).Type != exact)
+			{
+				// Assemblies loaded in separate contexts may define the same full name.
+				// Keep the original name binding, but use the actual CLR type for members and constraints.
+				lock (currentTypeLock)
+				{
+					lock (knownTypes)
+						if (knownTypes.TryGetValue(exact, out var existing))
+							return existing;
+					return AddType(new LuaType(this, name, 0, exact));
 				}
 			}
 
@@ -1795,7 +1809,7 @@ namespace Neo.IronLua
 				foreach (var method in typeInfo.DeclaredMethods)
 				{
 					if (method.IsDefined(typeof(ExtensionAttribute), false) && method.GetParameters() is { Length: > 0 } parameters)
-						RegisterMethodExtension(method, parameters[0].ParameterType);
+						RegisterMethodExtension(method, parameters[0]);
 				}
 			}
 			else
@@ -1810,11 +1824,20 @@ namespace Neo.IronLua
 			if (parameterInfo == null || parameterInfo.Length == 0)
 				throw new ArgumentNullException();
 
-			RegisterMethodExtension(mi, parameterInfo[0].ParameterType);
+			RegisterMethodExtension(mi, parameterInfo[0]);
 		} // proc RegisterMethodExtension
 
-		private static void RegisterMethodExtension(MethodInfo method, Type receiver)
-			=> ExtensionOwner(receiver)?.RegisterExtension(method, receiver.ContainsGenericParameters);
+		// Lookup uses the value type of a readonly receiver. The original signature
+		// still controls argument passing. Writable references need an explicit ref.
+		internal static Type ExtensionReceiver(ParameterInfo parameter)
+			=> parameter.ParameterType.IsByRef && !LuaEmit.RequiresReference(parameter)
+				? parameter.ParameterType.GetElementType() : parameter.ParameterType;
+
+		private static void RegisterMethodExtension(MethodInfo method, ParameterInfo parameter)
+		{
+			var receiver = ExtensionReceiver(parameter);
+			ExtensionOwner(receiver)?.RegisterExtension(method, receiver.ContainsGenericParameters);
+		}
 
 		/// <summary></summary>
 		/// <param name="typeToExtent"></param>
@@ -1827,7 +1850,7 @@ namespace Neo.IronLua
 			foreach (var mi in typeInfo.DeclaredMethods.Where(c => c.IsStatic && c.Name == methodName))
 			{
 				var parameters = mi.GetParameters();
-				if (parameters.Length > 0 && parameters[0].ParameterType == typeToExtent)
+				if (parameters.Length > 0 && ExtensionReceiver(parameters[0]) == typeToExtent)
 					luaTypeToExtent.RegisterExtension(mi, false);
 			}
 		} // proc RegisterMethodExtension
@@ -2125,10 +2148,12 @@ namespace Neo.IronLua
 
 			#region -- BindGetIndex ---------------------------------------------------
 
-			private static Expression ConvertToType(DynamicMetaObject mo)
+			private static Expression ConvertToType(DynamicMetaObject mo, int index)
 			{
 				if (mo.LimitType == typeof(LuaType))
 					return Expression.Convert(Expression.Property(Expression.Convert(mo.Expression, typeof(LuaType)), Lua.TypeTypePropertyInfo), typeof(Type));
+				else if (mo.Value is IReflectableType and not System.Type)
+					return ReflectedType(mo, index + 1);
 				else
 					return Expression.Convert(mo.Expression, typeof(Type));
 			} // func ConvertToLuaType
@@ -2154,7 +2179,7 @@ namespace Neo.IronLua
 					return BindGenericArguments(this, binder, indexes);
 
 				// check, only types are allowed
-				if (indexes.Any(c => c.LimitType != typeof(LuaType) && !typeof(Type).GetTypeInfo().IsAssignableFrom(c.LimitType.GetTypeInfo())))
+				if (indexes.Any(c => c.Value is not (LuaType or System.Type or IReflectableType)))
 				{
 					return new DynamicMetaObject(
 						Lua.ThrowExpression(String.Format(Properties.Resources.rsClrGenericTypeExpected)),
@@ -2167,7 +2192,7 @@ namespace Neo.IronLua
 						Lua.EnsureType(Expression, typeof(LuaOverloadedMethod)),
 						Lua.OverloadedMethodGetMethodMethodInfo,
 						Expression.Constant(false),
-						Expression.NewArrayInit(typeof(Type), (from a in indexes select ConvertToType(a)).AsEnumerable())
+						Expression.NewArrayInit(typeof(Type), indexes.Select(ConvertToType))
 					),
 					Lua.GetMethodSignatureRestriction(this, indexes)
 				);
@@ -2287,15 +2312,27 @@ namespace Neo.IronLua
 			var receiver = Expression.Property(Expression.Convert(target.Expression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo);
 			var restrictions = LuaMethod.BindInvokeRestrictions(target.Expression, method)
 				.Merge(Lua.GetMethodSignatureRestriction(target, indexes));
-			foreach (var index in indexes)
+			Expression[] projected = null;
+			for (var i = 0; i < indexes.Length; i++)
 			{
+				var index = indexes[i];
 				if (index.Value is System.Type or LuaType)
 					restrictions = restrictions.Merge(BindingRestrictions.GetInstanceRestriction(index.Expression, index.Value));
+				else if (index.Value is IReflectableType)
+				{
+					// A token can change its type without changing identity. Read it once per
+					// call and let the existing CLR Type rule cache the closed method.
+					projected ??= indexes.Select(arg => arg.Expression).Prepend(target.Expression).ToArray();
+					projected[i + 1] = ReflectedType(index, i + 1);
+				}
 				// The same unresolved wrapper can acquire a type after an assembly loads.
 				if (index.Value is LuaType { Type: null } late)
 					restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(Expression.ReferenceEqual(
 						Expression.Property(Expression.Constant(late), Lua.TypeTypePropertyInfo), Expression.Constant(null, typeof(Type)))));
 			}
+
+			if (projected != null)
+				return new DynamicMetaObject(Expression.Dynamic(binder, binder.ReturnType, projected), restrictions);
 
 			Expression result;
 			try
@@ -2334,11 +2371,16 @@ namespace Neo.IronLua
 				: Expression.New(Lua.OverloadedMethodConstructorInfo, receiver, Expression.Constant(group), member, owner);
 		}
 
+		private static Expression ReflectedType(DynamicMetaObject index, int position)
+			=> Expression.Call(typeof(LuaOverloadedMethod), nameof(SignatureType), null,
+				Lua.EnsureType(index.Expression, typeof(object)), Expression.Constant(position));
+
 		internal static Type SignatureType(object value, int position)
 			=> value switch
 			{
 				Type type => type,
 				LuaType luaType => luaType.Type ?? throw new LuaRuntimeException($"Unknown CLR type '{luaType.FullName}' at parameter {position}.", null),
+				IReflectableType token when token.GetTypeInfo()?.AsType() is Type resolved => resolved,
 				_ => throw new LuaRuntimeException($"Expected CLR type at parameter {position}.", null)
 			};
 
@@ -2461,7 +2503,7 @@ namespace Neo.IronLua
 					continue;
 				if (method.IsStatic && (target.Instance != null || LuaMethod.IsOpen(target)))
 				{
-					var receiver = method.GetParameters()[0].ParameterType;
+					var receiver = LuaType.ExtensionReceiver(method.GetParameters()[0]);
 					if (!ClrOverload.IsStringSpanConversion(target.Type, receiver) &&
 						(!receiver.IsAssignableFrom(target.Type) || target.Type.IsArray && !ClrOverload.CanConvert(target.Type, receiver)))
 						continue;

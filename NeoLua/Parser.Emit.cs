@@ -603,15 +603,30 @@ namespace Neo.IronLua
 				throw ParseError(tStart, LuaEmitException.GetMessageText(LuaEmitException.InvokeNoDelegate, instance.Type.Name));
 		}  // func InvokeExpression
 
+		private static ParameterExpression ArgumentLocal(Expression value)
+		{
+			value = DebugArgument(value) ?? value;
+			if (value is BlockExpression before && before.Expressions.Count == 2 && before.Expressions[0] is DebugInfoExpression)
+				value = before.Result;
+			return value as ParameterExpression;
+		}
+
 		private static Expression InvokeMemberExpression(Scope scope, Token tStart, Expression instance, string memberName, bool colonCall, InvokeResult result, ArgumentsList arguments)
 		{
-			// A typed receiver can bind the view parameter directly, even when
-			// another argument (such as a captured number) needs conversion.
+			// A declared struct local is stored as object to preserve writable aliases.
+			// Use its declared type for overload selection but pass the original box
+			// to the same conversions as the dynamic binder.
+			Type ArgumentType(Expression value)
+				=> ArgumentLocal(value) is { } local && scope.GetStructType(local) is Type declared
+					&& Nullable.GetUnderlyingType(declared) == null ? declared : value.Type;
+
 			var args = arguments.Expressions;
 			if (arguments.RequiresDynamicBinding && (instance.Type.IsByRefLike || args.Any(c => c.Type.IsByRefLike)))
 				throw ParseError(tStart, "Cannot combine scoped views with ref arguments or argument annotations.");
+			// A typed receiver can bind the view parameter directly, even when
+			// another argument (such as a captured number) needs conversion.
 			var dynamicArgs = arguments.RequiresDynamicBinding || !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
-				&& (args.Any(c => LuaEmit.IsDynamicType(c.Type)) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args)
+				&& (args.Any(c => LuaEmit.IsDynamicType(ArgumentType(c))) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args)
 					|| LuaEmit.NeedsInterfaceDispatch(instance.Type, memberName));
 			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{
@@ -620,7 +635,7 @@ namespace Neo.IronLua
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() => scope.BindMember(module =>
 					{
-						if (!LuaEmit.TryInvokeMember(scope.Runtime, luaType, null, arguments.CallInfo, args, memberName, false, GetExpression, GetExpressionType, true, out Expression expr, module))
+						if (!LuaEmit.TryInvokeMember(scope.Runtime, luaType, null, arguments.CallInfo, args, memberName, false, GetExpression, ArgumentType, true, out Expression expr, module))
 							throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type, memberName);
 						return expr;
 					}), tStart), result, null, memberName
@@ -644,7 +659,7 @@ namespace Neo.IronLua
 				return EnsureInvokeResult(scope, tStart,
 					SafeExpression(() => scope.BindMember(module =>
 					{
-						if (!LuaEmit.TryInvokeMember(scope.Runtime, LuaType.GetType(instance.Type), instance, arguments.CallInfo, args, memberName, false, GetExpression, GetExpressionType, true, out Expression expr, module))
+						if (!LuaEmit.TryInvokeMember(scope.Runtime, LuaType.GetType(instance.Type), instance, arguments.CallInfo, args, memberName, false, GetExpression, ArgumentType, true, out Expression expr, module))
 							throw new LuaEmitException(LuaEmitException.MemberNotFound, instance.Type, memberName);
 						return expr;
 					}), tStart), result, instance, memberName
