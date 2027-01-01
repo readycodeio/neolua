@@ -418,7 +418,10 @@ namespace Neo.IronLua
 			public GlobalScope Root => this as GlobalScope ?? parent.Root;
 
 			public ParameterExpression AddressOf(ParameterExpression local)
-				=> (Root.References ??= new ReferenceLocals(Root)).Address(local, GetStructType(local) ?? local.Type);
+			{
+				Root.WriteLocal(local);
+				return (Root.References ??= new ReferenceLocals(Root)).Address(local, GetStructType(local) ?? local.Type);
+			}
 
 			public void RegisterCandidate(ParameterExpression local)
 			{
@@ -669,6 +672,19 @@ namespace Neo.IronLua
 			internal ReferenceLocals References { get; set; }
 			internal LocalInference Inference { get; set; }
 			internal ParameterExpression Environment { get; set; }
+
+			internal ImportBindings Imports;
+			internal Dictionary<ParameterExpression, Token> ImportedLocals;
+
+			internal void WriteLocal(ParameterExpression local)
+			{
+				if (local == Environment)
+					Imports?.Write(csEnv);
+				if (ImportedLocals != null && ImportedLocals.TryGetValue(local, out var declaration)
+					&& Imports.DynamicLocals.Add(declaration))
+					throw new RebindImport();
+			}
+
 			internal HashSet<ParameterExpression> BorrowLocals { get; } = new();
 			internal HashSet<ParameterExpression> ObjectLocals { get; } = new();
 			internal List<(ParameterExpression Prior, ParameterExpression Next, Expression Move, Expression Clear)> Rebindings;
@@ -923,6 +939,49 @@ namespace Neo.IronLua
 				Arguments = arguments;
 			} // ctor
 
+			private MethodInfo globalMethod;
+
+			// Bind only a direct global read with statically known type arguments.
+			// Locals, custom environments and computed indices keep ordinary Lua lookup.
+			public bool TryBindGlobal(Scope scope, ILuaLexer code, Expression[] indices)
+			{
+				if (globalMethod != null || MethodMember || Arguments != null || Indices != null
+					|| Member == null || Instance != scope.Root.Environment || !scope.Options.ClrEnabled
+					|| scope.Options.GetGlobalMethod(Member) is not MethodInfo method
+					|| scope.Root.Imports == null || !scope.Root.Imports.Read(csEnv) || !scope.Root.Imports.Read(Member))
+					return false;
+
+				var types = new Type[indices.Length];
+				for (int i = 0; i < indices.Length; i++)
+				{
+					var index = UnwrapTypeReference(indices[i]);
+					if (index is DynamicExpression read && read.Arguments[0] == scope.Root.Environment
+						&& (read.Binder is LuaModuleBinder wrapped ? wrapped.Binder : read.Binder) is Lua.LuaGetMemberBinder global)
+						types[i] = scope.Root.Imports.Read(global.Name) ? scope.Options.ResolveTypeName?.Invoke(global.Name) : null;
+					else
+						types[i] = ResolveTypeReference(index)?.Type;
+					if (types[i]?.IsVisible != true)
+						return false;
+				}
+
+				try
+				{
+					globalMethod = method.MakeGenericMethod(types);
+				}
+				catch (ArgumentException error)
+				{
+					throw ParseError(Position, $"Cannot bind '{Member}': {error.Message}");
+				}
+				if (FetchToken(LuaToken.BracketOpen, code, true) != null)
+				{
+					FetchToken(LuaToken.BracketClose, code);
+					Arguments = new ArgumentsList();
+				}
+				else if (!LuaEmit.IsPropertyMethod(globalMethod))
+					throw ParseError(Position, "function arguments expected");
+				return true;
+			}
+
 			// A temporary receiver or argument can survive a yield in a later
 			// argument, or a call back into Lua from the CLR operation itself.
 			private TemporaryViews TrackViews()
@@ -939,6 +998,8 @@ namespace Neo.IronLua
 
 			public Expression GenerateSet(Scope scope, Expression exprToSet)
 			{
+				if (globalMethod != null)
+					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
 				if (Instance?.Type.IsByRefLike == true)
 					scope.Root.HasViewReceivers = true;
 				var views = TrackViews();
@@ -1010,7 +1071,15 @@ namespace Neo.IronLua
 						Instance = WrapDebugInfo(true, true, Position, Position, Instance);
 				}
 
-				if (Instance != null && Member is null && Indices != null && Arguments is null)
+				if (globalMethod != null)
+				{
+					var target = globalMethod.IsStatic ? null : Expression.Convert(Instance, globalMethod.DeclaringType);
+					Instance = EnsureInvokeResult(scope, Position, Expression.Call(target, globalMethod), result, target, Member);
+					globalMethod = null;
+					Arguments = null;
+					Member = null;
+				}
+				else if (Instance != null && Member is null && Indices != null && Arguments is null)
 				{
 					if (Indices.Length > 0)
 					{
@@ -1119,6 +1188,69 @@ namespace Neo.IronLua
 		/// <returns>Expression-Tree for the code.</returns>
 		public static LambdaExpression ParseChunk(Lua runtime, LuaCompileOptions options, bool hasEnvironment, ILuaLexer code, Type typeDelegate, Type returnType, IEnumerable<KeyValuePair<string, Type>> args)
 		{
+			if (!hasEnvironment || !options.ClrEnabled || !options.HasGlobalMethods || code is not LuaLexer
+				|| options.DynamicSandbox != null || options.GetType() != typeof(LuaCompileOptions))
+				return Parse(null, code);
+
+			// A write can invalidate an earlier binding, including one in a closure.
+			// Retain consumed tokens for that case without reading the whole input ahead.
+			var tokens = new List<Token>();
+			IEnumerable<Token> Read()
+			{
+				foreach (var saved in tokens)
+					yield return saved;
+				if (code.Current == null)
+					code.Next();
+				while (code.Current.Typ != LuaToken.Eof)
+				{
+					var token = code.Current;
+					tokens.Add(token);
+					code.Next();
+					yield return token;
+				}
+				yield return code.Current;
+			}
+
+			var imports = new ImportBindings();
+			while (true)
+			{
+				using var source = new LuaLexer(Read().GetEnumerator());
+				try { return Parse(imports, source); }
+				catch (RebindImport) { imports.Reads.Clear(); }
+			}
+
+			LambdaExpression Parse(ImportBindings bindings, ILuaLexer source)
+				=> ParseChunkCore(runtime, options, hasEnvironment, source, typeDelegate, returnType, args, bindings);
+		}
+
+		private sealed class RebindImport : Exception { }
+
+		// Each retry permanently excludes at least one global name or one specific
+		// local declaration. Shadowed locals and unrelated fields are independent.
+		private sealed class ImportBindings
+		{
+			internal readonly HashSet<Token> DynamicLocals = new();
+			internal readonly HashSet<string> Reads = new(StringComparer.Ordinal);
+			private readonly HashSet<string> writes = new(StringComparer.Ordinal);
+
+			internal bool Read(string name)
+			{
+				if (writes.Contains(name))
+					return false;
+				Reads.Add(name);
+				return true;
+			}
+
+			internal void Write(string name)
+			{
+				if (writes.Add(name) && Reads.Contains(name))
+					throw new RebindImport();
+			}
+		}
+
+		private static LambdaExpression ParseChunkCore(Lua runtime, LuaCompileOptions options, bool hasEnvironment, ILuaLexer code,
+			Type typeDelegate, Type returnType, IEnumerable<KeyValuePair<string, Type>> args, ImportBindings imports)
+		{
 			var parameters = new List<ParameterExpression>();
 			if (returnType is null)
 				returnType = typeof(LuaResult);
@@ -1163,6 +1295,8 @@ namespace Neo.IronLua
 			var chunkName = CreateNameFromFile(code.Current.Start.FileName);
 			if ((globalScope.EmitDebug & LuaDebugLevel.RegisterMethods) == LuaDebugLevel.RegisterMethods)
 				chunkName = Lua.RegisterUniqueName(chunkName);
+
+			globalScope.Imports = imports;
 
 			// Create the block
 			ParseBlock(globalScope, code);
@@ -1526,6 +1660,7 @@ namespace Neo.IronLua
 
 		private static Expression AssignLocal(Scope scope, Token token, ParameterExpression local, Expression input)
 		{
+			scope.Root.WriteLocal(local);
 			if (scope.IsConstLocal(local))
 				throw ParseError(token, $"Attempt to assign to const variable '{local.Name}'.");
 			if (local.Type.IsByRefLike && scope.IsOuterLocal(local))
@@ -1555,6 +1690,16 @@ namespace Neo.IronLua
 			if (declared != null || (local.Type != typeof(object) && local.Type != input.Type))
 				scope.RecordConversion(assignment, input);
 			return assignment;
+		}
+
+		private static bool StableImport(Scope scope, Token declaration, Expression value, bool isConst)
+		{
+			if (!scope.Options.HasGlobalMethods || value.Type.IsValueType || value.Type == typeof(object))
+				return false;
+			while (value is BlockExpression block && block.Expressions.Count == 2 && block.Expressions[0] is DebugInfoExpression)
+				value = block.Expressions[1];
+			return value is MethodCallExpression call && scope.Options.IsGlobalMethod(call.Method)
+				&& (isConst || scope.Root.Imports?.DynamicLocals.Contains(declaration) == false);
 		}
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
@@ -1632,11 +1777,12 @@ namespace Neo.IronLua
 					scope.Root.KnownBorrows.Add(local);
 				// A view has no object representation. Give the binding its real
 				// type before parsing any later reads, captures or assignments.
-				if (infer && local != closeLocal && value.Type.IsByRefLike)
+				if (infer && local != closeLocal && (value.Type.IsByRefLike
+					|| StableImport(scope, prefixes[index].Position, value, isConst)))
 				{
-					var view = Expression.Variable(value.Type, local.Name);
-					registerLocals[index] = (view, isConst, infer);
-					prefixes[index].Instance = view;
+					var typed = Expression.Variable(value.Type, local.Name);
+					registerLocals[index] = (typed, isConst, infer);
+					prefixes[index].Instance = typed;
 					return value;
 				}
 
@@ -1792,9 +1938,12 @@ namespace Neo.IronLua
 			// register the variables
 			if (registerLocals != null)
 			{
-				foreach (var (local, isConst, infer) in registerLocals)
+				for (var i = 0; i < registerLocals.Count; i++)
 				{
+					var (local, isConst, infer) = registerLocals[i];
 					scope.RegisterVariable(local);
+					if (infer && !isConst && !local.Type.IsValueType && local.Type != typeof(object))
+						(scope.Root.ImportedLocals ??= new()).Add(local, prefixes[i].Position);
 					if (local.Type == typeof(object) && local != closeLocal && (infer || scope.GetStructType(local) != null))
 						scope.Root.BorrowLocals.Add(local);
 					if (isConst)
@@ -2033,6 +2182,8 @@ namespace Neo.IronLua
 						var indices = code.Current.Typ == LuaToken.BracketSquareClose
 							? Array.Empty<Expression>() : ParseExpressionList(scope, code).ToArray();
 						FetchToken(LuaToken.BracketSquareClose, code);
+						if (info.TryBindGlobal(scope, code, indices))
+							break;
 						// Only a directly indexed CLR name may implicitly call a closed
 						// method. Explicit calls and signature selectors need the group.
 						var callable = code.Current.Typ is LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String

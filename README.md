@@ -133,6 +133,24 @@ local names = catalog:Query[clr.int]()
 
 The brackets supply the generic type arguments. Saving `local query = catalog.Query` preserves the method group. Call it with `query[clr.int](catalog)`. The attribute does not automatically invoke a stored method or delegate.
 
+### Register a typed global method
+
+A host can expose a public generic method with no ordinary parameters. Register a static method or an instance method on a `LuaGlobal` subclass. For example, given a public `[LuaProperty] T Get<T>()` on `MyGlobals`, the host can supply a short type name for use in brackets.
+
+```csharp
+var options = new LuaCompileOptions
+{
+    ResolveTypeName = name => name == "Clock" ? typeof(IClock) : null
+};
+options.RegisterGlobalMethod("lookup", typeof(MyGlobals).GetMethod("Get")!);
+var chunk = lua.CompileChunk("local clock = lookup[Clock] return clock", "clock.lua", options);
+var result = chunk.Run(globals); // globals is an instance of MyGlobals
+```
+
+The compiler selects `Get<IClock>()` using the host's type catalog. Each execution calls it on the current environment. `lookup[Clock]()` works with or without the attribute. Both forms preserve the declared return type for a local that keeps its initial binding.
+
+Registration applies only to direct indexed expressions in that compilation. It creates no table entry to pass around. Local declarations take precedence. Return `null` for names the host cannot guarantee at compile time. Use ordinary Lua table lookup for keys that can change at runtime.
+
 ### Read a C# output parameter
 
 ```lua
