@@ -2848,12 +2848,17 @@ namespace Neo.IronLua
 		{
 			if (expr is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } conversion && expr.Type == typeof(object))
 				expr = conversion.Operand;
-			// WrapDebugInfo around a member receiver or index.
+			return DebugArgument(expr) is Expression input ? UnwrapTypeReference(input) : expr;
+		}
+
+		// WrapDebugInfo stores the last argument, receiver or index in a temporary.
+		private static Expression DebugArgument(Expression expr)
+		{
 			if (expr is BlockExpression block && block.Variables.Count == 1 && block.Expressions.Count == 3
 				&& block.Expressions[0] is BinaryExpression { NodeType: ExpressionType.Assign } assign
 				&& block.Expressions[1] is DebugInfoExpression && assign.Left == block.Variables[0] && block.Expressions[2] == assign.Left)
-				return UnwrapTypeReference(assign.Right);
-			return expr;
+				return assign.Right;
+			return null;
 		}
 
 		// Recognize only built-in clr lookups and earlier aliases. Never execute an initializer

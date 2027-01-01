@@ -175,6 +175,17 @@ namespace Neo.IronLua
 					visited.Finally, visited.Fault) : visited;
 			}
 
+			protected override Expression VisitUnary(UnaryExpression node)
+			{
+				// A by-value parameter reads the declared struct without exporting
+				// a live reference. Object parameters still require a real box.
+				if (node is { NodeType: ExpressionType.Convert, Method: null } && node.Type.IsValueType
+					&& ArgumentLocal(node.Operand) is { } local && root.Declared.TryGetValue(local, out var type)
+					&& type == node.Type && storage.TryGetValue(local, out var slot))
+					return Expression.Condition(Live(slot), Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Read), new[] { type }, slot), node);
+				return base.VisitUnary(node);
+			}
+
 			protected override Expression VisitParameter(ParameterExpression node)
 			{
 				var local = root.References?.LocalOf(node) ?? node;
