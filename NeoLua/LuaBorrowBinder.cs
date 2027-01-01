@@ -61,15 +61,17 @@ namespace Neo.IronLua
 			try
 			{
 				if (operation is InvokeBinder invoke && invoke.CallInfo.ArgumentNames.Count == 0 && annotations == null
-					&& inputs.Length == 3 && inputs[0].Value is LuaTable && inputs[1].Value is not LuaBorrow.Shape
-					&& inputs[2].Value is LuaBorrow.Shape item && !operandTypes.Contains(typeof(LuaReference))
-					&& LuaGlobal.IsRawSet(target.Value))
+					&& inputs.Length is 2 or 3 && inputs[0].Value is LuaTable && (inputs.Length == 2 || inputs[1].Value is not LuaBorrow.Shape)
+					&& inputs[^1].Value is LuaBorrow.Shape item && !operandTypes.Contains(typeof(LuaReference))
+					&& LuaGlobal.TableWriter(target.Value, inputs.Length) is Delegate writer)
 				{
 					var position = Array.IndexOf(views, item);
-					var value = position < 0 ? Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Export), null, parameters[3])
+					var value = position < 0 ? Expression.Call(typeof(LuaBorrow), nameof(LuaBorrow.Export), null, parameters[^1])
 						: Parser.ExportValue(native[position], false, Parser.BoxTarget.TableValue);
-					body = Value(Expression.Call(typeof(LuaGlobal), nameof(LuaGlobal.RawSetValue), null,
-						Expression.Convert(Object(parameters[1]), typeof(LuaTable)), Object(parameters[2]), value));
+					var table = Expression.Convert(Object(parameters[1]), typeof(LuaTable));
+					var call = inputs.Length == 2 ? Expression.Call(writer.Method, table, value)
+						: Expression.Call(writer.Method, table, Object(parameters[2]), value);
+					body = Value(call.Type == typeof(void) ? Expression.Block(call, Expression.Property(null, Lua.ResultEmptyPropertyInfo)) : call);
 				}
 				else
 					body = all.Any(a => a.Value is LuaBorrow.Shape shape && shape.Type.IsByRefLike)
