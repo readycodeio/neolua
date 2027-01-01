@@ -3537,7 +3537,7 @@ namespace Neo.IronLua
 				// The closed receiver must match even when Lua falls back to coercing arguments.
 				if (isMemberCall && receiverType != null && member is MethodInfo { IsStatic: true, IsGenericMethodDefinition: true })
 				{
-					var receiver = parameters[0].ParameterType;
+					var receiver = LuaType.ExtensionReceiver(parameters[0]);
 					if (!ClrOverload.IsStringSpanConversion(receiverType, receiver) &&
 						(!receiver.IsAssignableFrom(receiverType) || receiverType.IsArray && !ClrOverload.CanConvert(receiverType, receiver)))
 						continue;
