@@ -2125,10 +2125,12 @@ namespace Neo.IronLua
 
 			#region -- BindGetIndex ---------------------------------------------------
 
-			private static Expression ConvertToType(DynamicMetaObject mo)
+			private static Expression ConvertToType(DynamicMetaObject mo, int index)
 			{
 				if (mo.LimitType == typeof(LuaType))
 					return Expression.Convert(Expression.Property(Expression.Convert(mo.Expression, typeof(LuaType)), Lua.TypeTypePropertyInfo), typeof(Type));
+				else if (mo.Value is IReflectableType and not System.Type)
+					return ReflectedType(mo, index + 1);
 				else
 					return Expression.Convert(mo.Expression, typeof(Type));
 			} // func ConvertToLuaType
@@ -2154,7 +2156,7 @@ namespace Neo.IronLua
 					return BindGenericArguments(this, binder, indexes);
 
 				// check, only types are allowed
-				if (indexes.Any(c => c.LimitType != typeof(LuaType) && !typeof(Type).GetTypeInfo().IsAssignableFrom(c.LimitType.GetTypeInfo())))
+				if (indexes.Any(c => c.Value is not (LuaType or System.Type or IReflectableType)))
 				{
 					return new DynamicMetaObject(
 						Lua.ThrowExpression(String.Format(Properties.Resources.rsClrGenericTypeExpected)),
@@ -2167,7 +2169,7 @@ namespace Neo.IronLua
 						Lua.EnsureType(Expression, typeof(LuaOverloadedMethod)),
 						Lua.OverloadedMethodGetMethodMethodInfo,
 						Expression.Constant(false),
-						Expression.NewArrayInit(typeof(Type), (from a in indexes select ConvertToType(a)).AsEnumerable())
+						Expression.NewArrayInit(typeof(Type), indexes.Select(ConvertToType))
 					),
 					Lua.GetMethodSignatureRestriction(this, indexes)
 				);
@@ -2287,15 +2289,27 @@ namespace Neo.IronLua
 			var receiver = Expression.Property(Expression.Convert(target.Expression, typeof(ILuaMethod)), Lua.MethodInstancePropertyInfo);
 			var restrictions = LuaMethod.BindInvokeRestrictions(target.Expression, method)
 				.Merge(Lua.GetMethodSignatureRestriction(target, indexes));
-			foreach (var index in indexes)
+			Expression[] projected = null;
+			for (var i = 0; i < indexes.Length; i++)
 			{
+				var index = indexes[i];
 				if (index.Value is System.Type or LuaType)
 					restrictions = restrictions.Merge(BindingRestrictions.GetInstanceRestriction(index.Expression, index.Value));
+				else if (index.Value is IReflectableType)
+				{
+					// A token can change its type without changing identity. Read it once per
+					// call and let the existing CLR Type rule cache the closed method.
+					projected ??= indexes.Select(arg => arg.Expression).Prepend(target.Expression).ToArray();
+					projected[i + 1] = ReflectedType(index, i + 1);
+				}
 				// The same unresolved wrapper can acquire a type after an assembly loads.
 				if (index.Value is LuaType { Type: null } late)
 					restrictions = restrictions.Merge(BindingRestrictions.GetExpressionRestriction(Expression.ReferenceEqual(
 						Expression.Property(Expression.Constant(late), Lua.TypeTypePropertyInfo), Expression.Constant(null, typeof(Type)))));
 			}
+
+			if (projected != null)
+				return new DynamicMetaObject(Expression.Dynamic(binder, binder.ReturnType, projected), restrictions);
 
 			Expression result;
 			try
@@ -2334,11 +2348,16 @@ namespace Neo.IronLua
 				: Expression.New(Lua.OverloadedMethodConstructorInfo, receiver, Expression.Constant(group), member, owner);
 		}
 
+		private static Expression ReflectedType(DynamicMetaObject index, int position)
+			=> Expression.Call(typeof(LuaOverloadedMethod), nameof(SignatureType), null,
+				Lua.EnsureType(index.Expression, typeof(object)), Expression.Constant(position));
+
 		internal static Type SignatureType(object value, int position)
 			=> value switch
 			{
 				Type type => type,
 				LuaType luaType => luaType.Type ?? throw new LuaRuntimeException($"Unknown CLR type '{luaType.FullName}' at parameter {position}.", null),
+				IReflectableType token when token.GetTypeInfo()?.AsType() is Type resolved => resolved,
 				_ => throw new LuaRuntimeException($"Expected CLR type at parameter {position}.", null)
 			};
 

@@ -2618,7 +2618,17 @@ namespace Neo.IronLua
 				if (type.IsByRef)
 				{
 					if (type.GetElementType().IsByRefLike)
-						return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
+					{
+						// Expression.Call can take the address of a typed view directly.
+						// Keep it out of reference slots and calls that can return a borrow.
+						if (!forParse || delegateTarget != null || RequiresReference(parameterInfo[i])
+							|| callInfo.ArgumentNames.Count != 0 || i >= arguments.Length
+							|| arguments[i] is not Expression input || input.Type != type.GetElementType()
+							|| parameterInfo[i].Member is not MethodInfo method || method.ReturnType.IsByRef
+							|| method.ReturnType.IsByRefLike || method.ReturnType.IsPointer || method.ReturnType.IsFunctionPointer)
+							return Lua.ThrowExpression("Cannot pass a scoped view by reference.");
+						continue;
+					}
 					if (type.GetElementType().IsPointer || type.GetElementType().IsFunctionPointer ||
 						(i < inputs && RequiresReference(parameterInfo[i]) && Nullable.GetUnderlyingType(type.GetElementType()) != null))
 						return Lua.ThrowExpression("Unsupported managed reference parameter type.");
@@ -3642,8 +3652,17 @@ namespace Neo.IronLua
 			{
 				if (bounds?[i] != null)
 					inferred[i] = FixType(bounds[i]);
-				if (inferred[i] == null || inferred[i].IsByRefLike)
+				if (inferred[i] == null)
 					return null;
+				if (inferred[i].IsByRefLike)
+				{
+					// Infer a view only for a direct readonly T& input. The CLR still
+					// checks the allows ref struct constraint in MakeGenericMethod.
+					var type = generic[i];
+					if (!parameters.Any(p => p.ParameterType == type.MakeByRefType() && !RequiresReference(p))
+						|| parameters.Any(p => p.ParameterType == type))
+						return null;
+				}
 			}
 			try
 			{
