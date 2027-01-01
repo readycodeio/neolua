@@ -171,7 +171,7 @@ namespace Neo.IronLua
 				{
 					Expression expr;
 					var r = LuaEmit.TryGetMember(null, type, binder.Name, binder.IgnoreCase, out expr, (binder as ILuaBinder)?.Module,
-						(binder as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable);
+						(binder as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable, Lua.GetRuntime(binder));
 					if (r == LuaTryGetMemberReturn.ValidExpression)
 					{
 						return new DynamicMetaObject(Lua.EnsureType(expr, binder.ReturnType), restrictions);
@@ -555,8 +555,7 @@ namespace Neo.IronLua
 		private object resolveArguments;
 
 		private Dictionary<string, int> namespaceIndex = null; // Index to speed up the search in big namespaces
-		private List<MethodInfo> extensionMethods = null; // List of extension methods
-		private List<MethodInfo> genericExtensionMethods = null; // List of extension methods for the generic definition
+		internal static readonly LuaExtensionRegistry SharedExtensions = new();
 
 		#region -- Ctor/GetMetaObject -------------------------------------------------
 
@@ -712,60 +711,6 @@ namespace Neo.IronLua
 				return true;
 			}
 		} // proc SetType
-
-		#endregion
-
-		#region -- Extensions ---------------------------------------------------------
-
-		private static LuaType ExtensionOwner(Type receiver)
-		{
-			if (!receiver.ContainsGenericParameters)
-				return GetType(receiver);
-			if (receiver.IsConstructedGenericType)
-				return GetType(receiver.GetGenericTypeDefinition().FullName);
-
-			// T and T[] have no named generic definition. Check these once on the
-			// original receiver, not again when walking its bases and interfaces.
-			return receiver.IsGenericParameter || receiver.IsArray ? clr : null;
-		}
-
-		private void RegisterExtension(MethodInfo method, bool genericReceiver)
-		{
-			if (!method.IsStatic || !LuaMemberAccess.CanAccess(method, LuaMemberAccess.All))
-				return;
-
-			lock (currentTypeLock)
-			{
-				var methods = genericReceiver
-					? genericExtensionMethods ??= new List<MethodInfo>()
-					: extensionMethods ??= new List<MethodInfo>();
-				if (!methods.Contains(method))
-				{
-					methods.Add(method);
-					if (method.Name == "Deconstruct")
-						LuaDeconstruction.Invalidate();
-				}
-			}
-		}
-
-		private static IEnumerable<MethodInfo> GenericExtensions(LuaType owner, Type receiver,
-			Func<IEnumerable<MemberInfo>, IEnumerable<MemberInfo>> filter, LuaMemberAccess module)
-		{
-			MethodInfo[] extensions;
-			lock (currentTypeLock)
-				extensions = owner.genericExtensionMethods.ToArray();
-
-			foreach (MethodInfo method in filter == null ? extensions : filter(extensions))
-			{
-				var first = ExtensionReceiver(method.GetParameters()[0]);
-				if (first.IsArray && (!receiver.IsArray || first.GetArrayRank() != receiver.GetArrayRank()))
-					continue;
-				if (first.IsConstructedGenericType && first.GetGenericTypeDefinition() != receiver.GetGenericTypeDefinition())
-					continue;
-				if (LuaMemberAccess.CanAccess(method, module))
-					yield return method;
-			}
-		}
 
 		#endregion
 
@@ -951,7 +896,7 @@ namespace Neo.IronLua
 			}
 		} // func EnumerateMembers
 
-		private IEnumerable<T> EnumerateMembers<T>(List<Type> enumeratedTypes, LuaMethodEnumerate searchType, Func<IEnumerable<MemberInfo>, IEnumerable<MemberInfo>> getDeclaredMembers, LuaMemberAccess module, bool extensionsOnly = false)
+		private IEnumerable<T> EnumerateMembers<T>(List<Type> enumeratedTypes, LuaMethodEnumerate searchType, Func<IEnumerable<MemberInfo>, IEnumerable<MemberInfo>> getDeclaredMembers, LuaMemberAccess module, LuaExtensionRegistry extensions, bool extensionsOnly = false)
 			where T : MemberInfo
 		{
 			if (type == null || enumeratedTypes.IndexOf(type) >= 0)
@@ -970,33 +915,24 @@ namespace Neo.IronLua
 			// Do we look for methods
 			if (typeof(T).GetTypeInfo().IsAssignableFrom(typeof(MethodInfo).GetTypeInfo()))
 			{
-				// Enum extensions
-				if (extensionMethods != null)
-				{
-					MemberInfo[] copyOfExtensionMethods;
-					lock (currentTypeLock)
-						copyOfExtensionMethods = extensionMethods.ToArray();
-
-					foreach (var mi in (getDeclaredMembers == null ? copyOfExtensionMethods : getDeclaredMembers(copyOfExtensionMethods)))
-						if (LuaMemberAccess.CanAccess(mi, module))
-							yield return (T)mi;
-				}
+				foreach (var method in LuaExtensionRegistry.Find(extensions, type, type, getDeclaredMembers, module))
+					yield return (T)(MemberInfo)method;
 
 				if (searchType != LuaMethodEnumerate.Static)
 				{
-					if (type.IsConstructedGenericType && parent?.genericExtensionMethods != null)
-						foreach (var method in GenericExtensions(parent, type, getDeclaredMembers, module))
+					if (type.IsConstructedGenericType)
+						foreach (var method in LuaExtensionRegistry.Find(extensions, type.GetGenericTypeDefinition(), type, getDeclaredMembers, module))
 							yield return (T)(MemberInfo)method;
 
-					if (enumeratedTypes.Count == 1 && clr.genericExtensionMethods != null)
-						foreach (var method in GenericExtensions(clr, type, getDeclaredMembers, module))
+					if (enumeratedTypes.Count == 1)
+						foreach (var method in LuaExtensionRegistry.Find(extensions, typeof(void), type, getDeclaredMembers, module))
 							yield return (T)(MemberInfo)method;
 
 					// C# 14 allows strings as receivers of registered ReadOnlySpan<char> extensions.
 					if (type == typeof(string))
 					{
 						var span = GetType(typeof(ReadOnlySpan<char>));
-						foreach (var method in span.EnumerateMembers<T>(enumeratedTypes, searchType, getDeclaredMembers, module, extensionsOnly: true))
+						foreach (var method in span.EnumerateMembers<T>(enumeratedTypes, searchType, getDeclaredMembers, module, extensions, extensionsOnly: true))
 							yield return method;
 					}
 				}
@@ -1008,7 +944,7 @@ namespace Neo.IronLua
 			// Enum base members
 			if (baseType is not null)
 			{
-				foreach (var c in baseType.EnumerateMembers<T>(enumeratedTypes, searchType, getDeclaredMembers, module))
+				foreach (var c in baseType.EnumerateMembers<T>(enumeratedTypes, searchType, getDeclaredMembers, module, extensions))
 					yield return c;
 			}
 
@@ -1018,7 +954,7 @@ namespace Neo.IronLua
 			{
 				foreach (var interfaceType in implementedInterfaces.Value)
 				{
-					foreach (var c in interfaceType.EnumerateMembers<T>(enumeratedTypes, LuaMethodEnumerate.Typed, getDeclaredMembers, module, extensionsOnly: !type.IsInterface))
+					foreach (var c in interfaceType.EnumerateMembers<T>(enumeratedTypes, LuaMethodEnumerate.Typed, getDeclaredMembers, module, extensions, extensionsOnly: !type.IsInterface))
 						yield return c;
 				}
 			}
@@ -1037,7 +973,7 @@ namespace Neo.IronLua
 			where T : MemberInfo
 		{
 			var enumeratedTyped = new List<Type>();
-			return EnumerateMembers<T>(enumeratedTyped, searchType, getDeclaredMembers, module);
+			return EnumerateMembers<T>(enumeratedTyped, searchType, getDeclaredMembers, module, null);
 		} // func EnumerateMembers
 
 		/// <summary></summary>
@@ -1050,12 +986,12 @@ namespace Neo.IronLua
 			where T : MemberInfo
 			=> EnumerateMembers<T>(searchType, memberName, ignoreCase, null);
 
-		internal IEnumerable<T> EnumerateMembers<T>(LuaMethodEnumerate searchType, string memberName, bool ignoreCase, LuaMemberAccess module)
+		internal IEnumerable<T> EnumerateMembers<T>(LuaMethodEnumerate searchType, string memberName, bool ignoreCase, LuaMemberAccess module, LuaExtensionRegistry extensions = null)
 			where T : MemberInfo
 		{
 			var enumeratedTyped = new List<Type>();
 			var stringComparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-			return EnumerateMembers<T>(enumeratedTyped, searchType, declaredMembers => declaredMembers.Where(c => String.Compare(c.Name, memberName, stringComparison) == 0), module);
+			return EnumerateMembers<T>(enumeratedTyped, searchType, declaredMembers => declaredMembers.Where(c => String.Compare(c.Name, memberName, stringComparison) == 0), module, extensions);
 		} // func EnumerateMembers
 
 		#endregion
@@ -1799,33 +1735,14 @@ namespace Neo.IronLua
 			}
 		} // proc RegisterTypeAlias
 
-		/// <summary>Registers a type extension.</summary>
+		/// <summary>Registers a type extension for all runtimes.</summary>
 		/// <param name="type"></param>
 		public static void RegisterTypeExtension(Type type)
-		{
-			var typeInfo = type.GetTypeInfo();
-			if (typeInfo.IsSealed && typeInfo.IsAbstract)
-			{
-				foreach (var method in typeInfo.DeclaredMethods)
-				{
-					if (method.IsDefined(typeof(ExtensionAttribute), false) && method.GetParameters() is { Length: > 0 } parameters)
-						RegisterMethodExtension(method, parameters[0]);
-				}
-			}
-			else
-				throw new ArgumentException(String.Format(Properties.Resources.rsTypeExtentionInvalidType, type.Name));
-		} // proc RegisterTypeExtension
+			=> SharedExtensions.Register(type);
 
-		/// <summary>Registers a single extension method.</summary>
-		/// <param name="mi">Method</param>
+		/// <summary>Registers a single extension method for all runtimes.</summary>
 		public static void RegisterMethodExtension(MethodInfo mi)
-		{
-			var parameterInfo = mi?.GetParameters();
-			if (parameterInfo == null || parameterInfo.Length == 0)
-				throw new ArgumentNullException();
-
-			RegisterMethodExtension(mi, parameterInfo[0]);
-		} // proc RegisterMethodExtension
+			=> SharedExtensions.Register(mi);
 
 		// Lookup uses the value type of a readonly receiver. The original signature
 		// still controls argument passing. Writable references need an explicit ref.
@@ -1833,27 +1750,9 @@ namespace Neo.IronLua
 			=> parameter.ParameterType.IsByRef && !LuaEmit.RequiresReference(parameter)
 				? parameter.ParameterType.GetElementType() : parameter.ParameterType;
 
-		private static void RegisterMethodExtension(MethodInfo method, ParameterInfo parameter)
-		{
-			var receiver = ExtensionReceiver(parameter);
-			ExtensionOwner(receiver)?.RegisterExtension(method, receiver.ContainsGenericParameters);
-		}
-
-		/// <summary></summary>
-		/// <param name="typeToExtent"></param>
-		/// <param name="type"></param>
-		/// <param name="methodName"></param>
+		/// <summary>Registers matching overloads for all runtimes.</summary>
 		public static void RegisterMethodExtension(Type typeToExtent, Type type, string methodName)
-		{
-			var luaTypeToExtent = GetType(typeToExtent);
-			var typeInfo = type.GetTypeInfo();
-			foreach (var mi in typeInfo.DeclaredMethods.Where(c => c.IsStatic && c.Name == methodName))
-			{
-				var parameters = mi.GetParameters();
-				if (parameters.Length > 0 && ExtensionReceiver(parameters[0]) == typeToExtent)
-					luaTypeToExtent.RegisterExtension(mi, false);
-			}
-		} // proc RegisterMethodExtension
+			=> SharedExtensions.Register(typeToExtent, type, methodName);
 
 		#endregion
 

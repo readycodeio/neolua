@@ -328,7 +328,7 @@ namespace Neo.IronLua
 					var value = Visit(input);
 					if (Slot(value) is Expression slot)
 						return Wrap(Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.ExpandSlot), null,
-							slot, node.Arguments[1], Visit(node.Arguments[2])), node.Type);
+							slot, node.Arguments[1], Visit(node.Arguments[2]), node.Arguments[3]), node.Type);
 					return node.Update(null, node.Arguments.Skip(1).Select(Visit).Prepend(Lua.EnsureType(value, typeof(object))));
 				}
 				if (node.Method == Lua.ResultFromValueMethodInfo)

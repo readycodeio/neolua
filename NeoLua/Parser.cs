@@ -1917,7 +1917,7 @@ namespace Neo.IronLua
 							tail = ParseExpressionStatementExchangeToTempVar(assignTempVars, assignExprs,
 								Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.ExpandAssignment), null,
 									Lua.EnsureType(tail, typeof(object)), Expression.Constant(remaining),
-									scope.Module ?? Expression.Constant(null, typeof(Assembly))));
+									scope.Module ?? Expression.Constant(null, typeof(Assembly)), Expression.Constant(scope.Runtime.Extensions)));
 						}
 
 						// Lua 5.4.9 stores right to left. Declarations still initialize in order.
@@ -3311,7 +3311,8 @@ namespace Neo.IronLua
 					var scratch = iteratorScope.RegisterVariable(typeof(LuaResult), "#components");
 					iteratorScope.AddExpression(Expression.Assign(scratch, Expression.Constant(null, typeof(LuaResult))));
 					read = Expression.Assign(varTmp, Expression.Call(typeof(LuaDeconstruction), nameof(LuaDeconstruction.Unpack), null,
-						current, Expression.Constant(loopVars.Count), loopScope.Module ?? Expression.Constant(null, typeof(Assembly)), elementType, scratch));
+						current, Expression.Constant(loopVars.Count), loopScope.Module ?? Expression.Constant(null, typeof(Assembly)),
+						elementType, scratch, Expression.Constant(loopScope.Runtime.Extensions)));
 				}
 				step = Expression.IfThenElse(Expression.NotEqual(enumerator, Expression.Constant(null, typeof(IEnumerator))),
 					Expression.Block(

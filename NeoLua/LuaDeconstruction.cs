@@ -22,21 +22,30 @@ namespace Neo.IronLua
 		}
 
 		private static readonly object publicOnly = new();
-		private static volatile ConditionalWeakTable<object, Readers> cache = new();
+		private static volatile ConditionalWeakTable<LuaExtensionRegistry, ConditionalWeakTable<object, Readers>> cache = new();
 
-		// A newly registered extension can replace an existing choice. Swap the
-		// whole cache so a concurrent bind cannot put its old result back into it.
-		internal static void Invalidate() => cache = new();
+		// Only a shared registration can invalidate another runtime's readers.
+		internal static void Invalidate(LuaExtensionRegistry extensions)
+		{
+			if (extensions == LuaType.SharedExtensions)
+				cache = new();
+			else
+				cache.Remove(extensions);
+		}
 
 		internal static bool CanDeconstruct(Type type)
 			=> type != typeof(string) && type != typeof(bool) && !LuaEmit.IsLuaNumber(type);
 
+		// Keep the original symbol available to functions dumped before runtime-local registration.
 		internal static LuaResult ExpandAssignment(object source, int count, Assembly module)
+			=> ExpandAssignment(source, count, module, null);
+
+		internal static LuaResult ExpandAssignment(object source, int count, Assembly module, LuaExtensionRegistry extensions)
 		{
 			if (source is ILuaValues { Count: not 1 })
 				return source as LuaResult ?? LuaResult.FromValue(source);
 			var item = source is ILuaValues values ? LuaResult.RawValues(values)[0] : source;
-			if (item == null || !CanDeconstruct(item.GetType()) || FindReader(item.GetType(), count, module) is not Reader read)
+			if (item == null || !CanDeconstruct(item.GetType()) || FindReader(item.GetType(), count, module, extensions) is not Reader read)
 				return source as LuaResult ?? LuaResult.FromValue(source);
 
 			// A typed value was already boxed as a snapshot at the assignment site.
@@ -48,38 +57,39 @@ namespace Neo.IronLua
 
 		// Retain the original slot when no reader applies. A native token
 		// names a stack-only value and must never enter a result list.
-		internal static LuaBorrow ExpandSlot(LuaBorrow source, int count, Assembly module)
+		internal static LuaBorrow ExpandSlot(LuaBorrow source, int count, Assembly module, LuaExtensionRegistry extensions)
 		{
 			if (source.Tag is not LuaBorrow.Shape shape)
-				return LuaBorrow.Value(ExpandAssignment(source.Tag, count, module));
-			if (shape.Type.IsByRefLike || FindReader(shape.Type, count, module, shape) is not BorrowReader read)
+				return LuaBorrow.Value(ExpandAssignment(source.Tag, count, module, extensions));
+			if (shape.Type.IsByRefLike || FindReader(shape.Type, count, module, extensions, shape) is not BorrowReader read)
 				return source;
 			var slots = new object[count];
 			read(source, slots);
 			return LuaBorrow.Value(new LuaResult(LuaResult.CopyMode.None, slots));
 		}
 
-		internal static LuaResult Unpack(object item, int count, Assembly module, Type elementType, ref LuaResult scratch)
+		internal static LuaResult Unpack(object item, int count, Assembly module, Type elementType, ref LuaResult scratch, LuaExtensionRegistry extensions)
 		{
 			if (item == null)
 				throw new LuaRuntimeException($"Cannot deconstruct nil into {count} values.", null);
 
 			var type = item.GetType();
-			var read = (Reader)FindReader(type, count, module) ?? throw MissingMethod(type, count);
+			var read = (Reader)FindReader(type, count, module, extensions) ?? throw MissingMethod(type, count);
 			scratch ??= new LuaResult(LuaResult.CopyMode.None, new object[count]);
 			read(item, elementType != null, LuaResult.RawValues(scratch));
 			return scratch;
 		}
 
-		private static Delegate FindReader(Type type, int count, Assembly module, LuaBorrow.Shape shape = null)
+		private static Delegate FindReader(Type type, int count, Assembly module, LuaExtensionRegistry extensions, LuaBorrow.Shape shape = null)
 		{
-			var readers = cache.GetOrAdd((object)module ?? publicOnly, static _ => new Readers());
+			var modules = cache.GetOrAdd(extensions ?? LuaType.SharedExtensions, static _ => new());
+			var readers = modules.GetOrAdd((object)module ?? publicOnly, static _ => new Readers());
 			var arities = readers.ByType.GetOrAdd(type, static _ => new());
 			return arities.GetOrAdd((count, shape != null), static (key, context) =>
-				Bind(context.type, key.Count, context.module, context.shape), (type, module, shape));
+				Bind(context.type, key.Count, context.module, context.extensions, context.shape), (type, module, extensions, shape));
 		}
 
-		private static Delegate Bind(Type type, int count, Assembly module, LuaBorrow.Shape shape)
+		private static Delegate Bind(Type type, int count, Assembly module, LuaExtensionRegistry extensions, LuaBorrow.Shape shape)
 		{
 			var item = Expression.Parameter(shape == null ? typeof(object) : typeof(LuaBorrow));
 			Expression ReadValue() => shape == null ? Expression.Convert(item, type)
@@ -95,13 +105,13 @@ namespace Neo.IronLua
 			}
 			else
 			{
-				var method = Resolve(type, count, module);
+				var method = Resolve(type, count, module, extensions);
 				if (method == null)
 					return null;
 				var parameters = method.GetParameters();
 				Expression input = item;
 				if (shape == null && LuaStruct.IsStruct(type) && (method.IsStatic
-					? LuaStruct.CanHoldBox(parameters[0].ParameterType)
+					? LuaStruct.CanHoldBox(LuaType.ExtensionReceiver(parameters[0]))
 					: !LuaEmit.IsReadOnly(type, method)))
 					input = Expression.Condition(byValue, Expression.Call(typeof(LuaStruct), nameof(LuaStruct.Element), null,
 						item, Expression.Constant(type, typeof(Type))), item);
@@ -112,14 +122,14 @@ namespace Neo.IronLua
 				{
 					if (!method.IsStatic)
 						call = LuaBorrowBinder.Access(type, method, shape, item, false, outputs, false);
-					else if (parameters[0].ParameterType == type)
+					else if (LuaType.ExtensionReceiver(parameters[0]) == type)
 						call = Expression.Call(method, outputs.Cast<Expression>().Prepend(ReadValue()));
 					else
 						throw new LuaRuntimeException(LuaBorrow.Escape, null);
 				}
 				else if (method.IsStatic)
 				{
-					var target = parameters[0].ParameterType;
+					var target = LuaType.ExtensionReceiver(parameters[0]);
 					Expression receiver = Expression.Convert(item, target);
 					if (LuaStruct.CanHoldBox(target) && LuaStruct.IsStruct(type))
 						receiver = Expression.Convert(Expression.Call(typeof(LuaEmit), nameof(LuaEmit.CheckObject), null,
@@ -173,11 +183,11 @@ namespace Neo.IronLua
 		internal static LuaRuntimeException MissingMethod(Type type, int count)
 			=> new LuaRuntimeException($"Cannot deconstruct '{type.Name}' into {count} values. Expected an accessible Deconstruct method with {count} out parameters.", null);
 
-		internal static MethodInfo Resolve(Type type, int count, LuaMemberAccess module)
+		internal static MethodInfo Resolve(Type type, int count, LuaMemberAccess module, LuaExtensionRegistry extensions)
 		{
 			var candidates = new List<ClrOverload>();
 			var otherArity = false;
-			foreach (var member in LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Dynamic, "Deconstruct", false, module))
+			foreach (var member in LuaType.GetType(type).EnumerateMembers<MethodInfo>(LuaMethodEnumerate.Dynamic, "Deconstruct", false, module, extensions))
 			{
 				var offset = member.IsStatic ? 1 : 0;
 				if (member.ReturnType != typeof(void) || member.GetParameters().Length <= offset)
@@ -189,7 +199,8 @@ namespace Neo.IronLua
 					continue;
 				var parameters = method.GetParameters();
 				// Stack-only receivers cannot be converted to object or an interface.
-				if (method.IsStatic && (type.IsByRefLike ? parameters[0].ParameterType != type : !parameters[0].ParameterType.IsAssignableFrom(type)))
+				var receiver = method.IsStatic ? LuaType.ExtensionReceiver(parameters[0]) : null;
+				if (method.IsStatic && (type.IsByRefLike ? receiver != type : !receiver.IsAssignableFrom(type)))
 					continue;
 				if (parameters.Skip(offset).Any(p => !p.IsOut || p.IsIn || !p.ParameterType.IsByRef ||
 					p.ParameterType.GetElementType() is { IsPointer: true } or { IsFunctionPointer: true }
@@ -200,7 +211,10 @@ namespace Neo.IronLua
 					otherArity = true;
 					continue;
 				}
-				candidates.Add(ClrOverload.Exact(method, parameters.Select(p => p.ParameterType).ToArray(), method.IsStatic));
+				var signature = parameters.Select(p => p.ParameterType).ToArray();
+				if (method.IsStatic)
+					signature[0] = receiver;
+				candidates.Add(ClrOverload.Exact(method, signature, method.IsStatic));
 			}
 			if (candidates.Count == 0)
 				return otherArity ? throw MissingMethod(type, count) : null;

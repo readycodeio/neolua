@@ -156,10 +156,10 @@ namespace Neo.IronLua
 							case Lua.LuaGetMemberBinder get when LuaStruct.IsStruct(type):
 								// Keep the dynamic path for module-dependent access, methods,
 								// and getters that need a defensive copy of the snapshot.
-								if (LuaEmit.TryGetMember(slot, type, get.Name, false, out var result) != LuaTryGetMemberReturn.ValidExpression
+								if (LuaEmit.TryGetMember(slot, type, get.Name, false, out var result, lua: get.Lua) != LuaTryGetMemberReturn.ValidExpression
 									|| result is not MemberExpression member || member.Expression != slot
 									|| member.Type.IsByRef || member.Type.IsByRefLike
-									|| LuaEmit.TryGetMember(slot, type, get.Name, false, out var privileged, LuaMemberAccess.All) != LuaTryGetMemberReturn.ValidExpression
+									|| LuaEmit.TryGetMember(slot, type, get.Name, false, out var privileged, LuaMemberAccess.All, lua: get.Lua) != LuaTryGetMemberReturn.ValidExpression
 									|| privileged is not MemberExpression other || other.Member != member.Member)
 									return;
 								reads[read] = member;

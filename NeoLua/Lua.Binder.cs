@@ -94,7 +94,7 @@ namespace Neo.IronLua
 					var restrictions = target.Restrictions.Merge(BindingRestrictions.GetTypeRestriction(target.Expression, target.LimitType));
 
 					// try to bind the member
-					switch (LuaEmit.TryGetMember(target.Expression, target.LimitType, Name, IgnoreCase, out var expr, Module, ReadMode))
+					switch (LuaEmit.TryGetMember(target.Expression, target.LimitType, Name, IgnoreCase, out var expr, Module, ReadMode, lua))
 					{
 						case LuaTryGetMemberReturn.None:
 							return errorSuggestion ?? new DynamicMetaObject(Expression.Default(ReturnType), restrictions);
@@ -671,6 +671,20 @@ namespace Neo.IronLua
 		private readonly Dictionary<MemberCallInfo, CallSiteBinder> invokeMemberBinder = new Dictionary<MemberCallInfo, CallSiteBinder>();
 		private readonly Dictionary<Type, CallSiteBinder> convertBinder = new Dictionary<Type, CallSiteBinder>();
 
+		private (object Shared, object Local) getMemberExtensions;
+		private (object Shared, object Local) invokeMemberExtensions;
+
+		// DLR binders remember misses as well as successful calls. On the first lookup
+		// after registration, give new chunks fresh binders and leave existing sites alone.
+		private void RefreshMemberBinders<TKey>(Dictionary<TKey, CallSiteBinder> binders, ref (object, object) previous)
+		{
+			var current = Extensions.Snapshot;
+			if (previous == current)
+				return;
+			binders.Clear();
+			previous = current;
+		}
+
 		private void ClearBinderCache()
 		{
 			lock (operationBinder)
@@ -784,6 +798,7 @@ namespace Neo.IronLua
 		{
 			lock (getMemberBinder)
 			{
+				RefreshMemberBinders(getMemberBinder, ref getMemberExtensions);
 				if (!getMemberBinder.TryGetValue((name, readMode), out var b))
 					b = getMemberBinder[(name, readMode)] = new LuaGetMemberBinder(this, name, readMode: readMode);
 				return b;
@@ -825,6 +840,7 @@ namespace Neo.IronLua
 			var mci = new MemberCallInfo(memberName, callInfo);
 			lock (invokeMemberBinder)
 			{
+				RefreshMemberBinders(invokeMemberBinder, ref invokeMemberExtensions);
 				if (!invokeMemberBinder.TryGetValue(mci, out var b))
 					b = invokeMemberBinder[mci] = new LuaInvokeMemberBinder(this, memberName, callInfo);
 				return b;
