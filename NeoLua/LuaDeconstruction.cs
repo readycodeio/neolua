@@ -91,23 +91,7 @@ namespace Neo.IronLua
 			{
 				if (!LuaMemberAccess.CanAccess(type, module))
 					throw new LuaRuntimeException($"Cannot access tuple '{type.Name}'.", null);
-				var components = new List<Expression>();
-				Expression tuple = ReadValue();
-				// Only Rest extends the outer tuple. An ItemN that is a tuple stays intact.
-				while (true)
-				{
-					var length = tuple.Type.GetGenericArguments().Length;
-					for (var i = 1; i <= Math.Min(7, length); i++)
-						components.Add(Expression.PropertyOrField(tuple, "Item" + i));
-					if (length != 8)
-						break;
-					tuple = Expression.PropertyOrField(tuple, "Rest");
-					if (!IsTuple(tuple.Type))
-						throw new LuaRuntimeException("Invalid tuple continuation.", null);
-				}
-				if (components.Count != count)
-					throw new LuaRuntimeException($"Cannot deconstruct a tuple of {components.Count} values into {count} variables.", null);
-				body = Fill(slots, components);
+				body = Fill(slots, TupleComponents(ReadValue(), count));
 			}
 			else
 			{
@@ -159,8 +143,28 @@ namespace Neo.IronLua
 				: Expression.Lambda<BorrowReader>(body, item, slots).Compile();
 		}
 
-		private static bool IsTuple(Type type)
+		internal static bool IsTuple(Type type)
 			=> type.Assembly == typeof(ValueTuple).Assembly && typeof(ITuple).IsAssignableFrom(type);
+
+		internal static List<Expression> TupleComponents(Expression tuple, int count)
+		{
+			var components = new List<Expression>();
+			// Only Rest extends the outer tuple. An ItemN that is a tuple stays intact.
+			while (true)
+			{
+				var length = tuple.Type.GetGenericArguments().Length;
+				for (var i = 1; i <= Math.Min(7, length); i++)
+					components.Add(Expression.PropertyOrField(tuple, "Item" + i));
+				if (length != 8)
+					break;
+				tuple = Expression.PropertyOrField(tuple, "Rest");
+				if (!IsTuple(tuple.Type))
+					throw new LuaRuntimeException("Invalid tuple continuation.", null);
+			}
+			if (components.Count != count)
+				throw new LuaRuntimeException($"Cannot deconstruct a tuple of {components.Count} values into {count} variables.", null);
+			return components;
+		}
 
 		private static Expression Fill(Expression slots, IEnumerable<Expression> components)
 			=> Expression.Block(components.Select((value, i) => Expression.Assign(

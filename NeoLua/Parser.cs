@@ -939,37 +939,81 @@ namespace Neo.IronLua
 				Arguments = arguments;
 			} // ctor
 
-			private MethodInfo globalMethod;
+			private MethodInfo closedMethod;
 
-			// Bind only a direct global read with statically known type arguments.
-			// Locals, custom environments and computed indices keep ordinary Lua lookup.
-			public bool TryBindGlobal(Scope scope, ILuaLexer code, Expression[] indices)
+			// The dynamic method-group path returns object and cannot carry a stack-only
+			// result. Bind an exact, public instance method when no arguments need ranking.
+			// Keep extension methods, module-dependent and ambiguous groups on that path.
+			private MethodInfo ParameterlessDefinition(int arity)
 			{
-				if (globalMethod != null || MethodMember || Arguments != null || Indices != null
-					|| Member == null || Instance != scope.Root.Environment || !scope.Options.ClrEnabled
-					|| scope.Options.GetGlobalMethod(Member) is not MethodInfo method
-					|| scope.Root.Imports == null || !scope.Root.Imports.Read(csEnv) || !scope.Root.Imports.Read(Member))
+				var receiver = Instance.Type;
+				if (!receiver.IsVisible || receiver.IsValueType || LuaEmit.IsDynamicType(receiver)
+					|| LuaEmit.NeedsInterfaceDispatch(receiver, Member))
+					return null;
+
+				MethodInfo match = null;
+				foreach (var member in LuaType.GetType(receiver).EnumerateMembers<MemberInfo>(
+					LuaMethodEnumerate.Typed, Member, false, LuaMemberAccess.All))
+				{
+					if (member is not MethodInfo method)
+						return null;
+					if (method.IsStatic || !method.IsGenericMethodDefinition || method.GetGenericArguments().Length != arity
+						|| method.GetParameters().Length != 0)
+						continue;
+					if (match != null || !LuaMemberAccess.CanAccess(method, null) || method.ReturnType.IsByRef
+						|| method.ReturnType.IsPointer || method.ReturnType.IsFunctionPointer)
+						return null;
+					match = method;
+				}
+				return match;
+			}
+
+			// Direct reads support [LuaProperty]. An explicit instance call must
+			// use a colon. Dot calls and saved groups still require a supplied receiver.
+			public bool TryBindGeneric(Scope scope, ILuaLexer code, Expression[] indices, bool callable)
+			{
+				if (closedMethod != null || Arguments != null || Indices != null || Member == null
+					|| !scope.Options.ClrEnabled || scope.Options.GetType() != typeof(LuaCompileOptions) || scope.Options.DynamicSandbox != null)
 					return false;
+
+				var global = Instance == scope.Root.Environment && !MethodMember;
+				MethodInfo method;
+				if (global)
+				{
+					method = scope.Options.GetGlobalMethod(Member);
+					if (method == null || scope.Root.Imports == null || !scope.Root.Imports.Read(csEnv) || !scope.Root.Imports.Read(Member))
+						return false;
+				}
+				else
+				{
+					if (MethodMember ? code.Current.Typ != LuaToken.BracketOpen || code.LookAhead.Typ != LuaToken.BracketClose : callable)
+						return false;
+					method = ParameterlessDefinition(indices.Length);
+					if (method == null || !MethodMember && !LuaEmit.IsPropertyMethod(method))
+						return false;
+				}
 
 				var types = new Type[indices.Length];
 				for (int i = 0; i < indices.Length; i++)
 				{
 					var index = UnwrapTypeReference(indices[i]);
-					if (index is DynamicExpression read && read.Arguments[0] == scope.Root.Environment
-						&& (read.Binder is LuaModuleBinder wrapped ? wrapped.Binder : read.Binder) is Lua.LuaGetMemberBinder global)
-						types[i] = scope.Root.Imports.Read(global.Name) ? scope.Options.ResolveTypeName?.Invoke(global.Name) : null;
+					if (scope.Root.Imports != null && index is DynamicExpression read && read.Arguments[0] == scope.Root.Environment
+						&& (read.Binder is LuaModuleBinder wrapped ? wrapped.Binder : read.Binder) is Lua.LuaGetMemberBinder alias)
+						types[i] = scope.Root.Imports.Read(csEnv) && scope.Root.Imports.Read(alias.Name) ? scope.Options.ResolveTypeName?.Invoke(alias.Name) : null;
 					else
 						types[i] = ResolveTypeReference(index)?.Type;
-					if (types[i]?.IsVisible != true)
+					if (types[i]?.IsVisible != true || !global && types[i].IsByRefLike)
 						return false;
 				}
 
 				try
 				{
-					globalMethod = method.MakeGenericMethod(types);
+					closedMethod = method.MakeGenericMethod(types);
 				}
 				catch (ArgumentException error)
 				{
+					if (!global)
+						return false;
 					throw ParseError(Position, $"Cannot bind '{Member}': {error.Message}");
 				}
 				if (FetchToken(LuaToken.BracketOpen, code, true) != null)
@@ -977,7 +1021,7 @@ namespace Neo.IronLua
 					FetchToken(LuaToken.BracketClose, code);
 					Arguments = new ArgumentsList();
 				}
-				else if (!LuaEmit.IsPropertyMethod(globalMethod))
+				else if (!LuaEmit.IsPropertyMethod(closedMethod))
 					throw ParseError(Position, "function arguments expected");
 				return true;
 			}
@@ -998,7 +1042,7 @@ namespace Neo.IronLua
 
 			public Expression GenerateSet(Scope scope, Expression exprToSet)
 			{
-				if (globalMethod != null)
+				if (closedMethod != null)
 					throw ParseError(Position, Properties.Resources.rsParseExpressionNotAssignable);
 				if (Instance?.Type.IsByRefLike == true)
 					scope.Root.HasViewReceivers = true;
@@ -1071,11 +1115,15 @@ namespace Neo.IronLua
 						Instance = WrapDebugInfo(true, true, Position, Position, Instance);
 				}
 
-				if (globalMethod != null)
+				if (closedMethod != null)
 				{
-					var target = globalMethod.IsStatic ? null : Expression.Convert(Instance, globalMethod.DeclaringType);
-					Instance = EnsureInvokeResult(scope, Position, Expression.Call(target, globalMethod), result, target, Member);
-					globalMethod = null;
+					var target = closedMethod.IsStatic ? null : Instance == scope.Root.Environment
+						? Expression.Convert(Instance, closedMethod.DeclaringType) : Instance;
+					Instance = EnsureInvokeResult(scope, Position, Expression.Call(target, closedMethod), result, target, Member);
+					if (Arguments == null && (result == InvokeResult.Object || read == LuaMemberRead.SingleValue))
+						Instance = LuaEmit.SinglePropertyResult(Instance, closedMethod.ReturnType);
+					closedMethod = null;
+					MethodMember = false;
 					Arguments = null;
 					Member = null;
 				}
@@ -1188,7 +1236,9 @@ namespace Neo.IronLua
 		/// <returns>Expression-Tree for the code.</returns>
 		public static LambdaExpression ParseChunk(Lua runtime, LuaCompileOptions options, bool hasEnvironment, ILuaLexer code, Type typeDelegate, Type returnType, IEnumerable<KeyValuePair<string, Type>> args)
 		{
-			if (!hasEnvironment || !options.ClrEnabled || !options.HasGlobalMethods || code is not LuaLexer
+			if (!options.ClrEnabled || code is not LuaLexer
+				|| !options.HasGlobalMethods && options.ResolveTypeName == null && options.ResolveEnumerator == null
+					&& args?.Any(a => a.Value != typeof(object)) != true
 				|| options.DynamicSandbox != null || options.GetType() != typeof(LuaCompileOptions))
 				return Parse(null, code);
 
@@ -1692,14 +1742,19 @@ namespace Neo.IronLua
 			return assignment;
 		}
 
-		private static bool StableImport(Scope scope, Token declaration, Expression value, bool isConst)
+		private static bool StableInitializer(Scope scope, Token declaration, Expression value, bool isConst)
 		{
-			if (!scope.Options.HasGlobalMethods || value.Type.IsValueType || value.Type == typeof(object))
+			if (value.Type == typeof(object) || !isConst && scope.Root.Imports?.DynamicLocals.Contains(declaration) != false)
 				return false;
+			// A pattern-only collection has no IEnumerable fallback. Preserve a fresh
+			// typed source until the loop can select its cursor, even for an ordinary struct.
+			if (value.Type.IsValueType)
+				return LuaStruct.IsStruct(value.Type) && !typeof(IBoxable).IsAssignableFrom(value.Type)
+					&& !typeof(IEnumerable).IsAssignableFrom(value.Type)
+					&& TypedIteration.TryCreate(scope, value, 1) != null;
 			while (value is BlockExpression block && block.Expressions.Count == 2 && block.Expressions[0] is DebugInfoExpression)
 				value = block.Expressions[1];
-			return value is MethodCallExpression call && scope.Options.IsGlobalMethod(call.Method)
-				&& (isConst || scope.Root.Imports?.DynamicLocals.Contains(declaration) == false);
+			return value is MethodCallExpression call && scope.Options.IsGlobalMethod(call.Method);
 		}
 
 		private static void ParseExpressionStatement(Scope scope, ILuaLexer code, bool isLocal)
@@ -1778,7 +1833,7 @@ namespace Neo.IronLua
 				// A view has no object representation. Give the binding its real
 				// type before parsing any later reads, captures or assignments.
 				if (infer && local != closeLocal && (value.Type.IsByRefLike
-					|| StableImport(scope, prefixes[index].Position, value, isConst)))
+					|| StableInitializer(scope, prefixes[index].Position, value, isConst)))
 				{
 					var typed = Expression.Variable(value.Type, local.Name);
 					registerLocals[index] = (typed, isConst, infer);
@@ -1822,7 +1877,7 @@ namespace Neo.IronLua
 					if (prefixes.Count == 1 && (isLocal || directStore))
 					{
 						var input = BindInitializer(0, expr.Current ?? Expression.Constant(null, typeof(object)));
-						if (isLocal && registerLocals[0].Infer && closeLocal == null && !input.Type.IsByRefLike && LocalInference.IsCandidate(input))
+						if (isLocal && registerLocals[0].Infer && closeLocal == null && registerLocals[0].Local.Type == typeof(object) && LocalInference.IsCandidate(input))
 							scope.RegisterCandidate(registerLocals[0].Local);
 						scope.AddExpression(prefixes[0].GenerateSet(scope, input));
 						if (!isLocal && first.Instance is ParameterExpression target && first.Member == null && first.Indices == null
@@ -1942,7 +1997,7 @@ namespace Neo.IronLua
 				{
 					var (local, isConst, infer) = registerLocals[i];
 					scope.RegisterVariable(local);
-					if (infer && !isConst && !local.Type.IsValueType && local.Type != typeof(object))
+					if (infer && !isConst && !local.Type.IsByRefLike && local.Type != typeof(object))
 						(scope.Root.ImportedLocals ??= new()).Add(local, prefixes[i].Position);
 					if (local.Type == typeof(object) && local != closeLocal && (infer || scope.GetStructType(local) != null))
 						scope.Root.BorrowLocals.Add(local);
@@ -2182,12 +2237,12 @@ namespace Neo.IronLua
 						var indices = code.Current.Typ == LuaToken.BracketSquareClose
 							? Array.Empty<Expression>() : ParseExpressionList(scope, code).ToArray();
 						FetchToken(LuaToken.BracketSquareClose, code);
-						if (info.TryBindGlobal(scope, code, indices))
-							break;
 						// Only a directly indexed CLR name may implicitly call a closed
 						// method. Explicit calls and signature selectors need the group.
 						var callable = code.Current.Typ is LuaToken.BracketOpen or LuaToken.BracketCurlyOpen or LuaToken.String
 							|| code.Current.Typ == LuaToken.Colon && code.LookAhead.Typ == LuaToken.KwFunction;
+						if (info.TryBindGeneric(scope, code, indices, callable))
+							break;
 						info.GenerateGet(scope, InvokeResult.Object, callable ? LuaMemberRead.IndexedCall : LuaMemberRead.Indexed);
 						info.Indices = indices;
 						break;
@@ -2231,8 +2286,11 @@ namespace Neo.IronLua
 						info.SetMember(FetchToken(LuaToken.Identifier, code), true);
 						if (FetchToken(LuaToken.BracketSquareOpen, code, true) != null)
 						{
-							info.Indices = ParseExpressionList(scope, code).ToArray();
+							var types = ParseExpressionList(scope, code).ToArray();
 							FetchToken(LuaToken.BracketSquareClose, code);
+							if (info.TryBindGeneric(scope, code, types, true))
+								break;
+							info.Indices = types;
 							info.GenericSelf = Expression.Variable(info.Instance.Type, "#self");
 						}
 
@@ -3088,7 +3146,10 @@ namespace Neo.IronLua
 				var explist = ParseExpressionList(scope, code, InvokeResult.None).ToArray();
 
 				// Resolve every scoped view before parsing its uses, including captures.
-				var iteration = explist.Length == 1 ? TypedIteration.TryCreate(scope, explist[0], names.Count) : null;
+				var source = explist.Length == 1 ? explist[0] : null;
+				if (source is ParameterExpression localSource && scope.GetStructType(localSource) is Type declaredSource)
+					source = Expression.Unbox(localSource, declaredSource);
+				var iteration = source == null ? null : TypedIteration.TryCreate(scope, source, names.Count);
 				if (iteration != null && names.Count > 1)
 					iteration.BindDeconstruction(scope, names[0].Name, names.Count);
 				var loopVars = new List<ParameterExpression>(names.Count);

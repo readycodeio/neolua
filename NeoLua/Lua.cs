@@ -141,6 +141,11 @@ namespace Neo.IronLua
 		/// Return null for an unknown name to leave the expression to normal Lua lookup.</summary>
 		public Func<string, Type> ResolveTypeName { get; set; }
 
+		/// <summary>Optionally supply a closed, public, parameterless instance method
+		/// returning a cursor for a known source type without a standard enumerator.
+		/// This is resolved at compilation time. Return null for unrecognized types.</summary>
+		public Func<Type, MethodInfo> ResolveEnumerator { get; set; }
+
 		internal bool HasGlobalMethods => globalMethods != null;
 
 		internal MethodInfo GetGlobalMethod(string name) => globalMethods?.GetValueOrDefault(name);

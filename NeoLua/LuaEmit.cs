@@ -1996,7 +1996,7 @@ namespace Neo.IronLua
 			throw new LuaRuntimeException(ImmutableError(target.GetType(), member), null);
 		}
 
-		private static Expression GetReceiver(Expression target, Type type, MemberInfo member = null, bool getter = false)
+		internal static Expression GetReceiver(Expression target, Type type, MemberInfo member = null, bool getter = false)
 		{
 			if (target == null)
 				return null;

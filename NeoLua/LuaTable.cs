@@ -2485,6 +2485,9 @@ namespace Neo.IronLua
 		/// <returns></returns>
 		internal static bool IsIndexKey(Type type)
 		{
+			// Enum keys compare by enum type and value. GetTypeCode would erase the type.
+			if (type.IsEnum)
+				return false;
 			var tc = LuaEmit.GetTypeCode(type);
 			return tc >= LuaEmitTypeCode.SByte && tc <= LuaEmitTypeCode.Int32;
 		} // func IsIndexKey
