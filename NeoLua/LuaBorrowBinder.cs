@@ -162,7 +162,7 @@ namespace Neo.IronLua
 			else if (operation is GetMemberBinder get)
 			{
 				if (LuaEmit.TryGetMember(target.Expression, type, get.Name, get.IgnoreCase, out body, module,
-					(get as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable) != LuaTryGetMemberReturn.ValidExpression)
+					(get as Lua.LuaGetMemberBinder)?.ReadMode ?? LuaMemberRead.Callable, lua) != LuaTryGetMemberReturn.ValidExpression)
 					return Error($"Cannot read member '{get.Name}' of a scoped view.");
 			}
 			else if (operation is SetMemberBinder set)
@@ -266,7 +266,7 @@ namespace Neo.IronLua
 			}
 			else if (operation is InvokeMemberBinder call)
 			{
-				var candidates = owner.EnumerateMembers<MethodInfo>(mode, call.Name, call.IgnoreCase, module).ToArray();
+				var candidates = owner.EnumerateMembers<MethodInfo>(mode, call.Name, call.IgnoreCase, module, lua.Extensions).ToArray();
 				if (!scoped && !candidates.Any(ReturnsScopedResult))
 					return null;
 				if (annotations?.Any(a => a != null && !LuaMemberAccess.CanAccess(a, module)) == true)
@@ -276,7 +276,7 @@ namespace Neo.IronLua
 			else
 			{
 				var name = operation is GetMemberBinder get ? get.Name : ((SetMemberBinder)operation).Name;
-				using var members = owner.EnumerateMembers<MemberInfo>(mode, name, false, module).GetEnumerator();
+				using var members = owner.EnumerateMembers<MemberInfo>(mode, name, false, module, lua.Extensions).GetEnumerator();
 				member = members.MoveNext() ? members.Current : null;
 				if (member is MethodInfo)
 				{
@@ -290,7 +290,7 @@ namespace Neo.IronLua
 							if (!members.MoveNext())
 								return null;
 					}
-					var candidates = owner.EnumerateMembers<MethodInfo>(mode, name, read.IgnoreCase, module).ToArray();
+					var candidates = owner.EnumerateMembers<MethodInfo>(mode, name, read.IgnoreCase, module, lua.Extensions).ToArray();
 					// As in LuaEmit.TryGetMember, brackets select generic overloads before indexing a result.
 					if (read.ReadMode is LuaMemberRead.Indexed or LuaMemberRead.IndexedCall && candidates.Any(m => m.IsGenericMethodDefinition))
 						return null;

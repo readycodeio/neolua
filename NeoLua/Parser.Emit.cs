@@ -222,7 +222,7 @@ namespace Neo.IronLua
 			return SafeExpression(() => scope.BindMember(module =>
 			{
 				Expression result;
-				switch (LuaEmit.TryGetMember(instance, targetType, memberName, false, out result, module, readMode))
+				switch (LuaEmit.TryGetMember(instance, targetType, memberName, false, out result, module, readMode, lua))
 				{
 					case LuaTryGetMemberReturn.None:
 						throw new LuaEmitException(LuaEmitException.MemberNotFound, targetType.Name, memberName);
@@ -626,7 +626,7 @@ namespace Neo.IronLua
 			// A typed receiver can bind the view parameter directly, even when
 			// another argument (such as a captured number) needs conversion.
 			var dynamicArgs = arguments.RequiresDynamicBinding || !instance.Type.IsByRefLike && !args.Any(c => c.Type.IsByRefLike)
-				&& (args.Any(c => LuaEmit.IsDynamicType(ArgumentType(c))) || LuaEmit.NeedsIntegerDispatch(instance, memberName, args)
+				&& (args.Any(c => LuaEmit.IsDynamicType(ArgumentType(c))) || LuaEmit.NeedsIntegerDispatch(scope.Runtime, instance, memberName, args)
 					|| LuaEmit.NeedsInterfaceDispatch(instance.Type, memberName));
 			if (!colonCall && instance is ConstantExpression { Value: LuaType luaType })
 			{

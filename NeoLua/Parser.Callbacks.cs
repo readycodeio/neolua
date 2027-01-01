@@ -43,7 +43,7 @@ namespace Neo.IronLua
 			if (type?.Type?.IsVisible != true)
 				return null;
 			var search = call.MethodMember ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Static;
-			using var members = type.EnumerateMembers<MemberInfo>(search, call.Member, false, LuaMemberAccess.All).GetEnumerator();
+			using var members = type.EnumerateMembers<MemberInfo>(search, call.Member, false, LuaMemberAccess.All, scope.Runtime.Extensions).GetEnumerator();
 			if (!members.MoveNext() || members.Current is not MethodInfo method || members.MoveNext() ||
 				!LuaMemberAccess.CanAccess(method, null) || method.ContainsGenericParameters || method.IsStatic == call.MethodMember)
 				return null;

@@ -1926,7 +1926,7 @@ namespace Neo.IronLua
 
 		#region -- Emit GetMember -----------------------------------------------------
 
-		private static IEnumerable<MemberInfo> GetMemberCandidates(LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase, LuaMemberAccess module)
+		private static IEnumerable<MemberInfo> GetMemberCandidates(Lua lua, LuaType type, LuaMethodEnumerate search, string name, bool ignoreCase, LuaMemberAccess module)
 		{
 			// Only the explicitly public static functions of os are part of the Lua API.
 			if (search == LuaMethodEnumerate.Static && type.Type == typeof(LuaLibraryOS))
@@ -1964,7 +1964,7 @@ namespace Neo.IronLua
 					return new[] { method };
 			}
 
-			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase, module);
+			return type.EnumerateMembers<MemberInfo>(search, name, ignoreCase, module, lua?.Extensions);
 		}
 
 		internal static bool IsReadOnly(Type type, MemberInfo member)
@@ -2062,12 +2062,12 @@ namespace Neo.IronLua
 		}
 
 		public static LuaTryGetMemberReturn TryGetMember(Expression target, Type targetType, string memberName, bool ignoreCase,
-			out Expression result, LuaMemberAccess module = null, LuaMemberRead readMode = LuaMemberRead.Callable)
+			out Expression result, LuaMemberAccess module = null, LuaMemberRead readMode = LuaMemberRead.Callable, Lua lua = null)
 		{
 			var luaTargetType = LuaType.GetType(targetType);
 			var enumerateType = GetMethodEnumeratorType(target, targetType);
 
-			using (var memberEnum = GetMemberCandidates(luaTargetType, enumerateType, memberName, ignoreCase, module).GetEnumerator())
+			using (var memberEnum = GetMemberCandidates(lua, luaTargetType, enumerateType, memberName, ignoreCase, module).GetEnumerator())
 			{
 				if (!memberEnum.MoveNext()) // no member found
 				{
@@ -2087,7 +2087,7 @@ namespace Neo.IronLua
 					}
 
 					var overloads = memberEnum.MoveNext()
-						? luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase, module).ToArray() : null;
+						? luaTargetType.EnumerateMembers<MethodInfo>(enumerateType, memberName, ignoreCase, module, lua?.Extensions).ToArray() : null;
 					if (readMode != LuaMemberRead.Callable)
 					{
 						var methods = overloads ?? new[] { methodInfo };
@@ -2288,12 +2288,12 @@ namespace Neo.IronLua
 			return false;
 		}
 
-		internal static bool NeedsIntegerDispatch(Expression instance, string name, Expression[] arguments)
+		internal static bool NeedsIntegerDispatch(Lua lua, Expression instance, string name, Expression[] arguments)
 		{
 			if (!HasComputedInteger(arguments) || IsDynamicType(instance.Type) && instance is not ConstantExpression { Value: LuaType })
 				return false;
 			var type = (instance as ConstantExpression)?.Value as LuaType;
-			var members = GetMemberCandidates(type ?? LuaType.GetType(instance.Type),
+			var members = GetMemberCandidates(lua, type ?? LuaType.GetType(instance.Type),
 				type == null ? LuaMethodEnumerate.Typed : LuaMethodEnumerate.Static, name, false, LuaMemberAccess.All);
 			using var iterator = members.GetEnumerator();
 			return iterator.MoveNext() && (iterator.Current is MethodInfo method &&
@@ -3747,7 +3747,7 @@ namespace Neo.IronLua
 		public static bool TryInvokeMember<TARG>(Lua lua, LuaType targetType, TARG target, CallInfo callInfo, TARG[] arguments, string memberName, bool ignoreCase, Func<TARG, Expression> getExpr, Func<TARG, Type> getType, bool allowDynamic, out Expression result, LuaMemberAccess module = null)
 			where TARG : class
 		{
-			var candidates = GetMemberCandidates(targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module);
+			var candidates = GetMemberCandidates(lua, targetType, GetMethodEnumeratorType(target, getExpr, getType), memberName, ignoreCase, module);
 			if (targetType.Type.IsInterface && target is DynamicMetaObject receiver)
 				candidates = LuaOverloadedMethod.DistinctImplementations(candidates, receiver.LimitType);
 			var memberInfo = FindCall(

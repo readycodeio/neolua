@@ -88,7 +88,7 @@ namespace Neo.IronLua
 				{
 					var candidates = new List<ClrOverload>();
 					foreach (var member in LuaType.GetType(type).EnumerateMembers<MethodInfo>(
-						LuaMethodEnumerate.Typed, "GetEnumerator", false, module))
+						LuaMethodEnumerate.Typed, "GetEnumerator", false, module, scope.Runtime.Extensions))
 					{
 						if (!member.IsStatic || member.GetParameters().Length != 1)
 							continue;
@@ -96,7 +96,7 @@ namespace Neo.IronLua
 							? LuaEmit.CloseMethod(member, new CallInfo(0), Type.EmptyTypes, type) : member;
 						if (method == null || method.ContainsGenericParameters)
 							continue;
-						var receiver = method.GetParameters()[0].ParameterType;
+						var receiver = LuaType.ExtensionReceiver(method.GetParameters()[0]);
 						if (receiver == type || !type.IsByRefLike && receiver.IsAssignableFrom(type))
 							candidates.Add(ClrOverload.Exact(method, new[] { receiver }, true));
 					}
@@ -122,7 +122,7 @@ namespace Neo.IronLua
 						// A different module may see a unique overload.
 						return Lua.ThrowExpression(error.Message);
 					}
-					var target = best.GetParameters()[0].ParameterType;
+					var target = LuaType.ExtensionReceiver(best.GetParameters()[0]);
 					var argument = LuaStruct.CanHoldBox(target) ? storage : source;
 					return Expression.Call(best, LuaEmit.GuardArgument(Lua.EnsureType(argument, target), best));
 				});
@@ -194,7 +194,7 @@ namespace Neo.IronLua
 					MethodInfo method;
 					try
 					{
-						method = LuaDeconstruction.Resolve(Current.Type, count, module)
+						method = LuaDeconstruction.Resolve(Current.Type, count, module, scope.Runtime.Extensions)
 							?? throw LuaDeconstruction.MissingMethod(Current.Type, count);
 					}
 					catch (LuaRuntimeException error)
@@ -217,7 +217,7 @@ namespace Neo.IronLua
 					}
 					if (!method.IsStatic)
 						return Expression.Call(LuaEmit.GetReceiver(Current, Current.Type, method), method, outputs);
-					var target = parameters[0].ParameterType;
+					var target = LuaType.ExtensionReceiver(parameters[0]);
 					Expression receiver = Current;
 					if (target != Current.Type)
 					{

@@ -14,7 +14,7 @@ namespace Neo.IronLua
 		private const int MaxConstants = 4096;
 		private static readonly FieldInfo constantsField = Lua.ClosureType.GetField("Constants");
 
-		private enum Recipe : byte { Reference, Integer, Truth, Unary, Binary }
+		private enum Recipe : byte { Reference, Integer, Truth, Unary, Binary, Extensions }
 
 		// Positions are wire IDs. Integer division has the same DLR operation as
 		// ordinary division, with a separate flag on the NeoLua binder.
@@ -63,6 +63,8 @@ namespace Neo.IronLua
 					writer.Write((byte)Recipe.Reference);
 					writer.Write(indexes[value]);
 				}
+				else if (value is LuaExtensionRegistry)
+					writer.Write((byte)Recipe.Extensions);
 				else if (value is LuaInteger number)
 				{
 					writer.Write((byte)Recipe.Integer);
@@ -114,6 +116,9 @@ namespace Neo.IronLua
 						if ((uint)index >= i)
 							throw new InvalidDataException();
 						constants[i] = constants[index];
+						break;
+					case Recipe.Extensions:
+						constants[i] = lua.Extensions;
 						break;
 					case Recipe.Integer:
 						constants[i] = new LuaInteger(reader.ReadInt64());
